@@ -20,6 +20,8 @@ from .models import (
     BariGeneration,
     CardGenerationRequest,
     CardGenerationResponse,
+    ClinicalVignetteRequest,
+    ClinicalVignetteResponse,
 )
 from .orchestration import GenerationOrchestrator
 from .policies import EffectiveTaskPolicy, MODEL_REGISTRY_VERSION, TASK_POLICY_REGISTRY_VERSION
@@ -119,7 +121,7 @@ def create_app(
         if (
             resolved_settings.environment in {"production", "prod"}
             and request.method == "POST"
-            and request.url.path in {"/v1/card-generation", "/v1/bari/chat"}
+            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/clinical-vignettes"}
         ):
             origin = request.headers.get("origin")
             if origin and origin not in resolved_settings.allowed_origins:
@@ -199,6 +201,12 @@ def create_app(
         if app.state.orchestrator is None:
             raise GatewayError("provider_unavailable", "Chat provider is not configured.", 503, True)
         return await app.state.orchestrator.bari_chat(request, identity.subject)
+
+    @app.post("/v1/clinical-vignettes", response_model=ClinicalVignetteResponse, dependencies=[Depends(auth)])
+    async def clinical_vignettes(request: ClinicalVignetteRequest) -> ClinicalVignetteResponse:
+        if app.state.orchestrator is None:
+            raise GatewayError("provider_unavailable", "Clinical vignette provider is not configured.", 503, True)
+        return await app.state.orchestrator.generate_clinical_vignettes(request)
 
     return app
 

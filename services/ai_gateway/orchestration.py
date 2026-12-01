@@ -9,7 +9,16 @@ from services.card_evaluation.verification import VerificationCoordinator
 
 from .errors import GatewayError
 from .chat_grounding import INSUFFICIENT_SUPPORT, verified_source_reply
-from .models import BariChatRequest, BariChatResponse, BariGeneration, CardGenerationRequest, CardGenerationResponse
+from .models import (
+    BariChatRequest,
+    BariChatResponse,
+    BariGeneration,
+    CardGenerationRequest,
+    CardGenerationResponse,
+    ClinicalVignetteRequest,
+    ClinicalVignetteResponse,
+)
+from .vignette_grounding import validate_clinical_vignettes
 from .policies import (
     BARI_CHAT_POLICY,
     CARD_GENERATION_POLICY,
@@ -269,6 +278,80 @@ class GenerationOrchestrator:
                 policyConfiguration=_policy_configuration(self.chat_policy),
                 errorCategory=getattr(error, "code", "internal_error"),
                 diagnostics=diagnostics,
+            ))
+            raise error
+
+    async def generate_clinical_vignettes(self, request: ClinicalVignetteRequest) -> ClinicalVignetteResponse:
+        started = monotonic()
+        deadline = started + self.request_budget_seconds
+        if not hasattr(self.provider, "generate_vignettes"):
+            raise GatewayError("provider_unavailable", "Clinical vignette provider is not enabled.", 503, True)
+        try:
+            with use_budget(RequestBudget(request.requestId, deadline, monotonic)):
+                result = await asyncio.wait_for(
+                    self.provider.generate_vignettes(request),
+                    timeout=max(.001, deadline - monotonic()),
+                )
+            provider_id = result.provider_id or self.provider.id
+            model_id = result.model_id or self.provider.model
+            vignettes, rejected_ids = validate_clinical_vignettes(request, result.output.vignettes)
+            record(TelemetryEvent(
+                requestId=request.requestId,
+                operation="clinical-vignettes",
+                provider=provider_id,
+                model=model_id,
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=True,
+                inputTokens=result.usage.inputTokens if result.usage else None,
+                outputTokens=result.usage.outputTokens if result.usage else None,
+                candidateCount=len(vignettes),
+                policyId=self.card_policy.policy_id,
+                logicalModelId=logical_model_id(provider_id, model_id),
+                promptVersion=self.card_policy.prompt_version,
+                schemaVersion=self.card_policy.schema_version,
+                policyConfiguration=_policy_configuration(self.card_policy),
+                diagnostics=result.diagnostics,
+            ))
+            return ClinicalVignetteResponse(
+                requestId=request.requestId,
+                providerRequestId=result.request_id,
+                provider=provider_id,
+                model=model_id,
+                vignettes=vignettes,
+                rejectedCardIds=rejected_ids,
+                usage=result.usage,
+            )
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                error = GatewayError("provider_timeout", "Clinical vignette deadline exceeded.", 504, True, self.provider.id)
+            if not isinstance(error, GatewayError):
+                error = GatewayError(
+                    "internal_error",
+                    "AI service could not complete clinical vignettes.",
+                    500,
+                    False,
+                    self.provider.id,
+                    {"exceptionType": type(error).__name__},
+                )
+            error.diagnostics["requestId"] = request.requestId
+            error.diagnostics.setdefault("model", _error_model(error, self.provider.model))
+            record(TelemetryEvent(
+                requestId=request.requestId,
+                operation="clinical-vignettes",
+                provider=self.provider.id,
+                model=_error_model(error, self.provider.model),
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=False,
+                policyId=self.card_policy.policy_id,
+                logicalModelId=logical_model_id(
+                    self.provider.id,
+                    _error_model(error, self.provider.model),
+                ),
+                promptVersion=self.card_policy.prompt_version,
+                schemaVersion=self.card_policy.schema_version,
+                policyConfiguration=_policy_configuration(self.card_policy),
+                errorCategory=getattr(error, "code", "internal_error"),
+                diagnostics=error.diagnostics,
             ))
             raise error
 

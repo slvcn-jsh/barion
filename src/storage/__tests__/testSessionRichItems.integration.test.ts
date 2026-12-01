@@ -118,6 +118,33 @@ describe('testRepository rich question persistence', () => {
 
     const { buildTestQuestions } = jest.requireActual<typeof import('@/testing/questions')>('@/testing/questions');
     const questions = buildTestQuestions(cards.slice(0, 3).concat(cards[3]), 'adaptive', 'standard', 'front-to-back');
+    const { buildLocalClinicalVignette } = jest.requireActual<typeof import('@/testing/vignettes')>('@/testing/vignettes');
+    const vignetteQuestion = buildLocalClinicalVignette({
+      card: {
+        id: 'card-vig',
+        deckId: 'deck-rich',
+        deckTitle: 'Rich Deck',
+        prompt: 'Why avoid ACE inhibitors in pregnancy?',
+        answer: 'Fetal renal toxicity and teratogenicity.',
+        cardType: 'contraindication',
+        status: 'source_extracted',
+        isStarred: false,
+        dueAt: '2026-04-02T10:00:00.000Z',
+        fsrsCardJson: initial,
+        evidence: {
+          sourceTitle: 'Notes',
+          locator: 'Page 42',
+          text: 'ACE inhibitors are contraindicated in pregnancy due to fetal renal toxicity and teratogenicity.',
+          supportScore: 0.95,
+          verificationStatus: 'verified',
+        },
+      },
+      prompt: 'Why avoid ACE inhibitors in pregnancy?',
+      correctAnswer: 'Fetal renal toxicity and teratogenicity.',
+      distractorAnswers: [],
+      hashSeed: 1,
+    });
+    const combinedQuestions = vignetteQuestion ? [...questions, vignetteQuestion] : questions;
 
     const testRepo = jest.requireActual<typeof import('@/storage/repositories/testRepository')>('@/storage/repositories/testRepository');
     const sessionId = await testRepo.startTestSession({
@@ -126,13 +153,13 @@ describe('testRepository rich question persistence', () => {
       direction: 'front-to-back',
       scope: 'all',
       questionLimit: 10,
-      questions,
+      questions: combinedQuestions,
     });
 
     const resumed = await testRepo.getLatestActiveTestSession();
     expect(resumed?.id).toBe(sessionId);
     expect(resumed?.questions.map((q) => q.type)).toEqual(
-      expect.arrayContaining(['sequencing', 'matching', 'select-all']),
+      expect.arrayContaining(['sequencing', 'matching', 'select-all', 'clinical-vignette']),
     );
   });
 });

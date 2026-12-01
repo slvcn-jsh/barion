@@ -418,7 +418,7 @@ export type TestOption = {
 export type TestQuestion = {
   id: string;
   card: StudyCard;
-  type: 'multiple-choice' | 'written-recall' | 'true-false' | 'select-all' | 'sequencing' | 'matching';
+  type: 'multiple-choice' | 'written-recall' | 'true-false' | 'select-all' | 'sequencing' | 'matching' | 'clinical-vignette';
   prompt: string;
   proposedAnswer?: string;
   options: TestOption[];
@@ -428,6 +428,14 @@ export type TestQuestion = {
   correctSequenceIds?: string[];
   matchingPairs?: { id: string; left: string; right: string }[];
   matchingChoices?: TestOption[];
+  vignette?: {
+    stem: string;
+    evidenceQuote: string;
+    locator: string;
+    sourceTitle?: string;
+    rationale?: string;
+    generationMode: 'gateway-ai' | 'local-grounded';
+  };
   correctAnswer: string;
   direction?: Exclude<TestDirection, 'both'>;
 };

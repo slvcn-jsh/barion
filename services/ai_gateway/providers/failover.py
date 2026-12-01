@@ -7,8 +7,8 @@ from dataclasses import replace
 from typing import Sequence
 
 from ..errors import GatewayError
-from ..models import BariChatRequest, CardGenerationRequest
-from .base import BariChatResult, GenerationProvider, ProviderResult
+from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteRequest
+from .base import BariChatResult, GenerationProvider, ProviderResult, VignetteResult
 from ..request_context import ACTIVE_BUDGET, RequestBudget, use_budget
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,9 @@ class FailoverGenerationProvider:
 
     async def bari_chat(self, request: BariChatRequest, conversation_history: list[dict[str, str]]) -> BariChatResult:
         return await self._execute(lambda provider: provider.bari_chat(request, conversation_history), request.requestId or "chat")
+
+    async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
+        return await self._execute(lambda provider: provider.generate_vignettes(request), request.requestId)
 
     async def _execute(self, invoke, request_id: str):
         total = ACTIVE_BUDGET.get() or RequestBudget(request_id, monotonic() + 105)

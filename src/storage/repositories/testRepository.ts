@@ -386,7 +386,15 @@ function parseQuestionSnapshot(value: string): TestQuestion[] {
               Array.isArray(candidate.matchingPairs) &&
               candidate.matchingPairs.length > 0 &&
               Array.isArray(candidate.matchingChoices) &&
-              candidate.matchingChoices.length === candidate.matchingPairs.length)
+              candidate.matchingChoices.length === candidate.matchingPairs.length) ||
+            (candidate.type === 'clinical-vignette' &&
+              Boolean(candidate.vignette) &&
+              typeof candidate.vignette?.stem === 'string' &&
+              candidate.vignette.stem.length > 0 &&
+              typeof candidate.vignette?.evidenceQuote === 'string' &&
+              candidate.vignette.evidenceQuote.length > 0 &&
+              typeof candidate.vignette?.locator === 'string' &&
+              candidate.vignette.locator.length > 0)
           ),
       );
     });

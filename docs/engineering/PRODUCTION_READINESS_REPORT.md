@@ -18,9 +18,9 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | TypeScript | Pass |
 | ESLint | 0 errors, 22 warnings |
 | Node tooling/security/deploy tests | 15 pass |
-| Jest | 72 suites / 407 tests pass |
-| Python services | 352 pass; 2 explicit frozen-artifact skips |
-| Browser default / 320×700 / mocked AI fallback | 15/15 / 15/15 / 4/4 pass |
+| Jest | 74 suites / 413 tests pass |
+| Python services | 355 pass; 2 explicit frozen-artifact skips |
+| Browser default / 320×700 / mocked AI fallback | 16/16 / 16/16 / 4/4 pass |
 | Production web export, `deploy:verify` & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes) |
 | Local gateway health/auth | Both HTTP 200 |
 | Gemini catalog / embeddings | Catalog HTTP 200; corrected live embedding returns 768 dimensions |

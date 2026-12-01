@@ -17,10 +17,18 @@ import httpx
 from pydantic import ValidationError
 
 from ..errors import GatewayError
-from ..models import BariChatRequest, BariGroundedAnswer, CardGenerationRequest, GeneratedCardOutput, ProviderUsage
-from ..prompts import BARI_CHAT_SYSTEM_PROMPT, CARD_GENERATION_SYSTEM_PROMPT
+from ..models import (
+    BariChatRequest,
+    BariGroundedAnswer,
+    CardGenerationRequest,
+    ClinicalVignetteOutput,
+    ClinicalVignetteRequest,
+    GeneratedCardOutput,
+    ProviderUsage,
+)
+from ..prompts import BARI_CHAT_SYSTEM_PROMPT, CARD_GENERATION_SYSTEM_PROMPT, CLINICAL_VIGNETTE_SYSTEM_PROMPT
 from ..request_context import logical_request_id, remaining_seconds
-from .base import BariChatResult, ProviderResult
+from .base import BariChatResult, ProviderResult, VignetteResult
 
 CARD_GENERATION_MAX_OUTPUT_TOKENS = 32_768
 CARD_GENERATION_THINKING_LEVEL = "low"
@@ -68,6 +76,43 @@ def _card_schema(_request: CardGenerationRequest) -> dict[str, Any]:
     # Gemini rejects large minItems/maxItems constraints for this nested response.
     # Quantity remains explicit in the prompt and is enforced after generation.
     return _CARD_SCHEMA
+
+
+_VIGNETTE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["vignettes"],
+    "properties": {
+        "vignettes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "cardId",
+                    "vignetteStem",
+                    "leadInQuestion",
+                    "correctAnswer",
+                    "distractors",
+                    "evidenceQuote",
+                    "locator",
+                    "rationale",
+                ],
+                "properties": {
+                    "cardId": {"type": "string"},
+                    "vignetteStem": {"type": "string"},
+                    "leadInQuestion": {"type": "string"},
+                    "correctAnswer": {"type": "string"},
+                    "distractors": {"type": "array", "items": {"type": "string"}},
+                    "evidenceQuote": {"type": "string"},
+                    "locator": {"type": "string"},
+                    "sourceTitle": {"type": "string"},
+                    "rationale": {"type": "string"},
+                },
+            },
+        }
+    },
+}
 
 
 class GeminiGenerationProvider:
@@ -389,6 +434,88 @@ class GeminiGenerationProvider:
                 self._max_attempts,
                 retry_history,
             ),
+        )
+
+    async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{quote(self.model, safe='')}:generateContent"
+        )
+        started = monotonic()
+        cards_payload = [
+            {
+                "cardId": card.cardId,
+                "cardType": card.cardType,
+                "prompt": card.prompt,
+                "answer": card.answer,
+                "evidenceText": card.evidenceText,
+                "locator": card.locator,
+                "sourceTitle": card.sourceTitle,
+                "distractors": card.distractors,
+            }
+            for card in request.cards
+        ]
+        user_prompt = json.dumps(
+            {
+                "difficulty": request.difficulty,
+                "cards": cards_payload,
+            }
+        )
+        response, attempt, retry_history = await self._post_with_retry(
+            url,
+            {
+                "systemInstruction": {"parts": [{"text": CLINICAL_VIGNETTE_SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {
+                    "temperature": min(self._temperature, 0.2),
+                    "maxOutputTokens": 8_192,
+                    "thinkingConfig": {"thinkingLevel": self._thinking_level},
+                    "responseMimeType": "application/json",
+                    "responseJsonSchema": _VIGNETTE_SCHEMA,
+                },
+            },
+            started,
+            "Clinical vignette generation timed out.",
+            "Clinical vignette provider is unavailable.",
+        )
+
+        if not response.is_success:
+            error = _provider_http_error(response, started, attempt)
+            _add_retry_diagnostics(
+                error.diagnostics,
+                self._max_attempts,
+                retry_history,
+                response.status_code in _RETRYABLE_STATUS_CODES,
+            )
+            raise error
+
+        payload: dict[str, Any] = {}
+        try:
+            decoded_payload = response.json()
+            if not isinstance(decoded_payload, dict):
+                raise TypeError("Provider payload must be an object.")
+            payload = decoded_payload
+            _raise_for_generation_stop(payload, response, started, attempt)
+            raw_output = json.loads(_response_text(payload))
+            output = ClinicalVignetteOutput.model_validate(raw_output)
+        except (ValueError, KeyError, TypeError, ValidationError) as error:
+            raise GatewayError(
+                "invalid_provider_response",
+                "Generation provider returned invalid clinical vignette output.",
+                502,
+                True,
+                self.id,
+                {"requestId": request.requestId, "model": self.model},
+            ) from error
+
+        usage = _provider_usage(payload)
+        return VignetteResult(
+            request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or request.requestId,
+            output=output,
+            usage=usage,
+            provider_id=self.id,
+            model_id=self.model,
+            diagnostics=_success_retry_diagnostics(attempt, self._max_attempts, retry_history),
         )
 
 

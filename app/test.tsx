@@ -32,6 +32,8 @@ import {
   recordTestAnswer,
   startTestSession,
 } from '@/storage/repository';
+import { enhanceClinicalVignettesWithGateway } from '@/ai/vignettes';
+import { createSupabaseAccessTokenProvider } from '@/auth';
 import { buildTestQuestions } from '@/testing/questions';
 import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 import { colors, fonts, radii } from '@/theme/colors';
@@ -152,7 +154,12 @@ export default function TestScreen() {
         );
         return;
       }
-      const nextQuestions = buildTestQuestions(cards, format, profile.difficulty, direction);
+      const baseQuestions = buildTestQuestions(cards, format, profile.difficulty, direction);
+      const nextQuestions = format === 'clinical'
+        ? await enhanceClinicalVignettesWithGateway(baseQuestions, profile.difficulty, {
+            accessTokenProvider: createSupabaseAccessTokenProvider(),
+          })
+        : baseQuestions;
       const nextSessionId = await startTestSession({
         deckId: moduleId ? undefined : deckId === 'all' ? undefined : deckId,
         format,
@@ -299,7 +306,7 @@ export default function TestScreen() {
           <View style={styles.heroCopy}>
             <Text style={styles.eyebrow}>ACTIVE RECALL · SOURCE GROUNDED</Text>
             <Text style={styles.heroTitle}>{params.autoStart === '1' ? 'Building practice questions' : 'Build a focused test'}</Text>
-            <Text style={styles.heroBody}>Barion mixes written recall, best-answer recognition, select-all, step ordering, concept matching, and proposed-answer checks, then sends misses back to FSRS automatically.</Text>
+            <Text style={styles.heroBody}>Barion mixes source-grounded clinical vignettes, written recall, best-answer recognition, select-all, step ordering, concept matching, and proposed-answer checks, then sends misses back to FSRS automatically.</Text>
           </View>
         </View>
 
@@ -423,11 +430,11 @@ export default function TestScreen() {
   const awaitingConfidence = Boolean(
     !feedback &&
     (
-      ((current.type === 'multiple-choice' || current.type === 'true-false') && selectedOptionId) ||
+      ((current.type === 'multiple-choice' || current.type === 'true-false' || (current.type === 'clinical-vignette' && current.options.length >= 2)) && selectedOptionId) ||
       pendingStructuredResult
     ),
   );
-  const shortAnswerEvaluation = showWrittenAnswer && !feedback && current.type === 'written-recall'
+  const shortAnswerEvaluation = showWrittenAnswer && !feedback && (current.type === 'written-recall' || (current.type === 'clinical-vignette' && current.options.length === 0))
     ? evaluateShortAnswer(writtenResponse, current.correctAnswer)
     : null;
 
@@ -494,6 +501,21 @@ export default function TestScreen() {
         <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${Math.max(4, progress * 100)}%` }]} /></View>
       </View>
 
+      {current.type === 'clinical-vignette' && current.vignette ? (
+        <View style={styles.vignettePanel}>
+          <View style={styles.advisoryHeader}>
+            <Text style={styles.proposedLabel}>SOURCE-GROUNDED CASE</Text>
+            <Text style={styles.vignetteModePill}>
+              {current.vignette.generationMode === 'gateway-ai' ? 'Cloud AI framed' : 'Local source excerpt'}
+            </Text>
+          </View>
+          <Text style={styles.vignetteStem}>{current.vignette.stem}</Text>
+          <Text style={styles.vignetteSource}>
+            Source: {current.vignette.sourceTitle ? `${current.vignette.sourceTitle} · ` : ''}{current.vignette.locator}
+          </Text>
+        </View>
+      ) : null}
+
       <View style={styles.questionCard}>
         <Text style={styles.deckLabel}>{current.card.deckTitle} · {current.card.cardType.replace(/-/g, ' ')}</Text>
         <Text style={styles.questionTextLarge}>{current.prompt}</Text>
@@ -506,7 +528,7 @@ export default function TestScreen() {
         </View>
       ) : null}
 
-      {current.type === 'multiple-choice' || current.type === 'true-false' ? (
+      {current.type === 'multiple-choice' || current.type === 'true-false' || (current.type === 'clinical-vignette' && current.options.length >= 2) ? (
         <View style={styles.optionList}>{current.options.map((option, index) => {
           const selected = selectedOptionId === option.id;
           const showResult = Boolean(feedback);
@@ -737,6 +759,18 @@ export default function TestScreen() {
         <View style={[styles.feedbackCard, feedback.correct ? styles.feedbackCorrect : styles.feedbackWrong]}>
           <View style={styles.feedbackHeading}><Ionicons name={feedback.correct ? 'checkmark-circle' : 'refresh-circle'} size={24} color={feedback.correct ? colors.green : colors.coral} /><Text style={styles.feedbackTitle}>{feedback.correct ? (feedback.confidence === 'unsure' ? 'Correct, but keep it close' : 'Correct') : feedback.confidence !== 'unsure' ? 'Confident miss · urgent repair added' : 'Added to your repair queue'}</Text></View>
           <StructuredAnswer answer={feedback.question.correctAnswer} variant="study" />
+          {feedback.question.vignette ? (
+            <View style={styles.advisoryCard}>
+              <Text style={styles.proposedLabel}>SOURCE RATIONALE · {feedback.question.vignette.locator}</Text>
+              {feedback.question.vignette.rationale ? (
+                <Text style={styles.body}>{feedback.question.vignette.rationale}</Text>
+              ) : null}
+              <Text style={styles.advisoryDetail}>{feedback.question.vignette.evidenceQuote}</Text>
+              <Text style={styles.advisoryFootnote}>
+                Grounded in your saved source — verify clinical decisions independently.
+              </Text>
+            </View>
+          ) : null}
           <AppButton disabled={busy} icon="arrow-forward" label={questionIndex + 1 === questions.length ? 'See results' : 'Next question'} onPress={() => void goNext()} />
         </View>
       ) : null}
@@ -769,6 +803,7 @@ function parseLimit(value?: string) {
 }
 
 function questionTypeLabel(type: TestQuestion['type']) {
+  if (type === 'clinical-vignette') return 'CLINICAL VIGNETTE';
   if (type === 'multiple-choice') return 'BEST ANSWER';
   if (type === 'true-false') return 'PROPOSED ANSWER';
   if (type === 'select-all') return 'SELECT ALL';
@@ -890,4 +925,8 @@ const styles = StyleSheet.create({
   stepMoveButton: { backgroundColor: colors.surfaceMuted, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6 },
   stepMoveDisabled: { opacity: 0.4 },
   stepMoveText: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 12 },
+  vignetteModePill: { backgroundColor: colors.surfaceTeal, borderRadius: radii.pill, color: colors.tealDark, fontFamily: fonts.bold, fontSize: 10, overflow: 'hidden', paddingHorizontal: 8, paddingVertical: 4 },
+  vignettePanel: { backgroundColor: colors.surface, borderColor: colors.teal, borderRadius: radii.md, borderWidth: 1, gap: 8, maxWidth: '100%', padding: 14 },
+  vignetteSource: { color: colors.muted, fontFamily: fonts.semibold, fontSize: 11, lineHeight: 16 },
+  vignetteStem: { color: colors.ink, fontFamily: fonts.medium, fontSize: 15, lineHeight: 22 },
 });

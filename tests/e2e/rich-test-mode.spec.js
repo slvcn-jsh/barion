@@ -66,4 +66,28 @@ test.describe('rich test formats and advisory short-answer feedback', () => {
     await expect(page.getByText(/of 3 concepts recalled/)).toBeVisible();
     expect(runtimeErrors).toEqual([]);
   });
+
+  test('renders source-grounded clinical vignettes in Clinical focus mode', async ({ page }) => {
+    const runtimeErrors = [];
+    page.on('pageerror', (error) => runtimeErrors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Supabase env vars missing')) {
+        runtimeErrors.push(message.text());
+      }
+    });
+
+    await page.goto('/test', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('radio', { name: /Cardiovascular and endocrine pharmacology/ }).click();
+    await page.getByRole('radio', { name: /All cards/ }).click();
+    await page.getByRole('radio', { name: /Clinical focus/ }).click();
+    await page.getByRole('radio', { name: /Front to back/ }).click();
+    await page.getByLabel('Custom question count').fill('1');
+    await page.getByRole('button', { name: 'Start test' }).click();
+
+    await expect(page.getByText('CLINICAL VIGNETTE', { exact: true })).toBeVisible();
+    await expect(page.getByText('SOURCE-GROUNDED CASE', { exact: true })).toBeVisible();
+    await expect(page.getByText('Local source excerpt', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Sample PDF - page/).first()).toBeVisible();
+    expect(runtimeErrors).toEqual([]);
+  });
 });
