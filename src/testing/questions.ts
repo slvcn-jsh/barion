@@ -1,5 +1,6 @@
 import { learnerAnswer } from '@/cards/answerView';
 import type { StudyCard, StudyDifficulty, TestDirection, TestFormat, TestOption, TestQuestion } from '@/domain/types';
+import { buildLocalClinicalVignette } from '@/testing/vignettes';
 
 const CLINICAL_TYPES = /clinical|contraindication|treatment|risk|diagnostic|mechanism/i;
 const LIST_PATTERN = /[,;]|\band\b/i;
@@ -50,6 +51,17 @@ export function buildTestQuestions(
 
       const selectAll = maybeSelectAllQuestion(card, prompt, correctAnswer, compatiblePool);
       if (selectAll) return selectAll;
+
+      if (format === 'clinical' && index % 3 !== 1) {
+        const vignette = buildLocalClinicalVignette({
+          card,
+          prompt,
+          correctAnswer,
+          distractorAnswers: distractors.map((candidate) => candidate.answer),
+          hashSeed: hash(card.id),
+        });
+        if (vignette) return vignette;
+      }
     }
 
     const trueFalse = maybeTrueFalseQuestion(card, prompt, correctAnswer, reverse, format, difficulty, index, compatiblePool);

@@ -203,3 +203,46 @@ class BariSourceQuote(StrictModel):
 class BariGroundedAnswer(StrictModel):
     quotes: list[BariSourceQuote] = Field(max_length=5)
     cannotAnswer: bool
+
+
+class VignetteCardInput(StrictModel):
+    cardId: str = Field(min_length=1, max_length=200)
+    cardType: str = Field(min_length=1, max_length=80)
+    prompt: str = Field(min_length=1, max_length=800)
+    answer: str = Field(min_length=1, max_length=2_000)
+    evidenceText: str = Field(min_length=10, max_length=6_000)
+    locator: str = Field(min_length=1, max_length=300)
+    sourceTitle: str | None = Field(default=None, max_length=300)
+    distractors: list[str] = Field(default_factory=list, max_length=3)
+
+
+class ClinicalVignetteRequest(StrictModel):
+    requestId: str = Field(min_length=1, max_length=200)
+    cards: list[VignetteCardInput] = Field(min_length=1, max_length=10)
+    difficulty: Literal["foundation", "standard", "challenging"] = "standard"
+
+
+class GeneratedVignette(StrictModel):
+    cardId: str = Field(min_length=1, max_length=200)
+    vignetteStem: str = Field(min_length=20, max_length=900)
+    leadInQuestion: str = Field(min_length=10, max_length=300)
+    correctAnswer: str = Field(min_length=1, max_length=500)
+    distractors: list[str] = Field(default_factory=list, max_length=3)
+    evidenceQuote: str = Field(min_length=10, max_length=2_000)
+    locator: str = Field(min_length=1, max_length=300)
+    sourceTitle: str | None = Field(default=None, max_length=300)
+    rationale: str = Field(min_length=10, max_length=600)
+
+
+class ClinicalVignetteOutput(StrictModel):
+    vignettes: list[GeneratedVignette]
+
+
+class ClinicalVignetteResponse(StrictModel):
+    requestId: str
+    providerRequestId: str | None = None
+    provider: str
+    model: str
+    vignettes: list[GeneratedVignette]
+    rejectedCardIds: list[str] = Field(default_factory=list)
+    usage: ProviderUsage | None = None

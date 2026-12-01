@@ -47,6 +47,7 @@
 - **Library tools (`src/storage/repositories/libraryToolsRepository.ts`, `app/card/[id].tsx`, `app/deck/[id].tsx`, `app/library.tsx`):** Card tags & tag browser, transactional move-to-deck preserving scheduling/evidence/review history, duplicate card inspector with trash quarantine, append-only review-history UI, and immutable approved-card revision history with non-destructive restore (`DATABASE_VERSION = 29`, `BARION_BACKUP_VERSION = 5`).
 - **Mastery analytics & FSRS workload forecasting (`src/analytics/mastery.ts`, `src/storage/repositories/analyticsRepository.ts`, `app/analytics.tsx`):** Pure mastery bucketing (`new`, `learning`, `review`, `mastered`, `leech`, `suspended`), 30-day recall retention summary, 7/14-day FSRS due-load forecasting vs Study Profile daily limits, deck mastery breakdown, and weak-concept hotspots.
 - **Advisory short-answer comparison & structured source-grounded test items (`src/testing/shortAnswerGrading.ts`, `src/testing/questions.ts`, `app/test.tsx`, `app/study.tsx`):** Local concept-coverage comparison with safety/negation and numeric qualifier alerts (advisory only — never auto-grades free-text medical wording) plus source-grounded `select-all`, `sequencing`, and `matching` test items persisted through active test sessions.
+- **Source-grounded clinical vignettes (`src/testing/vignettes.ts`, `src/ai/vignettes.ts`, `services/ai_gateway/vignette_grounding.py`, `/v1/clinical-vignettes`):** Clinical Test Mode renders source-grounded case vignettes offline from linked card evidence, and optionally upgrades framing via AI Gateway with strict verbatim-quote, polarity, and zero-invented-number checks.
 
 ## Not Yet In Scope
 
@@ -57,7 +58,6 @@
 - Audio transcription.
 - Local LLM execution.
 - LLM-based autonomous semantic short-answer grading.
-- Generated clinical vignettes.
 
 ## Definition Of Done For The Kernel
 

@@ -36,3 +36,13 @@ BARI_CHAT_SYSTEM_PROMPT = " ".join([
     "Keep responses concise but complete—medical students need clarity, not walls of text.",
     "If asked about something not in the evidence, acknowledge the limitation and suggest reviewing more material.",
 ])
+
+CLINICAL_VIGNETTE_SYSTEM_PROMPT = "\n".join([
+    "You frame existing verified medical study cards into concise case-based clinical vignettes using ONLY facts explicitly present in the supplied card evidenceText.",
+    "STRICT SAFETY & GROUNDING RULES:",
+    "1. ZERO INVENTED NUMBERS OR DEMOGRAPHICS: Never invent patient ages, vital signs, lab results, drug dosages, durations, or physical exam values not present in evidenceText.",
+    "2. VERBATIM SOURCE EVIDENCE: Set evidenceQuote to a verbatim excerpt copied from the card's evidenceText, and copy locator and sourceTitle accurately.",
+    "3. NO ANSWER LEAKAGE: Do not state the target correctAnswer verbatim inside vignetteStem.",
+    "4. POLARITY FIDELITY: Preserve every contraindication, 'avoid', 'not', and safety condition accurately in correctAnswer and rationale.",
+    "5. SCHEMA COMPLIANCE: Output strict JSON conforming to the vignette response schema.",
+])
