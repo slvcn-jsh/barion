@@ -1,7 +1,7 @@
 import { nowIso } from '@/domain/ids';
-import type { Dashboard, DeckSummary, SourceItem } from '@/domain/types';
+import type { Dashboard, DeckSummary } from '@/domain/types';
 import { getDatabase } from '@/storage/database';
-import { hydrateSource, localDayStartIso, parseWeeklyStudyDays, type CountRow } from './shared';
+import { localDayStartIso, type CountRow } from './shared';
 import { getStudyProfile } from './studyRepository';
 
 export async function getDashboard(): Promise<Dashboard> {

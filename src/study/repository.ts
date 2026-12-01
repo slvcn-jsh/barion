@@ -85,7 +85,7 @@ export async function recordStudyActivity({
     }
 
     if (shouldRepeat) {
-      await txn.runAsync(
+      const requeuedItem = await txn.runAsync(
         `UPDATE study_session_items
          SET attempt_count = attempt_count + 1,
              learning_state = 'learning',
@@ -99,11 +99,14 @@ export async function recordStudyActivity({
         sessionId,
         card.id,
       );
+      if (!requeuedItem.changes) {
+        throw new Error('This card was completed by another study action.');
+      }
       await txn.runAsync('UPDATE study_sessions SET updated_at = ? WHERE id = ?', occurredAt, sessionId);
       return;
     }
 
-    await txn.runAsync(
+    const completedItem = await txn.runAsync(
       `UPDATE study_session_items
        SET status = 'completed', attempt_count = attempt_count + 1,
            learning_state = ?, last_outcome = ?, available_at = ?, completed_at = ?
@@ -115,7 +118,10 @@ export async function recordStudyActivity({
       sessionId,
       card.id,
     );
-    await txn.runAsync(
+    if (!completedItem.changes) {
+      throw new Error('This card was completed by another study action.');
+    }
+    const completedSession = await txn.runAsync(
       `UPDATE study_sessions
        SET completed_count = completed_count + 1,
            status = CASE WHEN completed_count + 1 >= total_count THEN 'completed' ELSE status END,
@@ -126,6 +132,9 @@ export async function recordStudyActivity({
       occurredAt,
       sessionId,
     );
+    if (!completedSession.changes) {
+      throw new Error('The study session is no longer active.');
+    }
   });
 
   return { requeue: shouldRepeat, nextDueAt };

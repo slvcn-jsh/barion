@@ -21,6 +21,10 @@ const STRUCTURED_ANSWER_LABELS = [
 const VAGUE_QUESTION = /\bwhat does\s+(?:page\s+\w+|the (?:text|section|author|document|source))\b|\baccording to\s+(?:page\s+\w+|the (?:text|section|document|source))\b/i;
 const COMPOUND_QUESTION = /\?[^\n?]{3,}\?|\b(?:what|how|why)\b.{5,60}\b(?:and\s+(?:what|how|why|how is it|what are))\b/i;
 const MECHANICAL_TRANSFORM = /\bwhat (?:may|might|can) occur when\b|\bwhat is the result when\b/i;
+const METADATA_QUESTION = /\b(?:benchmark purpose|controlled benchmark|test material|references? used to fact-check|mini-check statements?|original educational material|pdf_input|margin shorthand|student shorthand)\b/i;
+const URL_QUESTION = /^\s*https?:\/\/\S+\s*$|^\s*https?$/i;
+const HEADING_ONLY_QUESTION = /^\s*(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}\s*$/;
+const BROKEN_GRAMMAR_QUESTION = /(?:\bdoes\s+[a-z0-9\s-]+\s+prove\s+that\s+[a-z0-9-]+\s*\?\s*$|\bwhy should\s+.+\s+is avoided\b|\bbe avoided\s+by choosing\s+not\s+be avoided\b)/i;
 
 export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number {
   const structuredLabelCount = STRUCTURED_ANSWER_LABELS.filter((pattern) => pattern.test(draft.answer)).length;
@@ -47,6 +51,10 @@ export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number
   if (VAGUE_QUESTION.test(draft.question)) score -= 0.25;
   if (COMPOUND_QUESTION.test(draft.question)) score -= 0.20;
   if (MECHANICAL_TRANSFORM.test(draft.question)) score -= 0.20;
+  if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) return 0.20;
+  if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) return 0.20;
+  if (HEADING_ONLY_QUESTION.test(draft.question)) return 0.25;
+  if (BROKEN_GRAMMAR_QUESTION.test(draft.question)) return 0.20;
 
   return Math.max(0.50, Math.min(0.98, Number(score.toFixed(2))));
 }
@@ -56,6 +64,10 @@ export function describeGatewayCardQuality(draft: GroundedCardCandidate, score: 
   if (VAGUE_QUESTION.test(draft.question)) issues.push('question depends on source wording');
   if (COMPOUND_QUESTION.test(draft.question)) issues.push('question is compound rather than atomic');
   if (MECHANICAL_TRANSFORM.test(draft.question)) issues.push('question is mechanically transformed from source text');
+  if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) issues.push('card contains source or benchmark metadata');
+  if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) issues.push('card contains a bare URL');
+  if (HEADING_ONLY_QUESTION.test(draft.question)) issues.push('question is merely a section heading');
+  if (BROKEN_GRAMMAR_QUESTION.test(draft.question)) issues.push('question has broken or truncated grammar');
   const safelySanitized = draft.evaluation?.sanitization?.finalDisposition === 'PUBLISH';
   const safelyGroundedCore = draft.evaluation?.publicationDisposition === 'PUBLISH'
     && draft.evaluation.sourceClaimSupported === 'supported'

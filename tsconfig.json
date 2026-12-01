@@ -13,6 +13,14 @@
   },
   "exclude": [
     "node_modules",
+    "tmp",
+    ".tmp*",
+    ".pytest_cache",
+    "dist",
+    "android",
+    "ios",
+    "playwright-report",
+    "test-results",
     "output",
     "app/reference",
     "assets/Barion_Bari_3D_Repository_Starter_Pack"

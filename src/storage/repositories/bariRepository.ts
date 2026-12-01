@@ -1,3 +1,4 @@
+import { runWriteTransaction } from '@/storage/transactions';
 import { createId, nowIso } from '@/domain/ids';
 import type { BariStoredMessage, SourceSegment } from '@/domain/types';
 import { getDatabase } from '@/storage/database';
@@ -6,7 +7,7 @@ export async function getOrCreateBariConversation(
   contextType: 'card' | 'deck' | 'general',
   contextId?: string,
   title = 'Study Assistant',
-): Promise<{ id: string; title: string; messages: BariStoredMessage[] }> {
+): Promise<{ id: string; title: string; messages: BariStoredMessage[]; hasMore: boolean; nextCursor?: string }> {
   const db = await getDatabase();
   let conversation = await db.getFirstAsync<{ id: string; title: string }>(
     'SELECT id, title FROM bari_conversations WHERE context_type = ? AND (context_id = ? OR (context_id IS NULL AND ? IS NULL)) ORDER BY updated_at DESC LIMIT 1',
@@ -30,38 +31,44 @@ export async function getOrCreateBariConversation(
     conversation = { id: newId, title };
   }
 
-  const rawMessages = await db.getAllAsync<{
-    id: string;
-    conversation_id: string;
-    role: 'user' | 'bari';
-    text: string;
-    citations_json: string | null;
-    evidence_json: string | null;
-    created_at: string;
-  }>(
-    'SELECT id, conversation_id, role, text, citations_json, evidence_json, created_at FROM bari_messages WHERE conversation_id = ? ORDER BY created_at ASC',
-    conversation.id,
-  );
+  const page = await getBariConversationMessages(conversation.id);
+  return { id: conversation.id, title: conversation.title, ...page };
+}
 
-  const messages: BariStoredMessage[] = rawMessages.map((m) => ({
-    id: m.id,
-    conversationId: m.conversation_id,
-    role: m.role,
-    text: m.text,
-    citations: m.citations_json ? JSON.parse(m.citations_json) : [],
-    evidence: m.evidence_json ? JSON.parse(m.evidence_json) : [],
-    createdAt: m.created_at,
-  }));
-
-  return { id: conversation.id, title: conversation.title, messages };
+export async function getBariConversationMessages(
+  conversationId: string,
+  options: { before?: string; limit?: number } = {},
+): Promise<{ messages: BariStoredMessage[]; hasMore: boolean; nextCursor?: string }> {
+  const db = await getDatabase();
+  const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 50) || 50));
+  const separator = options.before?.lastIndexOf('|') ?? -1;
+  if (options.before && separator < 1) throw new Error('Invalid message page.');
+  const beforeTime = options.before?.slice(0, separator) ?? null;
+  const beforeId = options.before?.slice(separator + 1) ?? null;
+  const rows = await db.getAllAsync<{
+    id: string; conversation_id: string; role: 'user' | 'bari'; text: string;
+    citations_json: string | null; evidence_json: string | null; created_at: string;
+  }>(`SELECT id, conversation_id, role, text, citations_json, evidence_json, created_at
+      FROM bari_messages WHERE conversation_id = ?
+      AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
+      ORDER BY created_at DESC, id DESC LIMIT ?`, conversationId, beforeTime, beforeTime, beforeTime, beforeId, limit + 1);
+  const hasMore = rows.length > limit;
+  const selected = rows.slice(0, limit).reverse();
+  const array = (value: string | null) => { try { const parsed = JSON.parse(value ?? '[]'); return Array.isArray(parsed) ? parsed : []; } catch { return []; } };
+  return {
+    messages: selected.map((m) => ({ id: m.id, conversationId: m.conversation_id, role: m.role, text: m.text,
+      citations: array(m.citations_json), evidence: array(m.evidence_json), createdAt: m.created_at })),
+    hasMore,
+    nextCursor: hasMore && selected.length ? `${selected[0].created_at}|${selected[0].id}` : undefined,
+  };
 }
 
 export async function saveBariMessage(
   conversationId: string,
   role: 'user' | 'bari',
   text: string,
-  citations: Array<{ segmentId?: string; locator?: string; sectionPath?: string; text?: string }> = [],
-  evidence: Array<{ segmentId: string; locator: string; sectionPath: string; text: string }> = [],
+  citations: { segmentId?: string; locator?: string; sectionPath?: string; text?: string }[] = [],
+  evidence: { segmentId: string; locator: string; sectionPath: string; text: string }[] = [],
   messageId?: string,
   createdAt?: string,
 ): Promise<void> {
@@ -69,8 +76,9 @@ export async function saveBariMessage(
   const id = messageId || createId('msg');
   const timestamp = createdAt || nowIso();
 
-  await db.runAsync(
-    'INSERT OR REPLACE INTO bari_messages (id, conversation_id, role, text, citations_json, evidence_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  await runWriteTransaction(db, async (txn) => {
+  await txn.runAsync(
+    'INSERT INTO bari_messages (id, conversation_id, role, text, citations_json, evidence_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text, citations_json = excluded.citations_json, evidence_json = excluded.evidence_json WHERE bari_messages.conversation_id = excluded.conversation_id',
     id,
     conversationId,
     role,
@@ -80,17 +88,20 @@ export async function saveBariMessage(
     timestamp,
   );
 
-  await db.runAsync(
+  await txn.runAsync(
     'UPDATE bari_conversations SET updated_at = ? WHERE id = ?',
     timestamp,
     conversationId,
   );
+  });
 }
 
 export async function clearBariConversation(conversationId: string): Promise<void> {
   const db = await getDatabase();
-  await db.runAsync('DELETE FROM bari_messages WHERE conversation_id = ?', conversationId);
-  await db.runAsync('UPDATE bari_conversations SET updated_at = ? WHERE id = ?', nowIso(), conversationId);
+  await runWriteTransaction(db, async (txn) => {
+    await txn.runAsync('DELETE FROM bari_messages WHERE conversation_id = ?', conversationId);
+    await txn.runAsync('UPDATE bari_conversations SET updated_at = ? WHERE id = ?', nowIso(), conversationId);
+  });
 }
 
 export async function getSourceSegmentsForDeck(deckId: string): Promise<SourceSegment[]> {

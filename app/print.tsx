@@ -2,12 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Print from 'expo-print';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { buildDeckPrintHtml, type DeckPrintLayout } from '@/cards/print';
 import { AppButton } from '@/components/AppButton';
-import { EmptyState, LoadingState } from '@/components/ScreenState';
+import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import type { DeckSummary, StudyCard } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
 import { getDeck } from '@/storage/repository';
@@ -22,6 +22,9 @@ const LAYOUTS: { id: DeckPrintLayout; title: string; detail: string }[] = [
 
 export default function PrintDeckScreen() {
   const params = useLocalSearchParams<{ deckId?: string }>();
+  const actionLock = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const [deck, setDeck] = useState<DeckSummary | null | undefined>(undefined);
   const [cards, setCards] = useState<StudyCard[]>([]);
   const [layout, setLayout] = useState<DeckPrintLayout>('source-linked');
@@ -29,13 +32,17 @@ export default function PrintDeckScreen() {
 
   useFocusEffect(useCallback(() => {
     if (!params.deckId) { setDeck(null); return; }
-    void initializeDatabase().then(() => getDeck(params.deckId!)).then((result) => { setDeck(result.deck); setCards(result.cards); });
-  }, [params.deckId]));
+    let active = true;
+    void initializeDatabase().then(() => getDeck(params.deckId!)).then((result) => { if (active) { setDeck(result.deck); setCards(result.cards); setLoadError(null); } }).catch(() => { if (active) setLoadError('Print layouts could not load this deck.'); });
+    return () => { active = false; };
+  }, [params.deckId, reload]));
 
   const html = useMemo(() => deck ? buildDeckPrintHtml(deck, cards, layout) : '', [cards, deck, layout]);
 
   async function printDeck() {
     if (!deck || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       if (Platform.OS === 'web') {
@@ -53,12 +60,14 @@ export default function PrintDeckScreen() {
       await Print.printAsync({ html });
     } catch (error) {
       Alert.alert('Print did not finish', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
+    } finally { actionLock.current = false; setBusy(false); }
   }
 
   async function sharePdf() {
     if (!deck || busy) return;
     if (Platform.OS === 'web') { await printDeck(); return; }
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const file = await Print.printToFileAsync({ html, margins: { top: 24, right: 24, bottom: 24, left: 24 } });
@@ -66,15 +75,17 @@ export default function PrintDeckScreen() {
       else Alert.alert('PDF ready', `Saved to ${file.uri}`);
     } catch (error) {
       Alert.alert('PDF was not created', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
+    } finally { actionLock.current = false; setBusy(false); }
   }
 
+  if (deck === undefined && loadError) return <ErrorState message={loadError} onRetry={() => setReload((value) => value + 1)} />;
   if (deck === undefined) return <LoadingState label="Preparing print layouts" />;
   if (!deck) return <EmptyState title="Deck not found" body="Open Print from an active deck." />;
 
   const safeCount = cards.filter((card) => card.status !== 'needs_review').length;
   return (
     <ScrollView contentContainerStyle={styles.container}>
+      <LoadErrorNotice message={loadError} onRetry={() => setReload((value) => value + 1)} />
       <View style={styles.hero}><View style={styles.heroIcon}><Ionicons name="print" size={24} color={colors.surface} /></View><View style={styles.heroCopy}><Text style={styles.eyebrow}>PRINT OR SAVE PDF</Text><Text style={styles.title}>{deck.title}</Text><Text style={styles.heroBody}>{safeCount} safe cards available. Cards waiting for source review are automatically excluded.</Text></View></View>
       <View style={styles.section}><Text style={styles.sectionTitle}>Choose a layout</Text><View style={styles.grid}>{LAYOUTS.map((item) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: layout === item.id }} key={item.id} onPress={() => setLayout(item.id)} style={[styles.choice, layout === item.id && styles.choiceSelected]}><View style={styles.choiceTop}><Text style={styles.choiceTitle}>{item.title}</Text>{layout === item.id ? <Ionicons name="checkmark-circle" size={19} color={colors.blue} /> : null}</View><Text style={styles.body}>{item.detail}</Text></Pressable>)}</View></View>
       <View style={styles.actions}><AppButton disabled={busy || !safeCount} icon="print-outline" label={busy ? 'Preparing…' : 'Print'} onPress={() => void printDeck()} /><AppButton disabled={busy || !safeCount} icon="document-outline" label={Platform.OS === 'web' ? 'Open print dialog' : 'Save or share PDF'} variant="secondary" onPress={() => void sharePdf()} /></View>
@@ -86,7 +97,7 @@ export default function PrintDeckScreen() {
 const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   body: { color: colors.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 18 },
-  choice: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, gap: 5, minWidth: 220, padding: 14 },
+  choice: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexBasis: 200, flexGrow: 1, gap: 5, maxWidth: '100%', minWidth: 0, padding: 14 },
   choiceSelected: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue, borderWidth: 2 },
   choiceTitle: { color: colors.ink, flex: 1, fontFamily: fonts.bold, fontSize: 14 },
   choiceTop: { alignItems: 'center', flexDirection: 'row', gap: 8 },

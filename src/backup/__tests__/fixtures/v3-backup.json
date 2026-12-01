@@ -1,0 +1,130 @@
+{
+  "format": "barion-learning-backup",
+  "formatVersion": 3,
+  "checksum": {
+    "algorithm": "SHA-256",
+    "value": "86df3485c5892e7f863b6003a7554f53cc622bfd63b59af18753abf42aa71991"
+  },
+  "payload": {
+    "app": "barion",
+    "schemaVersion": 11,
+    "exportedAt": "2026-03-10T08:00:00.000Z",
+    "includesSourceFiles": false,
+    "tables": {
+      "courses": [],
+      "decks": [
+        {
+          "id": "v3-deck",
+          "title": "Historical v3 Deck",
+          "description": "Fixture",
+          "color": "#1f4e78",
+          "icon": "book",
+          "created_at": "2026-03-10T08:00:00.000Z",
+          "updated_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "course_modules": [],
+      "module_decks": [],
+      "sources": [
+        {
+          "id": "v3-src",
+          "title": "Historical v3 Source",
+          "filename": "v3.txt",
+          "mime_type": "text/plain",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "local_uri": "backup://source/v3-src",
+          "size_bytes": 64,
+          "status": "ready",
+          "default_deck_id": "v3-deck",
+          "created_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "source_segments": [],
+      "source_study_guides": [
+        {
+          "id": "v3-guide",
+          "source_id": "v3-src",
+          "title": "Guide",
+          "overview": "Overview",
+          "outline_json": "[]",
+          "quick_reference_json": "[]",
+          "discussion_json": "[]",
+          "created_at": "2026-03-10T08:00:00.000Z",
+          "updated_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "notes": [
+        {
+          "id": "v3-note",
+          "deck_id": "v3-deck",
+          "title": "Note",
+          "body": "Fact",
+          "source_id": "v3-src",
+          "created_at": "2026-03-10T08:00:00.000Z",
+          "updated_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "cards": [
+        {
+          "id": "v3-card",
+          "deck_id": "v3-deck",
+          "note_id": "v3-note",
+          "card_type": "basic",
+          "prompt": "Question v3",
+          "answer": "Answer v3",
+          "status": "verified",
+          "is_starred": 0,
+          "created_at": "2026-03-10T08:00:00.000Z",
+          "updated_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "card_evidence": [],
+      "memory_states": [
+        {
+          "card_id": "v3-card",
+          "initial_fsrs_card_json": "{\"due\":\"2026-01-01T08:00:00.000Z\",\"stability\":0,\"difficulty\":0,\"elapsed_days\":0,\"scheduled_days\":0,\"learning_steps\":0,\"reps\":0,\"lapses\":0,\"state\":0}",
+          "fsrs_card_json": "{\"due\":\"2026-01-01T08:00:00.000Z\",\"stability\":0,\"difficulty\":0,\"elapsed_days\":0,\"scheduled_days\":0,\"learning_steps\":0,\"reps\":0,\"lapses\":0,\"state\":0}",
+          "due_at": "2026-03-10T08:00:00.000Z",
+          "scheduler_version": "ts-fsrs-5"
+        }
+      ],
+      "card_learning_state": [],
+      "card_mode_mastery": [
+        {
+          "card_id": "v3-card",
+          "familiarity": 1,
+          "short_due_at": null,
+          "learning_count": 0,
+          "known_count": 1,
+          "last_outcome": "known",
+          "updated_at": "2026-03-10T08:00:00.000Z"
+        }
+      ],
+      "card_quality": [],
+      "generation_jobs": [],
+      "generated_candidates": [],
+      "study_profiles": [],
+      "study_sessions": [],
+      "study_session_items": [],
+      "study_activity_events": [],
+      "study_blocks": [],
+      "game_sessions": [],
+      "game_events": [],
+      "review_events": [
+        {
+          "id": "v3-rev",
+          "card_id": "v3-card",
+          "deck_id": "v3-deck",
+          "reviewed_at": "2026-03-10T08:00:00.000Z",
+          "rating": "good",
+          "response_time_ms": 400,
+          "study_mode": "scheduled",
+          "scheduler_version": "ts-fsrs-5"
+        }
+      ],
+      "test_sessions": [],
+      "test_responses": [],
+      "library_trash": []
+    }
+  }
+}

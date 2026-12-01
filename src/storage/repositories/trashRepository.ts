@@ -527,29 +527,3 @@ async function insertTrashItem(
     JSON.stringify(metadata),
   );
 }
-
-async function resolveRegeneratedCardTrash(db: WritableDatabase, sourceId: string) {
-  const items = await db.getAllAsync<{ id: string; metadataJson: string }>(
-    `SELECT id, metadata_json AS metadataJson
-     FROM library_trash
-     WHERE entity_type = 'source-cards'
-       AND entity_id = ?
-       AND restored_at IS NULL`,
-    sourceId,
-  );
-
-  for (const item of items) {
-    const metadata = JSON.parse(item.metadataJson) as TrashMetadata;
-    const cardIds = metadata.cardIds ?? [];
-    if (!cardIds.length) continue;
-    const placeholders = cardIds.map(() => '?').join(',');
-    const remaining = await db.getFirstAsync<CountRow>(
-      `SELECT COUNT(*) AS count FROM cards
-       WHERE deleted_at IS NOT NULL AND id IN (${placeholders})`,
-      cardIds,
-    );
-    if (Number(remaining?.count ?? 0) === 0) {
-      await db.runAsync('UPDATE library_trash SET restored_at = ? WHERE id = ?', nowIso(), item.id);
-    }
-  }
-}

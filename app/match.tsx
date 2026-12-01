@@ -6,7 +6,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { learnerAnswer } from '@/cards/answerView';
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
-import { EmptyState, LoadingState } from '@/components/ScreenState';
+import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { getLatestMatchSession, recordMatchAttempt, startMatchSession, type MatchSession } from '@/games/matchRepository';
 import { initializeDatabase } from '@/storage/database';
 import { colors, fonts, radii } from '@/theme/colors';
@@ -22,18 +22,35 @@ export default function MatchScreen() {
   const [mistakes, setMistakes] = useState<Record<string, number>>({});
   const [checking, setChecking] = useState(false);
   const startedAt = useRef(Date.now());
+  const actionLock = useRef(false);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
+  const loadTail = useRef<Promise<unknown>>(Promise.resolve());
+  const selectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completedPairs = useRef(new Set<string>());
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    await initializeDatabase();
-    const active = await getLatestMatchSession(params.deckId, params.moduleId);
-    const loaded = active ?? await startMatchSession(params.deckId, params.moduleId);
-    setSession(loaded);
-    setMatched(loaded?.matchedCardIds ?? []);
-    setMistakes(Object.fromEntries((loaded?.mistakeCardIds ?? []).map((cardId) => [cardId, 1])));
-    startedAt.current = Date.now();
+    const version = ++loadVersion.current;
+    const task = loadTail.current.catch(() => undefined).then(async () => {
+      try {
+        await initializeDatabase();
+        const existing = await getLatestMatchSession(params.deckId, params.moduleId);
+        const loaded = existing ?? await startMatchSession(params.deckId, params.moduleId);
+        if (!focused.current || version !== loadVersion.current) return;
+        setSession(loaded); setMatched(loaded?.matchedCardIds ?? []);
+        completedPairs.current = new Set(loaded?.matchedCardIds ?? []);
+        setMistakes(Object.fromEntries((loaded?.mistakeCardIds ?? []).map((cardId) => [cardId, 1])));
+        setChecking(false); setLoadError(null); startedAt.current = Date.now();
+      } catch { if (focused.current && version === loadVersion.current) setLoadError('Match could not load a round. Your saved progress remains safe.'); }
+    });
+    loadTail.current = task;
+    await task;
   }, [params.deckId, params.moduleId]);
-
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useFocusEffect(useCallback(() => {
+    focused.current = true; void load();
+    return () => { focused.current = false; loadVersion.current += 1; if (selectionTimer.current) clearTimeout(selectionTimer.current); actionLock.current = false; };
+  }, [load]));
 
   const tiles = useMemo(() => {
     if (!session) return [];
@@ -47,50 +64,57 @@ export default function MatchScreen() {
   const complete = Boolean(session && matched.length >= session.totalPairs);
 
   async function choose(tile: Tile) {
-    if (!session || checking || matched.includes(tile.cardId)) return;
+    if (!session || checking || actionLock.current || completedPairs.current.has(tile.cardId)) return;
     const promptId = tile.side === 'prompt' ? tile.cardId : selectedPrompt;
     const answerId = tile.side === 'answer' ? tile.cardId : selectedAnswer;
     if (tile.side === 'prompt') setSelectedPrompt(tile.cardId);
     else setSelectedAnswer(tile.cardId);
     if (!promptId || !answerId) return;
 
+    actionLock.current = true;
     setChecking(true);
     try {
       const correct = await recordMatchAttempt(session.id, promptId, answerId, Date.now() - startedAt.current);
+      if (!focused.current) return;
       if (correct) {
+        completedPairs.current.add(promptId);
         setMatched((items) => [...items, promptId]);
         setSession((value) => value ? { ...value, matchedPairs: value.matchedPairs + 1 } : value);
         setSelectedPrompt(null);
         setSelectedAnswer(null);
+        actionLock.current = false;
         setChecking(false);
       } else {
         setMistakes((items) => ({ ...items, [promptId]: (items[promptId] ?? 0) + 1 }));
         setSession((value) => value ? { ...value, mistakeCount: value.mistakeCount + 1 } : value);
-        setTimeout(() => {
+        selectionTimer.current = setTimeout(() => {
           setSelectedPrompt(null);
           setSelectedAnswer(null);
+          actionLock.current = false;
           setChecking(false);
         }, 450);
       }
     } catch (error) {
+      actionLock.current = false;
       setChecking(false);
       Alert.alert('Match was not saved', error instanceof Error ? error.message : 'Please try again.');
     }
   }
 
   async function restart(weakOnly = false) {
-    if (!session) return;
-    setSession(undefined);
-    const weakIds = weakOnly ? Object.keys(mistakes) : undefined;
-    const next = await startMatchSession(params.deckId, params.moduleId, weakIds && weakIds.length >= 2 ? weakIds : undefined);
-    setSession(next);
-    setMatched([]);
-    setMistakes({});
-    setSelectedPrompt(null);
-    setSelectedAnswer(null);
-    startedAt.current = Date.now();
+    if (!session || actionLock.current) return;
+    actionLock.current = true; setChecking(true);
+    try {
+      const weakIds = weakOnly ? Object.keys(mistakes) : undefined;
+      const next = await startMatchSession(params.deckId, params.moduleId, weakIds && weakIds.length >= 2 ? weakIds : undefined);
+      if (!focused.current) return;
+      setSession(next); setMatched([]); completedPairs.current.clear(); setMistakes({}); setSelectedPrompt(null); setSelectedAnswer(null);
+      setLoadError(null); startedAt.current = Date.now();
+    } catch { setLoadError('A new Match round could not be started. Please try again.'); }
+    finally { actionLock.current = false; setChecking(false); }
   }
 
+  if (loadError && session === undefined) return <ErrorState message={loadError} onRetry={() => void load()} />;
   if (session === undefined) return <AppShell active="study"><LoadingState label="Building a safe Match round" /></AppShell>;
   if (!session) {
     return (
@@ -124,6 +148,7 @@ export default function MatchScreen() {
   return (
     <AppShell active="study">
     <ScrollView contentContainerStyle={styles.container}>
+      <LoadErrorNotice message={loadError} onRetry={() => void load()} />
       <View style={styles.header}>
         <View style={styles.headerCopy}><Text style={styles.eyebrow}>MATCH · RECOGNITION PRACTICE</Text><Text style={styles.title}>Connect each question to its answer.</Text></View>
         <View style={styles.score}><Text style={styles.scoreValue}>{matched.length}/{session.totalPairs}</Text><Text style={styles.scoreLabel}>MATCHED</Text></View>
@@ -182,7 +207,7 @@ const styles = StyleSheet.create({
   score: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: radii.md, flexShrink: 0, minWidth: 74, padding: 10 },
   scoreLabel: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 8, letterSpacing: 0.7 },
   scoreValue: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 20 },
-  tile: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, gap: 7, minHeight: 126, minWidth: 155, padding: 13 },
+  tile: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, gap: 7, minHeight: 126, minWidth: 0, padding: 13 },
   tileDone: { backgroundColor: '#eaf8f2', borderColor: '#b9e2d4' },
   tileGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tileKind: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 8, letterSpacing: 0.8 },

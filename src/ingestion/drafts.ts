@@ -364,7 +364,13 @@ function targetQuestion(target: ConceptTarget) {
   const cannot = target.term.match(/^you can(?:not|'t)\s+(.+)$/i);
   if (cannot) return `Can you ${cannot[1].replace(/[.!?]+$/, '')}?`;
   const negative = target.detail.match(/^(.{3,100}?)\s+(?:do|does) not\s+(.{5,180})[.!]?$/i);
-  if (negative) return `Does ${negative[1].trim().replace(/,?\s+such as\s+.+$/i, '')} ${negative[2].trim().replace(/[.!?]+$/, '')}?`;
+  if (negative) {
+    const subject = negative[1].trim().replace(/,?\s+such as\s+.+$/i, '');
+    const predicate = negative[2].trim().replace(/[.!?]+$/, '');
+    if (predicate.split(/\s+/).length >= 3 && !/\b(that|which|is|are|a|an|the|of|to|for|in|on|at|by)$/i.test(predicate)) {
+      return `Why does ${subject} not ${predicate}?`;
+    }
+  }
   return `What should you recall about ${target.term}?`;
 }
 
@@ -537,7 +543,7 @@ function createFindingSeeds(segment: ParsedSegment, sentences: string[], index: 
 
 function createContraindicationSeeds(sentences: string[], index: number): DraftSeed[] {
   const sentence = sentences[index];
-  if (!/\b(avoid|avoided|contraindicated|contraindication|should not be used|should be avoided|not recommended)\b/i.test(sentence)) {
+  if (!/\b(contraindicated|contraindication|should not be used|should be avoided|not recommended)\b/i.test(sentence)) {
     return [];
   }
 
@@ -546,6 +552,7 @@ function createContraindicationSeeds(sentences: string[], index: number): DraftS
   const reason = extractReason(sentence);
   const cleanedSubject = cleanSubject(subject || condition || sentence);
   if (!isUsefulSubject(cleanedSubject)) return [];
+  if (/\b(avoid|avoided|choosing|should|must|contraindicated)\b/i.test(cleanedSubject)) return [];
 
   const direct = reason
     ? `${capitalize(cleanedSubject)} should be avoided because ${cleanClause(reason)}`
@@ -816,11 +823,12 @@ function focusedEvidence(sentences: string[], index: number) {
 }
 
 function splitSentences(text: string) {
-  const lines = text
+  const unwrapped = text.replace(/([a-z0-9,;:\-])\r?\n([a-z])/g, '$1 $2');
+  const lines = unwrapped
     .split(/\n+/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const chunks = lines.length > 1 ? lines : [text];
+  const chunks = lines.length > 1 ? lines : [unwrapped];
 
   return chunks
     .flatMap((chunk) => chunk.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [chunk])

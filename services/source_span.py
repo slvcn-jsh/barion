@@ -204,7 +204,7 @@ def _bounded_layout_matches(source_text: str, evidence_text: str) -> list[tuple[
                 break
             source_index = next_index
         total_skipped = source_index - start_index + 1 - len(evidence_tokens)
-        if not valid or total_skipped < 1 or total_skipped > allowed_total_skipped:
+        if not valid or total_skipped < 0 or total_skipped > allowed_total_skipped:
             continue
         matches.append((start_token[1], source_tokens[source_index][2]))
     return list(dict.fromkeys(matches))

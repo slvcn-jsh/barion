@@ -3,7 +3,7 @@ import { BariChatModal } from '@/components/BariChatModal';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Speech from 'expo-speech';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { learnerAnswer } from '@/cards/answerView';
@@ -45,6 +45,7 @@ import {
 import { studyQueueEmptyCopy } from '@/study/availability';
 import { recordStudyActivity } from '@/study/repository';
 import { colors, fonts, radii } from '@/theme/colors';
+import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 
 export default function StudyScreen() {
   const params = useLocalSearchParams<{ deckId?: string; moduleId?: string; focus?: string; mode?: string; size?: string; engine?: string; goal?: string }>();
@@ -59,6 +60,8 @@ export default function StudyScreen() {
   const [session, setSession] = useState<ActiveStudySession | null>(null);
   const [reviewHoldCard, setReviewHoldCard] = useState<StudyCard | null>(null);
   const [holdingReview, setHoldingReview] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionLock = useRef(false);
   const [recallDraft, setRecallDraft] = useState('');
   const [emptyReason, setEmptyReason] = useState<StudyQueueEmptyReason>('no-cards');
 
@@ -178,83 +181,116 @@ export default function StudyScreen() {
     }, [refresh]),
   );
 
+  function beginAction() {
+    if (actionLock.current) return false;
+    actionLock.current = true;
+    setActionBusy(true);
+    return true;
+  }
+
+  function endAction() {
+    actionLock.current = false;
+    setActionBusy(false);
+  }
+
   async function grade(rating: ReviewRating) {
-    if (!current) {
+    if (!current || !beginAction()) {
       return;
     }
 
-    const responseTime = Date.now() - startedAt;
-    if (memoryPolicy === 'fsrs') {
-      await recordCardReview(
-        current,
-        rating,
-        responseTime,
-        engineMode === 'audio' ? 'audio' : engineMode === 'learn' ? 'learn' : 'scheduled',
-        session?.id,
-      );
-      setLastReviewed(current);
-      setQueue((items) => items.slice(1));
-      setSession((value) => value ? { ...value, completedCount: value.completedCount + 1, cards: value.cards.filter((card) => card.id !== current.id) } : value);
-    } else if (session) {
+    try {
+      const card = current;
+      const responseTime = Date.now() - startedAt;
+      if (memoryPolicy === 'fsrs') {
+        await recordCardReview(
+          card,
+          rating,
+          responseTime,
+          engineMode === 'audio' ? 'audio' : engineMode === 'learn' ? 'learn' : 'scheduled',
+          session?.id,
+        );
+        setLastReviewed(card);
+        setQueue((items) => items.slice(1));
+        setSession((value) => value ? { ...value, completedCount: value.completedCount + 1, cards: value.cards.filter((item) => item.id !== card.id) } : value);
+      } else if (session) {
+        const result = await recordStudyActivity({
+          sessionId: session.id,
+          card,
+          engineMode,
+          learningGoal,
+          outcome: rating,
+          responseTimeMs: responseTime,
+        });
+        setLastReviewed(null);
+        setQueue((items) => result.requeue ? (items.length > 1 ? [...items.slice(1), items[0]] : items) : items.slice(1));
+        setSession((value) => value ? {
+          ...value,
+          completedCount: value.completedCount + (result.requeue ? 0 : 1),
+          cards: result.requeue
+            ? (value.cards.length > 1 ? [...value.cards.slice(1), value.cards[0]] : value.cards)
+            : value.cards.filter((item) => item.id !== card.id),
+        } : value);
+      }
+      setRevealed(false);
+      setRecallDraft('');
+      setStartedAt(Date.now());
+    } catch (error) {
+      Alert.alert('Rating was not saved', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      endAction();
+    }
+  }
+
+  async function recordSimpleOutcome(outcome: StudyActivityOutcome) {
+    if (!current || !session || !beginAction()) return;
+    try {
+      const card = current;
       const result = await recordStudyActivity({
         sessionId: session.id,
-        card: current,
+        card,
         engineMode,
         learningGoal,
-        outcome: rating,
-        responseTimeMs: responseTime,
+        outcome,
+        responseTimeMs: Date.now() - startedAt,
       });
-      setLastReviewed(null);
       setQueue((items) => result.requeue ? (items.length > 1 ? [...items.slice(1), items[0]] : items) : items.slice(1));
       setSession((value) => value ? {
         ...value,
         completedCount: value.completedCount + (result.requeue ? 0 : 1),
         cards: result.requeue
           ? (value.cards.length > 1 ? [...value.cards.slice(1), value.cards[0]] : value.cards)
-          : value.cards.filter((card) => card.id !== current.id),
+          : value.cards.filter((item) => item.id !== card.id),
       } : value);
-    }
-    setRevealed(false);
-    setRecallDraft('');
-    setStartedAt(Date.now());
-  }
-
-  async function recordSimpleOutcome(outcome: StudyActivityOutcome) {
-    if (!current || !session) return;
-    const result = await recordStudyActivity({
-      sessionId: session.id,
-      card: current,
-      engineMode,
-      learningGoal,
-      outcome,
-      responseTimeMs: Date.now() - startedAt,
-    });
-    setQueue((items) => result.requeue ? (items.length > 1 ? [...items.slice(1), items[0]] : items) : items.slice(1));
-    setSession((value) => value ? {
-      ...value,
-      completedCount: value.completedCount + (result.requeue ? 0 : 1),
-      cards: result.requeue
-        ? (value.cards.length > 1 ? [...value.cards.slice(1), value.cards[0]] : value.cards)
-        : value.cards.filter((card) => card.id !== current.id),
-    } : value);
-    setRevealed(false);
-    setRecallDraft('');
-    setStartedAt(Date.now());
-  }
-
-  async function undo() {
-    if (!lastReviewed) {
-      return;
-    }
-
-    const restored = await undoLastReview(lastReviewed.id, session?.id);
-    if (restored) {
-      setQueue((items) => [lastReviewed, ...items.filter((item) => item.id !== lastReviewed.id)]);
-      setLastReviewed(null);
-      setSession((value) => value ? { ...value, completedCount: Math.max(0, value.completedCount - 1), cards: [lastReviewed, ...value.cards.filter((card) => card.id !== lastReviewed.id)] } : value);
       setRevealed(false);
       setRecallDraft('');
       setStartedAt(Date.now());
+    } catch (error) {
+      Alert.alert('Study action was not saved', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      endAction();
+    }
+  }
+
+  async function undo() {
+    if (!lastReviewed || !beginAction()) {
+      return;
+    }
+
+    try {
+      const card = lastReviewed;
+      const restored = await undoLastReview(card.id, session?.id);
+      if (restored) {
+        setQueue((items) => [card, ...items.filter((item) => item.id !== card.id)]);
+        setLastReviewed(null);
+        setSession((value) => value ? { ...value, completedCount: Math.max(0, value.completedCount - 1), cards: [card, ...value.cards.filter((item) => item.id !== card.id)] } : value);
+        setRevealed(false);
+        setRecallDraft('');
+        setStartedAt(Date.now());
+      }
+    } catch (error) {
+      Alert.alert('Undo was not saved', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      endAction();
     }
   }
 
@@ -429,13 +465,39 @@ export default function StudyScreen() {
 
       <FlipStudyCard key={current.id} card={current} evidenceDisplay={profile?.evidenceDisplay} reviewStyle={profile?.reviewStyle} revealed={revealed} onFlip={flip} />
 
-      {engineMode === 'learn' && revealed && recallDraft.trim() ? (
-        <View style={styles.recallComparison}>
-          <Text style={styles.recallLabel}>WHAT YOU RECALLED</Text>
-          <Text style={styles.recallText}>{recallDraft.trim()}</Text>
-          <Text style={styles.recallHelp}>Compare meaning and required qualifiers against the answer before rating.</Text>
-        </View>
-      ) : null}
+      {engineMode === 'learn' && revealed && recallDraft.trim() ? (() => {
+        const advisory = evaluateShortAnswer(recallDraft, current.answer);
+        const pct = Math.round(advisory.conceptCoverage * 100);
+        return (
+          <View style={styles.recallComparison}>
+            <View style={styles.advisoryTopline}>
+              <Text style={styles.recallLabel}>WHAT YOU RECALLED</Text>
+              <Text
+                style={[
+                  styles.advisoryBadge,
+                  advisory.verdict === 'polarity-mismatch'
+                    ? styles.advisoryBadgeWarn
+                    : advisory.verdict === 'strong-match'
+                      ? styles.advisoryBadgeStrong
+                      : styles.advisoryBadgeMid,
+                ]}
+              >
+                {pct}% concept overlap
+              </Text>
+            </View>
+            <Text style={styles.recallText}>{recallDraft.trim()}</Text>
+            {advisory.missingTerms.length ? (
+              <Text style={styles.recallHelp}>
+                Check missing terms: {advisory.missingTerms.slice(0, 5).join(', ')}
+              </Text>
+            ) : null}
+            {advisory.qualifierAlerts.map((alertText) => (
+              <Text key={alertText} style={styles.advisoryAlert}>{alertText}</Text>
+            ))}
+            <Text style={styles.recallHelp}>Advisory only — compare meaning and required qualifiers before rating.</Text>
+          </View>
+        );
+      })() : null}
 
       <AppButton icon="sparkles-outline" label="Ask Bari" variant="quiet" onPress={() => setBariChatOpen(true)} />
 
@@ -449,10 +511,10 @@ export default function StudyScreen() {
 
       {!revealed ? (
         <View style={styles.primaryActions}>
-          <AppButton label={engineMode === 'learn' ? 'Compare answer' : 'Reveal'} icon="eye-outline" onPress={() => setRevealed(true)} />
-          <AppButton label="Skip" icon="play-skip-forward-outline" variant="secondary" onPress={skip} />
+          <AppButton disabled={actionBusy} label={engineMode === 'learn' ? 'Compare answer' : 'Reveal'} icon="eye-outline" onPress={() => setRevealed(true)} />
+          <AppButton disabled={actionBusy} label="Skip" icon="play-skip-forward-outline" variant="secondary" onPress={skip} />
           <AppButton
-            disabled={holdingReview}
+            disabled={holdingReview || actionBusy}
             label="Hold for source check"
             icon="alert-circle-outline"
             variant="quiet"
@@ -462,22 +524,22 @@ export default function StudyScreen() {
       ) : (
         <>
           {engineMode === 'browse' ? (
-            <AppButton icon="arrow-forward" label={remaining === 1 ? 'Finish browsing' : 'Next card'} onPress={() => void recordSimpleOutcome('viewed')} />
+            <AppButton disabled={actionBusy} icon="arrow-forward" label={remaining === 1 ? 'Finish browsing' : 'Next card'} onPress={() => void recordSimpleOutcome('viewed')} />
           ) : engineMode === 'basic-sort' || engineMode === 'loop-sort' ? (
             <View style={styles.sortGrid}>
-              <RatingButton label="Still learning" helper={engineMode === 'loop-sort' ? 'Returns in this round' : 'Save for practice'} tone="danger" onPress={() => void recordSimpleOutcome('learning')} />
-              <RatingButton label="Know" helper="Clear for this round" tone="calm" onPress={() => void recordSimpleOutcome('known')} />
+              <RatingButton disabled={actionBusy} label="Still learning" helper={engineMode === 'loop-sort' ? 'Returns in this round' : 'Save for practice'} tone="danger" onPress={() => void recordSimpleOutcome('learning')} />
+              <RatingButton disabled={actionBusy} label="Know" helper="Clear for this round" tone="calm" onPress={() => void recordSimpleOutcome('known')} />
             </View>
           ) : (
             <View style={styles.gradeGrid}>
-              <RatingButton label="Again" helper={intervalLabels?.again ?? 'Soon'} tone="danger" onPress={() => void grade('again')} />
-              <RatingButton label="Hard" helper={intervalLabels?.hard ?? 'Soon'} tone="warn" onPress={() => void grade('hard')} />
-              <RatingButton label="Good" helper={intervalLabels?.good ?? 'Later'} tone="primary" onPress={() => void grade('good')} />
-              <RatingButton label="Easy" helper={intervalLabels?.easy ?? 'Later'} tone="calm" onPress={() => void grade('easy')} />
+              <RatingButton disabled={actionBusy} label="Again" helper={intervalLabels?.again ?? 'Soon'} tone="danger" onPress={() => void grade('again')} />
+              <RatingButton disabled={actionBusy} label="Hard" helper={intervalLabels?.hard ?? 'Soon'} tone="warn" onPress={() => void grade('hard')} />
+              <RatingButton disabled={actionBusy} label="Good" helper={intervalLabels?.good ?? 'Later'} tone="primary" onPress={() => void grade('good')} />
+              <RatingButton disabled={actionBusy} label="Easy" helper={intervalLabels?.easy ?? 'Later'} tone="calm" onPress={() => void grade('easy')} />
             </View>
           )}
           <AppButton
-            disabled={holdingReview}
+            disabled={holdingReview || actionBusy}
             label="Answer is confusing or unsafe"
             icon="alert-circle-outline"
             variant="secondary"
@@ -487,7 +549,7 @@ export default function StudyScreen() {
       )}
 
       {lastReviewed ? (
-        <AppButton label="Undo Last Rating" icon="arrow-undo-outline" variant="secondary" onPress={undo} />
+        <AppButton disabled={actionBusy} label="Undo Last Rating" icon="arrow-undo-outline" variant="secondary" onPress={undo} />
       ) : null}
     </ScrollView>
     <ConfirmDialog
@@ -517,18 +579,32 @@ function RatingButton({
   label,
   helper,
   tone,
+  disabled = false,
   onPress,
 }: {
   label: string;
   helper: string;
   tone: 'danger' | 'warn' | 'primary' | 'calm';
+  disabled?: boolean;
   onPress: () => void;
 }) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onBlur={() => setFocused(false)}
+      onFocus={() => setFocused(true)}
       onPress={onPress}
-      style={({ pressed }) => [styles.ratingButton, styles[tone], pressed && styles.ratingPressed]}
+      style={({ pressed }) => [
+        styles.ratingButton,
+        styles[tone],
+        disabled && styles.ratingDisabled,
+        focused && !disabled && styles.ratingFocused,
+        pressed && !disabled && styles.ratingPressed,
+      ]}
     >
       <Text style={[styles.ratingLabel, tone === 'danger' && styles.ratingLabelOnDark]}>
         {label}
@@ -603,7 +679,13 @@ const styles = StyleSheet.create({
   },
   profileChip: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, flexDirection: 'row', gap: 6, paddingHorizontal: 10, paddingVertical: 7 },
   profileChipText: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, textTransform: 'capitalize' },
-  recallComparison: { backgroundColor: colors.surface, borderColor: colors.lineStrong, borderRadius: radii.md, borderWidth: 1, gap: 7, padding: 14 },
+  advisoryAlert: { color: '#9a5b09', fontFamily: fonts.semibold, fontSize: 11, lineHeight: 17 },
+  advisoryBadge: { borderRadius: radii.pill, fontFamily: fonts.bold, fontSize: 10, overflow: 'hidden', paddingHorizontal: 8, paddingVertical: 4 },
+  advisoryBadgeMid: { backgroundColor: colors.surfaceMuted, color: colors.blueDark },
+  advisoryBadgeStrong: { backgroundColor: '#eaf8f2', color: colors.green },
+  advisoryBadgeWarn: { backgroundColor: colors.warningSurface, color: '#9a5b09' },
+  advisoryTopline: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', maxWidth: '100%' },
+  recallComparison: { backgroundColor: colors.surface, borderColor: colors.lineStrong, borderRadius: radii.md, borderWidth: 1, gap: 7, maxWidth: '100%', padding: 14 },
   recallHelp: { color: colors.muted, fontFamily: fonts.regular, fontSize: 10, lineHeight: 16 },
   recallInput: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, fontFamily: fonts.medium, fontSize: 14, lineHeight: 21, minHeight: 86, padding: 12, textAlignVertical: 'top' },
   recallLabel: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 0.9 },
@@ -618,6 +700,13 @@ const styles = StyleSheet.create({
     minWidth: 148,
     paddingHorizontal: 12,
     paddingVertical: 12,
+  },
+  ratingDisabled: {
+    opacity: 0.5,
+  },
+  ratingFocused: {
+    borderColor: colors.blueDark,
+    borderWidth: 2,
   },
   ratingHelper: {
     color: colors.muted,

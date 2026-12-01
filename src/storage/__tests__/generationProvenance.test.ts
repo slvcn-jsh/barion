@@ -1,12 +1,12 @@
 import type * as SQLite from 'expo-sqlite';
 
-jest.mock('expo-sqlite', () => ({}));
-
 import {
   normalizeGenerationJobProvenance,
   recoverInterruptedGenerationJobs,
   retireLegacyPendingCandidates,
 } from '@/storage/database';
+
+jest.mock('expo-sqlite', () => ({}));
 
 describe('generation job provenance recovery', () => {
   it('normalizes restored legacy failures without relabeling them as remote or fallback success', async () => {

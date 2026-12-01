@@ -1,0 +1,66 @@
+services:
+  - type: web
+    name: barion-ai-gateway
+    runtime: docker
+    dockerfilePath: ./services/ai_gateway/Dockerfile
+    dockerContext: .
+    healthCheckPath: /v1/health
+    autoDeploy: false
+    envVars:
+      - key: BARION_ENV
+        value: production
+      - key: BARION_AI_AUTH_MODE
+        value: supabase
+      - key: PRIMARY_GENERATION_PROVIDER
+        value: gemini
+      - key: PRIMARY_GENERATION_MODEL
+        value: gemini-3.8-flash
+      - key: FALLBACK_GENERATION_MODEL
+        value: gemini-3.5-flash-lite
+      - key: PRIMARY_EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: BARI_CHAT_MODEL
+        value: gemini-3.8-flash
+      - key: BARI_CHAT_FALLBACK_MODEL
+        value: gemini-3.5-flash-lite
+      - key: BARION_AI_JWT_AUDIENCE
+        value: authenticated
+      - key: BARION_AI_MAX_ACCESS_TOKEN_LIFETIME_SECONDS
+        value: "3600"
+      - key: BARION_AI_RATE_LIMIT_REQUESTS
+        value: "30"
+      - key: BARION_AI_RATE_LIMIT_WINDOW_SECONDS
+        value: "60"
+      - key: BARION_AI_DAILY_REQUEST_LIMIT
+        value: "200"
+      - key: SUPABASE_URL
+        sync: false
+      - key: BARION_AI_ALLOWED_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: web
+    name: barion-ingestion-api
+    runtime: docker
+    dockerfilePath: ./services/ingestion_api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: BARION_ENV
+        value: production
+      - key: BARION_INGESTION_AUTH_MODE
+        value: supabase
+      - key: BARION_AI_JWT_AUDIENCE
+        value: authenticated
+      - key: BARION_AI_MAX_ACCESS_TOKEN_LIFETIME_SECONDS
+        value: "3600"
+      - key: BARION_INGESTION_MAX_CONCURRENT
+        value: "2"
+      - key: BARION_INGESTION_TIMEOUT_SECONDS
+        value: "45"
+      - key: SUPABASE_URL
+        sync: false
+      - key: BARION_ALLOWED_ORIGINS
+        sync: false

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { AppShell } from '@/components/AppShell';
 import { useAuth } from '@/auth';
@@ -14,6 +14,12 @@ type ToolItem = {
 };
 
 const studyTools: ToolItem[] = [
+  {
+    body: 'Inspect FSRS retention, mastery breakdown, weak hotspots, and 14-day due forecasts.',
+    href: '/analytics',
+    icon: 'stats-chart-outline' as const,
+    label: 'Mastery and workload',
+  },
   {
     body: 'Plan review blocks around due cards, quick-spacing cards, and exams.',
     href: '/calendar',
@@ -41,11 +47,12 @@ const studyTools: ToolItem[] = [
 ];
 
 const libraryTools: ToolItem[] = [
+  { href: '/privacy', icon: 'shield-checkmark-outline', label: 'Privacy and data', body: 'Control cloud transmission, device-owned library access, and local erasure.' },
   {
-    body: 'Check paused cards, recover removed items, and inspect weak material.',
+    body: 'Browse card tags, inspect duplicates, check paused cards, and recover removed items.',
     href: '/library',
     icon: 'shield-checkmark-outline' as const,
-    label: 'Source checks and trash',
+    label: 'Source checks, tags, and trash',
   },
   {
     body: 'Create backups, restore safely, and see local/offline storage status.',
@@ -68,6 +75,7 @@ const libraryTools: ToolItem[] = [
 ];
 
 export default function MoreScreen() {
+  const compact = useWindowDimensions().width < 600;
   const { session, signOut } = useAuth();
 
   function handleSignOut() {
@@ -79,7 +87,7 @@ export default function MoreScreen() {
         {
           style: 'destructive',
           text: 'Sign out',
-          onPress: () => { void signOut(); },
+          onPress: () => { void signOut().catch((error: unknown) => Alert.alert('Sign out did not finish', error instanceof Error ? error.message : 'Please try again.')); },
         },
       ],
     );
@@ -88,7 +96,7 @@ export default function MoreScreen() {
   return (
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.hero}>
+        <View style={[styles.hero, compact && { flexDirection: 'column', alignItems: 'stretch' }]}>
           <View style={styles.heroIcon}>
             <Ionicons name="ellipsis-horizontal-circle" size={30} color={colors.blue} />
           </View>
@@ -133,9 +141,9 @@ export default function MoreScreen() {
                 <Ionicons name="log-in-outline" size={22} color={colors.blueDark} />
               </View>
               <View style={styles.toolCopy}>
-                <Text style={styles.toolTitle}>Sign in for AI card generation</Text>
+                <Text style={styles.toolTitle}>Account and cloud access</Text>
                 <Text style={styles.toolBody}>
-                  Sign in to unlock Gemini-powered card creation from your notes.
+                  Sign in for configured cloud services. Your local library stays on this device and is shared by accounts using this installation.
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.slate} />
@@ -197,7 +205,7 @@ const styles = StyleSheet.create({
   container: { gap: 18, marginHorizontal: 'auto', maxWidth: 980, padding: 18, paddingBottom: 48, width: '100%' },
   eyebrow: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.2 },
   hero: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: radii.lg, flexDirection: 'row', gap: 16, padding: 21 },
-  heroCopy: { flex: 1, gap: 6, minWidth: 220 },
+  heroCopy: { flex: 1, gap: 6, minWidth: 0 },
   heroIcon: { alignItems: 'center', backgroundColor: colors.surface, borderRadius: 18, height: 60, justifyContent: 'center', width: 60 },
   pressed: { opacity: 0.78, transform: [{ scale: 0.99 }] },
   section: { gap: 11 },
@@ -227,7 +235,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
     minHeight: 86,
-    minWidth: 250,
+    minWidth: 0,
     padding: 14,
   },
   toolCopy: { flex: 1, gap: 3, minWidth: 0 },

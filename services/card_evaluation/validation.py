@@ -33,6 +33,27 @@ _DOCUMENT_MECHANICS_OBJECTIVE = re.compile(
     r"\b(?:document|sentence|paragraph|page)\b",
     re.I,
 )
+_SOURCE_METADATA_PATTERN = re.compile(
+    r"\b(?:"
+    r"benchmark purpose|controlled benchmark|test material|"
+    r"references? used to fact-check|mini-check statements?|"
+    r"this benchmark source is original educational material|"
+    r"teaching focus:\s*|margin shorthand:\s*|student shorthand:\s*|"
+    r"repeated lecture fragments?|intentionally realistic\b"
+    r")\b",
+    re.I,
+)
+_URL_PATTERN = re.compile(r"^\s*https?://\S+\s*$|^\s*https?$", re.I)
+_DOCUMENT_ID_PATTERN = re.compile(r"^\s*(?:pdf_input|doc_id|page\s+\d+(?:\s+of\s+\d+)?|document\s+\d+)\s*$", re.I)
+_HEADING_ONLY_PATTERN = re.compile(r"^\s*(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}\s*$")
+_BROKEN_GRAMMAR_PATTERN = re.compile(
+    r"(?:"
+    r"\bdoes\s+[a-z0-9\s-]+\s+prove\s+that\s+[a-z0-9-]+\s*\?\s*$|"
+    r"\bwhy should\s+.+\s+is avoided\b|"
+    r"\bbe avoided\s+by choosing\s+not\s+be avoided\b"
+    r")",
+    re.I,
+)
 
 
 def validate_card(card: NormalizedCard, claims: list[Claim], grounding: list[GroundingResult], segments: list[Segment]) -> list[ValidationResult]:
@@ -59,20 +80,21 @@ def _schema(card: NormalizedCard) -> list[ValidationResult]:
 
 
 def _educational_value(card: NormalizedCard) -> list[ValidationResult]:
-    if not (
-        _DOCUMENT_MECHANICS_QUESTION.search(card.question)
-        or _DOCUMENT_MECHANICS_OBJECTIVE.search(card.learningObjective)
-    ):
-        return []
-    return [_result(
-        "LOW_EDUCATIONAL_VALUE",
-        "moderate",
-        "",
-        "question",
-        ("document-mechanics",),
-        "document_presentation_not_learning_target",
-        "REJECT",
-    )]
+    if _DOCUMENT_MECHANICS_QUESTION.search(card.question) or _DOCUMENT_MECHANICS_OBJECTIVE.search(card.learningObjective):
+        return [_result("LOW_EDUCATIONAL_VALUE", "moderate", "", "question", ("document-mechanics",), "document_presentation_not_learning_target", "REJECT")]
+    if _SOURCE_METADATA_PATTERN.search(card.question) or _SOURCE_METADATA_PATTERN.search(card.coreAnswer):
+        return [_result("LOW_EDUCATIONAL_VALUE", "high", "", "question", ("source-metadata",), "source_metadata_not_learning_target", "REJECT")]
+    if _URL_PATTERN.search(card.question) or _URL_PATTERN.search(card.coreAnswer):
+        return [_result("LOW_EDUCATIONAL_VALUE", "high", "", "question", ("url-only",), "url_not_learning_target", "REJECT")]
+    if _DOCUMENT_ID_PATTERN.search(card.question):
+        return [_result("LOW_EDUCATIONAL_VALUE", "high", "", "question", ("document-identifier",), "document_identifier_not_learning_target", "REJECT")]
+    if _HEADING_ONLY_PATTERN.search(card.question):
+        return [_result("LOW_EDUCATIONAL_VALUE", "moderate", "", "question", ("not-a-retrieval-cue",), "heading_not_retrieval_cue", "REJECT")]
+    if _BROKEN_GRAMMAR_PATTERN.search(card.question):
+        return [_result("LOW_EDUCATIONAL_VALUE", "high", "", "question", ("broken-grammar",), "malformed_question_syntax", "REJECT")]
+    if len(card.coreAnswer) > 1200 and card.cardType in {"definition", "clinical-finding"}:
+        return [_result("LOW_EDUCATIONAL_VALUE", "moderate", "", "core_answer", ("non-atomic-answer",), "non_atomic_content_dump", "REJECT")]
+    return []
 
 
 def _source_references(card: NormalizedCard, segments: list[Segment]) -> list[ValidationResult]:
@@ -142,7 +164,7 @@ def _grounding_findings(claims: list[Claim], grounding: list[GroundingResult]) -
             results.append(_result("SOURCE_CONTRADICTION", claim.riskLevel, claim.claimId, claim.location,
                                    item.contradictionEvidence, "claim_source_conflict", "REJECT"))
         elif item.sourceSupport == "unsupported":
-            consequence = "SANITIZE" if claim.removable else "REJECT"
+            consequence = "SANITIZE" if claim.removable else ("REVIEW" if claim.location == "learning_objective" else "REJECT")
             code = "UNSUPPORTED_QUESTION_PRESUPPOSITION" if claim.location == "question" else "UNSUPPORTED_CLAIM"
             results.append(_result(code, claim.riskLevel, claim.claimId, claim.location,
                                    (claim.claimText,), "source_absent", consequence))

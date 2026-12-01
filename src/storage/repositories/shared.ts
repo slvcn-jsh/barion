@@ -1,6 +1,3 @@
-import type * as SQLite from 'expo-sqlite';
-import { Platform } from 'react-native';
-
 import { createId, nowIso } from '@/domain/ids';
 import {
   normalizeSourceStatus,
@@ -13,9 +10,13 @@ import {
 import type { GeneratedStudyGuide } from '@/ingestion/studyGuide';
 import { applyFsrsReview, schedulerVersion } from '@/scheduler/fsrs';
 import { getDatabase } from '@/storage/database';
+import type { WritableDatabase } from '@/storage/transactions';
+
+// Preserve repository consumers while the queue itself stays independent of initialization.
+export { runWriteTransaction } from '@/storage/transactions';
+export type { WritableDatabase } from '@/storage/transactions';
 
 export type CountRow = { count: number };
-export type WritableDatabase = SQLite.SQLiteDatabase;
 
 export type TrashMetadata = {
   sourceId?: string;
@@ -30,35 +31,6 @@ export type ImportedCardResult = {
   skippedDuplicateCount: number;
   clozeCardCount: number;
 };
-
-// Expo SQLite web transactions share one connection. Queue only multi-statement
-// repository transactions so a second BEGIN cannot interrupt an active owner.
-const writeTransactionTails = new WeakMap<SQLite.SQLiteDatabase, Promise<void>>();
-
-export async function runWriteTransaction(
-  db: SQLite.SQLiteDatabase,
-  task: (txn: WritableDatabase) => Promise<void>,
-) {
-  const predecessor = writeTransactionTails.get(db) ?? Promise.resolve();
-  const operation = predecessor.catch(() => undefined).then(async () => {
-    if (Platform.OS === 'web') {
-      await db.withTransactionAsync(async () => task(db));
-      return;
-    }
-
-    await db.withExclusiveTransactionAsync(task);
-  });
-  const tail = operation.then(() => undefined, () => undefined);
-  writeTransactionTails.set(db, tail);
-
-  try {
-    await operation;
-  } finally {
-    if (writeTransactionTails.get(db) === tail) {
-      writeTransactionTails.delete(db);
-    }
-  }
-}
 
 export function localDayStartIso(): string {
   const now = new Date();
@@ -229,7 +201,7 @@ export async function writeReviewState(
   const cardJson = JSON.stringify(nextCard);
   const dueAt = makeDueNow ? reviewedAt : scheduled.dueAt;
 
-  await db.runAsync(
+  const reviewInsert = await db.runAsync(
     `INSERT INTO review_events
      (id, card_id, deck_id, reviewed_at, rating, response_time_ms, study_mode, scheduler_version, study_session_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -243,8 +215,11 @@ export async function writeReviewState(
     schedulerVersion,
     studySessionId ?? null,
   );
+  if (!reviewInsert.changes) {
+    throw new Error('Review event was not saved.');
+  }
 
-  await db.runAsync(
+  const memoryUpdate = await db.runAsync(
     `UPDATE memory_states
      SET fsrs_card_json = ?, difficulty = ?, stability = ?, retrievability = ?,
          due_at = ?, last_reviewed_at = ?, scheduler_version = ?
@@ -258,6 +233,9 @@ export async function writeReviewState(
     schedulerVersion,
     card.id,
   );
+  if (!memoryUpdate.changes) {
+    throw new Error('Card memory state is unavailable; review was not saved.');
+  }
 }
 
 export async function burySiblingCards(db: WritableDatabase, cardId: string, reviewedAt: string) {

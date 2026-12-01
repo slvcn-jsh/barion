@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from services.ai_gateway.errors import GatewayError
 from services.ai_gateway.models import CardGenerationRequest, CardGenerationResponse
@@ -50,30 +51,31 @@ class ProviderSettings:
 
 def load_provider_settings(env_path: Path = _GATEWAY_ENV_PATH) -> ProviderSettings:
     """Load direct-provider settings without requiring gateway HTTP authentication."""
-    load_dotenv(dotenv_path=env_path, override=False)
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    # Read a private file without leaking settings into unrelated jobs or tests.
+    environment = {**dotenv_values(env_path), **os.environ}
+    api_key = (environment.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
         raise ValueError(f"GEMINI_API_KEY is not configured in the process environment or {env_path}.")
 
-    provider = os.getenv("PRIMARY_GENERATION_PROVIDER", "gemini").strip().lower()
+    provider = (environment.get("PRIMARY_GENERATION_PROVIDER") or "gemini").strip().lower()
     if provider != "gemini":
         raise ValueError(f"Unsupported generation provider: {provider}.")
 
-    model = os.getenv("PRIMARY_GENERATION_MODEL", DEFAULT_GENERATION_MODEL).strip()
+    model = (environment.get("PRIMARY_GENERATION_MODEL") or "").strip() if "PRIMARY_GENERATION_MODEL" in environment else DEFAULT_GENERATION_MODEL
     if not model:
         raise ValueError("PRIMARY_GENERATION_MODEL is required.")
 
-    timeout_raw = os.getenv("BARION_AI_PROVIDER_TIMEOUT_SECONDS", "20").strip()
+    timeout_raw = (environment.get("BARION_AI_PROVIDER_TIMEOUT_SECONDS") or "20").strip()
     try:
         timeout_seconds = float(timeout_raw)
     except ValueError as error:
         raise ValueError("BARION_AI_PROVIDER_TIMEOUT_SECONDS must be numeric.") from error
-    if timeout_seconds < 1 or timeout_seconds > 120:
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 1 or timeout_seconds > 120:
         raise ValueError("BARION_AI_PROVIDER_TIMEOUT_SECONDS must be between 1 and 120.")
 
-    max_attempts = _env_int("BARION_AI_PROVIDER_MAX_ATTEMPTS", 3, 1, 10)
-    retry_base_delay_seconds = _env_float("BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS", 1, 0, 60)
-    retry_max_delay_seconds = _env_float("BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS", 16, 0, 300)
+    max_attempts = _env_int("BARION_AI_PROVIDER_MAX_ATTEMPTS", 3, 1, 10, environment)
+    retry_base_delay_seconds = _env_float("BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS", 1, 0, 60, environment)
+    retry_max_delay_seconds = _env_float("BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS", 16, 0, 300, environment)
     if retry_base_delay_seconds > retry_max_delay_seconds:
         raise ValueError(
             "BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS must not exceed "
@@ -85,22 +87,22 @@ def load_provider_settings(env_path: Path = _GATEWAY_ENV_PATH) -> ProviderSettin
     )
 
 
-def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+def _env_int(name: str, default: int, minimum: int, maximum: int, environment: dict) -> int:
     try:
-        value = int(os.getenv(name, str(default)))
-    except ValueError as error:
+        value = int(environment.get(name, str(default)))
+    except (ValueError, TypeError) as error:
         raise ValueError(f"{name} must be an integer.") from error
     if value < minimum or value > maximum:
         raise ValueError(f"{name} must be between {minimum} and {maximum}.")
     return value
 
 
-def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+def _env_float(name: str, default: float, minimum: float, maximum: float, environment: dict) -> float:
     try:
-        value = float(os.getenv(name, str(default)))
-    except ValueError as error:
+        value = float(environment.get(name, str(default)))
+    except (ValueError, TypeError) as error:
         raise ValueError(f"{name} must be numeric.") from error
-    if value < minimum or value > maximum:
+    if not math.isfinite(value) or value < minimum or value > maximum:
         raise ValueError(f"{name} must be between {minimum} and {maximum}.")
     return value
 
@@ -498,8 +500,8 @@ def _merged_response(
 
 
 def configured_model() -> str:
-    load_dotenv(dotenv_path=_GATEWAY_ENV_PATH, override=False)
-    return os.getenv("PRIMARY_GENERATION_MODEL", DEFAULT_GENERATION_MODEL).strip() or DEFAULT_GENERATION_MODEL
+    environment = {**dotenv_values(_GATEWAY_ENV_PATH), **os.environ}
+    return (environment.get("PRIMARY_GENERATION_MODEL") or DEFAULT_GENERATION_MODEL).strip() or DEFAULT_GENERATION_MODEL
 
 
 def _to_card(raw: dict[str, Any], index: int) -> Card:

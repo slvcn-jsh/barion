@@ -156,7 +156,7 @@ function boundedLayoutMatches(sourceText: string, evidenceText: string) {
   const evidenceTokens = sourceTokenize(evidenceText);
   if (evidenceTokens.length < MIN_LAYOUT_EVIDENCE_TOKENS || sourceTokens.length < evidenceTokens.length) return [];
 
-  const matches: Array<{ start: number; end: number }> = [];
+  const matches: { start: number; end: number }[] = [];
   const allowedTotalSkipped = Math.min(MAX_TOTAL_SKIPPED_TOKENS, evidenceTokens.length * 2);
   for (let startIndex = 0; startIndex < sourceTokens.length; startIndex += 1) {
     if (sourceTokens[startIndex].value !== evidenceTokens[0].value) continue;
@@ -208,7 +208,7 @@ function unsafeSkippedToken(value: string) {
   return UNSAFE_SKIPPED_TOKENS.has(value) || /\d/u.test(value);
 }
 
-function dedupeSpans(spans: Array<{ start: number; end: number }>) {
+function dedupeSpans(spans: { start: number; end: number }[]) {
   const seen = new Set<string>();
   return spans.filter(({ start, end }) => {
     const key = `${start}:${end}`;

@@ -35,7 +35,7 @@ export function applyFsrsReview(fsrsCardJson: string, rating: ReviewRating, revi
 
 export function replayFsrsReviews(
   initialFsrsCardJson: string,
-  reviews: { rating: ReviewRating; reviewedAt: string }[],
+  reviews: { rating: ReviewRating; reviewedAt: string; studyMode?: string }[],
 ) {
   let state: {
     cardJson: string;
@@ -55,6 +55,12 @@ export function replayFsrsReviews(
 
   for (const review of reviews) {
     state = applyFsrsReview(state.cardJson, review.rating, new Date(review.reviewedAt));
+    // Practice-test failures use the same immediate repair queue rule when
+    // replayed after restore/undo as when the original response was recorded.
+    if (review.studyMode === 'practice-test' && review.rating === 'again') {
+      state.dueAt = review.reviewedAt;
+      state.cardJson = JSON.stringify({ ...JSON.parse(state.cardJson), due: review.reviewedAt });
+    }
   }
 
   return state;

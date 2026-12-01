@@ -1,6 +1,7 @@
 const http = require('node:http');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { metroWorkerCount } = require('./development-env');
 
 const publicPort = Number(process.env.BARION_WEB_PORT || 8081);
 const metroPort = Number(process.env.BARION_METRO_PORT || publicPort + 1);
@@ -50,18 +51,32 @@ proxy.on('upgrade', (request, socket, head) => {
 });
 
 const expoCli = require.resolve('expo/bin/cli');
+const expoArgs = process.argv.slice(2);
+if (!expoArgs.includes('--web')) expoArgs.unshift('--web');
 const expo = spawn(
   process.execPath,
-  [expoCli, 'start', '--port', String(metroPort), ...process.argv.slice(2)],
+  [expoCli, 'start', '--port', String(metroPort), '--max-workers', metroWorkerCount(), ...expoArgs],
   { stdio: 'inherit' },
 );
 
 let closing = false;
+function terminateChild(child, signal) {
+  if (!child || child.killed || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
+  }
+  child.kill(signal);
+}
+
 function shutdown(signal) {
   if (closing) return;
   closing = true;
   proxy.close();
-  expo.kill(signal);
+  terminateChild(expo, signal);
 }
 
 expo.on('exit', (code) => {

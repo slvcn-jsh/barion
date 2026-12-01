@@ -1,8 +1,9 @@
 import * as SQLite from 'expo-sqlite';
 
 import { seedDatabaseIfNeeded } from '@/storage/seed';
+import { runWriteTransaction } from '@/storage/transactions';
 
-export const DATABASE_VERSION = 27;
+export const DATABASE_VERSION = 29;
 
 let database: SQLite.SQLiteDatabase | null = null;
 let initializationPromise: Promise<void> | null = null;
@@ -31,15 +32,23 @@ export async function initializeDatabase() {
 async function initializeDatabaseOnce() {
   const db = await getDatabase();
 
+  const versionRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  const currentVersion = versionRow?.user_version ?? 0;
+  if (currentVersion > DATABASE_VERSION) {
+    throw new Error('This library was opened by a newer Barion version. Update Barion before opening it.');
+  }
+
+  // Connection pragmas precede the transaction; journal mode cannot change inside one.
   await db.execAsync(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
   `);
-
-  const versionRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-  const currentVersion = versionRow?.user_version ?? 0;
-
-  await migrateDatabase(db, currentVersion);
+  await runWriteTransaction(db, async (txn) => {
+    await migrateDatabase(txn, currentVersion);
+    if ((await txn.getAllAsync('PRAGMA foreign_key_check')).length) {
+      throw new Error('The library contains broken references. Migration was rolled back; restore a verified backup.');
+    }
+  });
   await seedDatabaseIfNeeded(db);
   await ensureSearchIndex(db);
   await rebuildSearchIndexIfNeeded(db);
@@ -48,6 +57,11 @@ async function initializeDatabaseOnce() {
 async function migrateDatabase(db: SQLite.SQLiteDatabase, currentVersion: number) {
   await db.execAsync(`
     CREATE TABLE IF NOT EXISTS app_metadata (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_preferences (
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
     );
@@ -194,6 +208,8 @@ async function migrateDatabase(db: SQLite.SQLiteDatabase, currentVersion: number
       attempt_count INTEGER NOT NULL DEFAULT 0,
       next_attempt_at TEXT,
       candidate_checkpoint_json TEXT,
+      gateway_request_count INTEGER NOT NULL DEFAULT 0,
+      observed_token_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT
     );
@@ -445,6 +461,24 @@ async function migrateDatabase(db: SQLite.SQLiteDatabase, currentVersion: number
       elapsed_ms INTEGER NOT NULL DEFAULT 0,
       occurred_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS card_tags (
+      card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      tag TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (card_id, tag)
+    );
+
+    CREATE TABLE IF NOT EXISTS card_revisions (
+      id TEXT PRIMARY KEY NOT NULL,
+      card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      prompt TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      status TEXT NOT NULL,
+      quality_notes TEXT NOT NULL DEFAULT '',
+      change_reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 
   await db.runAsync(
@@ -616,6 +650,28 @@ async function migrateDatabase(db: SQLite.SQLiteDatabase, currentVersion: number
     await retireLegacyPendingCandidates(db);
   }
 
+  if (currentVersion < 29) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS card_tags (
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (card_id, tag)
+      );
+
+      CREATE TABLE IF NOT EXISTS card_revisions (
+        id TEXT PRIMARY KEY NOT NULL,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        prompt TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        status TEXT NOT NULL,
+        quality_notes TEXT NOT NULL DEFAULT '',
+        change_reason TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
   await repairInvalidSourceStatuses(db);
 
   const needsSourceDeckRepair =
@@ -650,6 +706,8 @@ async function repairInvalidSourceStatuses(db: SQLite.SQLiteDatabase) {
 
 async function ensureRequiredColumns(db: SQLite.SQLiteDatabase) {
   return {
+    generationJobGatewayRequestCount: await addColumnIfMissing(db, 'generation_jobs', 'gateway_request_count', 'INTEGER NOT NULL DEFAULT 0'),
+    generationJobObservedTokenCount: await addColumnIfMissing(db, 'generation_jobs', 'observed_token_count', 'INTEGER NOT NULL DEFAULT 0'),
     cardDeletedAt: await addColumnIfMissing(db, 'cards', 'deleted_at', 'TEXT'),
     deckArchivedAt: await addColumnIfMissing(db, 'decks', 'archived_at', 'TEXT'),
     deckDeletedAt: await addColumnIfMissing(db, 'decks', 'deleted_at', 'TEXT'),
@@ -1422,6 +1480,8 @@ async function createIndexes(db: SQLite.SQLiteDatabase) {
     CREATE INDEX IF NOT EXISTS idx_bari_conversations_context ON bari_conversations(context_type, context_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bari_messages_conversation ON bari_messages(conversation_id, created_at ASC);
     CREATE INDEX IF NOT EXISTS idx_game_events_session ON game_events(session_id, occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_card_tags_tag ON card_tags(tag);
+    CREATE INDEX IF NOT EXISTS idx_card_revisions_card ON card_revisions(card_id, created_at DESC);
   `);
 }
 

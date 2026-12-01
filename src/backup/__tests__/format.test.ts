@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   BARION_BACKUP_FORMAT,
   BARION_BACKUP_VERSION,
   backupTableNames,
   parseBackupEnvelope,
+  parseBackupFile,
   summarizeBackupTables,
   type BackupTables,
 } from '@/backup/format';
@@ -59,6 +62,11 @@ describe('Barion backup format', () => {
     expect(() => parseBackupEnvelope(JSON.stringify(backup))).toThrow('cards data is damaged');
   });
 
+  it.each(['not-a-version', 1.5, null])('rejects unsupported format identifiers: %s', (version) => {
+    const backup = { ...validBackup(), formatVersion: version };
+    expect(() => parseBackupEnvelope(JSON.stringify(backup))).toThrow('cannot restore backup format');
+  });
+
   it('preserves durable generation checkpoints as scalar generation-job data', () => {
     const backup = validBackup();
     const checkpoint = JSON.stringify({ checkpointVersion: 1, allCandidates: [] });
@@ -106,5 +114,26 @@ describe('Barion backup format', () => {
     const parsed = parseBackupEnvelope(JSON.stringify(backup));
     expect(parsed.payload.tables.bari_conversations).toEqual([]);
     expect(parsed.payload.tables.bari_messages).toEqual([]);
+  });
+
+  it('upgrades version-four backups with empty tag and revision tables', () => {
+    const backup = validBackup();
+    backup.formatVersion = 4 as typeof BARION_BACKUP_VERSION;
+    delete (backup.payload.tables as Partial<BackupTables>).card_tags;
+    delete (backup.payload.tables as Partial<BackupTables>).card_revisions;
+
+    const parsed = parseBackupEnvelope(JSON.stringify(backup));
+    expect(parsed.payload.tables.card_tags).toEqual([]);
+    expect(parsed.payload.tables.card_revisions).toEqual([]);
+  });
+
+  it.each(['v1-backup.json', 'v2-backup.json', 'v3-backup.json'])('parses frozen historical fixture %s and normalizes newer tables', (fixture) => {
+    const raw = readFileSync(join(__dirname, 'fixtures', fixture), 'utf8');
+    const parsed = parseBackupFile(raw);
+    expect(parsed.envelope.formatVersion).toBe(BARION_BACKUP_VERSION);
+    expect(parsed.envelope.payload.tables.bari_conversations).toEqual([]);
+    expect(parsed.envelope.payload.tables.bari_messages).toEqual([]);
+    expect(parsed.envelope.payload.tables.cards).toHaveLength(1);
+    expect(parsed.envelope.payload.tables.review_events).toHaveLength(1);
   });
 });

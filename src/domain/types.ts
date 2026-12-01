@@ -418,11 +418,16 @@ export type TestOption = {
 export type TestQuestion = {
   id: string;
   card: StudyCard;
-  type: 'multiple-choice' | 'written-recall' | 'true-false';
+  type: 'multiple-choice' | 'written-recall' | 'true-false' | 'select-all' | 'sequencing' | 'matching';
   prompt: string;
   proposedAnswer?: string;
   options: TestOption[];
   correctOptionId?: string;
+  correctOptionIds?: string[];
+  sequenceItems?: TestOption[];
+  correctSequenceIds?: string[];
+  matchingPairs?: { id: string; left: string; right: string }[];
+  matchingChoices?: TestOption[];
   correctAnswer: string;
   direction?: Exclude<TestDirection, 'both'>;
 };
@@ -445,7 +450,7 @@ export type BariStoredMessage = {
   conversationId: string;
   role: 'user' | 'bari';
   text: string;
-  citations: Array<{ segmentId?: string; locator?: string; sectionPath?: string; text?: string }>;
-  evidence: Array<{ segmentId: string; locator: string; sectionPath: string; text: string }>;
+  citations: { segmentId?: string; locator?: string; sectionPath?: string; text?: string }[];
+  evidence: { segmentId: string; locator: string; sectionPath: string; text: string }[];
   createdAt: string;
 };

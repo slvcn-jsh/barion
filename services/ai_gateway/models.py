@@ -154,6 +154,7 @@ class ProviderUsage(StrictModel):
 
 class CardGenerationResponse(StrictModel):
     requestId: str
+    providerRequestId: str | None = None
     provider: str
     model: str
     output: GeneratedCardOutput
@@ -166,6 +167,7 @@ class BariChatMessagePayload(StrictModel):
 
 
 class BariChatRequest(StrictModel):
+    requestId: str | None = Field(default=None, max_length=200)
     conversationId: str | None = Field(default=None, max_length=200)
     message: str = Field(min_length=1, max_length=8_000)
     mode: Literal["source-strict", "explain"] = "source-strict"
@@ -181,6 +183,7 @@ class BariGeneration(StrictModel):
     provider: str | None = None
     model: str | None = None
     requestId: str
+    providerRequestId: str | None = None
 
 
 class BariChatResponse(StrictModel):
@@ -190,3 +193,13 @@ class BariChatResponse(StrictModel):
     actions: list[dict[str, object]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     generation: BariGeneration
+
+
+class BariSourceQuote(StrictModel):
+    segmentId: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=2_000)
+
+
+class BariGroundedAnswer(StrictModel):
+    quotes: list[BariSourceQuote] = Field(max_length=5)
+    cannotAnswer: bool

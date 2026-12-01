@@ -12,6 +12,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { useReducedMotion, useScreenActivity } from '@/hooks/useScreenActivity';
 import { colors } from '@/theme/colors';
 
 export type BariExpression = 'idle' | 'thinking' | 'happy' | 'explaining';
@@ -33,7 +34,7 @@ export function BariMascot({
   size = 'md',
   expression = 'idle',
   showBadge = false,
-  animated = true,
+  animated: requestedAnimation = true,
   showShadow = true,
   interactive = false,
   onPress,
@@ -50,14 +51,17 @@ export function BariMascot({
             ? 100
             : 44;
 
-  const floatAnim = useRefSafe(0);
-  const scaleAnim = useRefSafe(1);
-  const rotateAnim = useRefSafe(0);
-  const badgeScaleAnim = useRefSafe(1);
+  const activeScreen = useScreenActivity();
+  const reducedMotion = useReducedMotion();
+  const animated = requestedAnimation && activeScreen && !reducedMotion;
+  const floatAnim = useRef(new Animated.Value(0)).current;
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const rotateAnim = useRef(new Animated.Value(0)).current;
+  const badgeScaleAnim = useRef(new Animated.Value(1)).current;
 
   // 1. Continuous physical float loop (decoupled from expression changes)
   // Changing expressions or typing in chat will NEVER interrupt the vertical float mid-air.
-  useEffectSafe(() => {
+  useEffect(() => {
     if (!animated) {
       floatAnim.setValue(0);
       return;
@@ -85,10 +89,10 @@ export function BariMascot({
     return () => {
       floatLoop.stop();
     };
-  }, [animated]);
+  }, [animated, floatAnim]);
 
   // 2. Expression-specific reaction animations (runs independently)
-  useEffectSafe(() => {
+  useEffect(() => {
     if (!animated) {
       rotateAnim.setValue(0);
       scaleAnim.setValue(1);
@@ -159,10 +163,10 @@ export function BariMascot({
     return () => {
       loop?.stop();
     };
-  }, [animated, expression]);
+  }, [animated, expression, rotateAnim, scaleAnim]);
 
   // 3. Badge pop animation on expression change
-  useEffectSafe(() => {
+  useEffect(() => {
     if (!showBadge || !animated) return;
     badgeScaleAnim.setValue(0.4);
     Animated.spring(badgeScaleAnim, {
@@ -171,7 +175,7 @@ export function BariMascot({
       tension: 190,
       useNativeDriver: true,
     }).start();
-  }, [expression, showBadge, animated]);
+  }, [expression, showBadge, animated, badgeScaleAnim]);
 
   function handlePress() {
     if (animated) {
@@ -354,7 +358,8 @@ export function BariMascot({
   return (
     <View
       accessibilityLabel={`Bari Mascot (${expression})`}
-      accessibilityRole="image"
+      accessibilityRole={interactive || onPress ? undefined : "image"}
+      accessible={!interactive && !onPress}
       style={[
         styles.container,
         {
@@ -378,26 +383,6 @@ export function BariMascot({
       )}
     </View>
   );
-}
-
-function useRefSafe(initialValue: number) {
-  try {
-    const ref = useRef<Animated.Value | null>(null);
-    if (!ref.current) {
-      ref.current = new Animated.Value(initialValue);
-    }
-    return ref.current;
-  } catch {
-    return new Animated.Value(initialValue);
-  }
-}
-
-function useEffectSafe(effect: React.EffectCallback, deps?: React.DependencyList) {
-  try {
-    useEffect(effect, deps);
-  } catch {
-    // Ignored in direct function call testing
-  }
 }
 
 const styles = StyleSheet.create({

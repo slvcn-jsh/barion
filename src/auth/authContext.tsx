@@ -6,6 +6,8 @@ export type AuthContextValue = {
   /** false while initial session restore is in flight */
   sessionReady: boolean;
   signOut: () => Promise<void>;
+  passwordRecovery?: boolean;
+  finishPasswordRecovery?: () => void;
 };
 
 export const AuthContext = createContext<AuthContextValue>({

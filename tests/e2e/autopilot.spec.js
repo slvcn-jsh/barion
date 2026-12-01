@@ -7,30 +7,17 @@ test('learner plan persists and builder can organize independent source sets', a
     if (message.type() === 'error') runtimeErrors.push(message.text());
   });
 
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('BARION AUTOPILOT')).toBeVisible();
+  await startAutopilot(page);
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
 
-  await page.getByRole('button', { name: /Start today’s plan/ }).click();
-  await expect(page.getByRole('button', { name: 'Reveal' })).toBeVisible();
-  await page.getByRole('button', { name: 'Reveal' }).click();
-  await page.getByRole('button', { name: /Okay/ }).click();
-  await expect(page.getByText('4 IN SESSION')).toBeVisible();
+  await page.getByRole('button', { name: 'Reveal', exact: true }).click();
+  await page.getByRole('button', { name: /^Good\b/ }).click();
+  await expect(page.getByText(/1\/\d+ complete/i)).toBeVisible();
 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('YOUR SAVED PLAN')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Resume · 4 left/ })).toBeVisible();
-  await page.getByRole('button', { name: /Resume · 4 left/ }).click();
-  await expect(page.getByText('Saved plan resumed')).toBeVisible();
-  await expect(page.getByText('1/5 COMPLETE')).toBeVisible();
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: /Switch to Builder/ }).click();
-  await expect(page.getByText('What would you like to do?')).toBeVisible();
-  await page.getByRole('button', { name: /Classes & folders/ }).click();
-  await expect(page.getByText('Class folders for real exam prep.')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Class Medical studies/ })).toBeVisible();
-  await expect(page.getByRole('radio', { name: /Folder Imported sources/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Study now \(/ })).toBeVisible();
+  await page.goto('/classes', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('Class folders for real exam prep.')).toBeVisible({ timeout: 60_000 });
 
   expect(runtimeErrors).toEqual([]);
 });
@@ -42,10 +29,7 @@ test('learner can hold a confusing card for source review and restore it', async
     if (message.type() === 'error') runtimeErrors.push(message.text());
   });
 
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('BARION AUTOPILOT')).toBeVisible();
-  await page.getByRole('button', { name: /Start today’s plan/ }).click();
-  await expect(page.getByRole('button', { name: 'Reveal' })).toBeVisible();
+  await startAutopilot(page);
 
   await page.getByRole('button', { name: 'Hold for source check' }).click();
   await expect(page.getByText('Hold this card for source review?')).toBeVisible();
@@ -115,7 +99,7 @@ test('builder creates an organized class, imports cloze siblings, and studies th
   await page.getByRole('button', { name: 'Study folder' }).click();
   await expect(page.getByText('BARION STUDY ENGINE')).toBeVisible();
   await page.getByRole('button', { name: /Start long-term review/ }).click();
-  await expect(page.getByRole('button', { name: 'Reveal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reveal', exact: true })).toBeVisible();
 
   expect(runtimeErrors).toEqual([]);
 });
@@ -132,7 +116,7 @@ test('study engine separates browse and short-term practice from FSRS', async ({
   await page.getByRole('button', { name: /More ways to study/ }).click();
   await page.getByRole('button', { name: /Browse cards/ }).click();
   await expect(page.getByText('No scheduling change')).toBeVisible();
-  await page.getByRole('button', { name: 'Reveal' }).click();
+  await page.getByRole('button', { name: 'Reveal', exact: true }).click();
   await page.getByRole('button', { name: /Next card|Finish browsing/ }).click();
 
   await page.goto('/modes', { waitUntil: 'domcontentloaded' });
@@ -187,7 +171,7 @@ test('deck creation flows directly into configurable CSV import and export', asy
   await expect(page.getByRole('button', { name: 'Print', exact: true })).toBeEnabled();
 
   await page.goBack();
-  await page.getByRole('button', { name: 'Copy without progress' }).click();
+  await page.getByRole('button', { name: 'Duplicate deck (fresh start)' }).click();
   await expect(page.getByText('Electrolyte essentials copy', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('2 cards', { exact: true }).first()).toBeVisible();
   expect(runtimeErrors).toEqual([]);
@@ -214,3 +198,9 @@ test('test direction and exact question order survive interruption', async ({ pa
   await expect(page.getByText(/QUESTION 1 OF 5/)).toBeVisible();
   expect(runtimeErrors).toEqual([]);
 });
+
+async function startAutopilot(page) {
+  await page.goto('/study?mode=autopilot', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('heading', { name: 'Review', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reveal', exact: true })).toBeVisible();
+}

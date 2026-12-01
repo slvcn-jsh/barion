@@ -1,9 +1,9 @@
+import { Platform } from 'react-native';
+import { runWriteTransaction } from '@/storage/repositories/shared';
+
 jest.mock('@/storage/database', () => ({
   getDatabase: jest.fn(),
 }));
-
-import { Platform } from 'react-native';
-import { runWriteTransaction } from '@/storage/repositories/shared';
 
 type Deferred = {
   promise: Promise<void>;

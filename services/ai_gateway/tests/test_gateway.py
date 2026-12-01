@@ -74,6 +74,7 @@ class FakeProvider:
         return BariChatResult(
             request_id="chat-request-1",
             message="Based on the evidence, metformin reduces hepatic glucose production.",
+            source_quotes=[{"segmentId": "segment-1", "text": "Metformin reduces hepatic glucose production."}],
             usage=ProviderUsage(inputTokens=45, outputTokens=15),
         )
 
@@ -419,7 +420,7 @@ def test_end_to_end_generation_rejects_unsupported_card_and_returns_usage():
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["requestId"] == "provider-request-1"
+    assert payload["requestId"] == request_body()["requestId"]
     assert payload["provider"] == "fake"
     assert payload["model"] == "test-model"
     assert len(payload["output"]["candidates"]) == 1
@@ -557,8 +558,8 @@ def test_bari_chat_foundation_returns_response():
     assert response.status_code == 200
     data = response.json()
     assert isinstance(data["message"], str)
-    assert data["generation"]["provider"] == "fake"
-    assert data["generation"]["model"] == "test-model"
+    assert data["generation"]["provider"] is None
+    assert data["warnings"] == ["insufficient-source-support"]
 
 
 def test_bari_chat_with_evidence():
@@ -655,8 +656,8 @@ def test_bari_conversation_history_is_scoped_to_identity():
     async def run():
         provider = RecordingChatProvider()
         orchestrator = GenerationOrchestrator(provider)
-        first = BariChatRequest(conversationId="shared", message="First user message", mode="source-strict")
-        second = BariChatRequest(conversationId="shared", message="Second user message", mode="source-strict")
+        first = BariChatRequest(conversationId="shared", message="First user message", mode="explain")
+        second = BariChatRequest(conversationId="shared", message="Second user message", mode="explain")
         await orchestrator.bari_chat(first, "user-a")
         await orchestrator.bari_chat(second, "user-b")
         assert provider.histories[0][1] == []
@@ -1076,7 +1077,7 @@ def test_gemini_bari_chat_generates_request_id_when_provider_omits_header():
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
             provider = GeminiGenerationProvider("provider-secret", "test-model", 30, http_client)
-            result = await provider.bari_chat(BariChatRequest(message="Explain this."), [])
+            result = await provider.bari_chat(BariChatRequest(message="Explain this.", mode="explain"), [])
             assert result.request_id.startswith("bari-")
             assert result.provider_id == "gemini"
             assert result.model_id == "test-model"
@@ -1185,14 +1186,14 @@ def test_bari_chat_prompt_injection_in_untrusted_evidence():
 
 
 def test_bari_chat_with_unicode_and_medical_symbols():
-    text = 'α1-adrenergic receptor antagonists lower blood pressure when BP ≥ 140/90 mmHg.'
+    text = 'Î±1-adrenergic receptor antagonists lower blood pressure when BP â‰¥ 140/90 mmHg.'
     provider = FakeProvider()
     client = TestClient(create_app(settings(), GenerationOrchestrator(provider)))
     response = client.post(
         '/v1/bari/chat',
         headers={'Authorization': 'Bearer test-token'},
         json={
-            'message': 'Tell me about α1 receptors and BP ≥ 140/90 mmHg',
+            'message': 'Tell me about Î±1 receptors and BP â‰¥ 140/90 mmHg',
             'evidence': [
                 {
                     'segmentId': 'seg-unicode',
@@ -1209,7 +1210,7 @@ def test_bari_chat_with_unicode_and_medical_symbols():
     assert payload['evidence'][0]['locator'] == 'Page 42'
 
 
-def test_bari_chat_citation_matching_formats():
+def test_bari_chat_citation_mentions_do_not_prove_source_support():
     class MultiCitationProvider:
         id = 'fake'
         model = 'test-model'
@@ -1237,8 +1238,8 @@ def test_bari_chat_citation_matching_formats():
     assert response.status_code == 200
     payload = response.json()
     citation_locators = [c['locator'] for c in payload['citations']]
-    assert 'Page 15' in citation_locators
-    assert 'Page 10' in citation_locators
+    assert citation_locators == []
+    assert payload['warnings'] == ['insufficient-source-support']
 
 
 def test_bari_chat_with_client_supplied_history():
@@ -1267,7 +1268,7 @@ def test_bari_chat_with_client_supplied_history():
         json={
             "conversationId": "conv-client-hist",
             "message": "Follow up question",
-            "mode": "source-strict",
+            "mode": "explain",
             "history": [
                 {"role": "user", "text": "Prior user question"},
                 {"role": "bari", "text": "Prior assistant reply"},
@@ -1276,3 +1277,69 @@ def test_bari_chat_with_client_supplied_history():
     )
     assert response.status_code == 200
     assert response.json()["message"] == "Understood following context."
+
+
+def test_production_env_requires_supabase_auth_and_explicit_https_origins(monkeypatch):
+    monkeypatch.setenv("BARION_ENV", "production")
+    monkeypatch.setenv("BARION_AI_AUTH_MODE", "static")
+    monkeypatch.setenv("BARION_AI_GATEWAY_AUTH_TOKEN", "dev-token")
+    with pytest.raises(GatewayError) as static_err:
+        GatewaySettings.from_env()
+    assert static_err.value.code == "configuration_error"
+
+    monkeypatch.setenv("BARION_AI_AUTH_MODE", "supabase")
+    monkeypatch.setenv("SUPABASE_URL", "https://barion.supabase.co")
+    for bad_origins in ("", "*", "http://barion.vercel.app", "https://*.vercel.app"):
+        monkeypatch.setenv("BARION_AI_ALLOWED_ORIGINS", bad_origins)
+        with pytest.raises(GatewayError) as origin_err:
+            GatewaySettings.from_env()
+        assert origin_err.value.code == "configuration_error"
+
+    monkeypatch.setenv("BARION_AI_ALLOWED_ORIGINS", "https://barion.vercel.app")
+    resolved = GatewaySettings.from_env()
+    assert resolved.environment == "production"
+    assert resolved.allowed_origins == ("https://barion.vercel.app",)
+
+
+def test_gateway_enforces_daily_limit_and_production_origin_and_security_headers():
+    prod_settings = replace(
+        settings(),
+        environment="production",
+        allowed_origins=("https://barion.vercel.app",),
+        rate_limit_requests=10,
+        daily_request_limit=2,
+    )
+    client = TestClient(create_app(prod_settings, GenerationOrchestrator(FakeProvider())))
+
+    disallowed = client.post(
+        "/v1/bari/chat",
+        headers={"Authorization": "Bearer test-token", "Origin": "https://evil.example"},
+        json={"message": "Hi", "evidence": []},
+    )
+    assert disallowed.status_code == 403
+    assert disallowed.json()["error"]["code"] == "origin_not_allowed"
+    assert disallowed.headers["x-content-type-options"] == "nosniff"
+    assert disallowed.headers["cache-control"] == "no-store"
+
+    first = client.post(
+        "/v1/bari/chat",
+        headers={"Authorization": "Bearer test-token", "Origin": "https://barion.vercel.app"},
+        json={"message": "First question", "evidence": []},
+    )
+    second = client.post(
+        "/v1/bari/chat",
+        headers={"Authorization": "Bearer test-token", "Origin": "https://barion.vercel.app"},
+        json={"message": "Second question", "evidence": []},
+    )
+    third = client.post(
+        "/v1/bari/chat",
+        headers={"Authorization": "Bearer test-token", "Origin": "https://barion.vercel.app"},
+        json={"message": "Third question", "evidence": []},
+    )
+    assert first.status_code == 200
+    assert first.headers["x-content-type-options"] == "nosniff"
+    assert first.headers["cache-control"] == "no-store"
+    assert second.status_code == 200
+    assert third.status_code == 429
+    assert int(third.headers["retry-after"]) >= 1
+    assert third.json()["error"]["code"] == "rate_limited"

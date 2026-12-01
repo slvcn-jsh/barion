@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinnedScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
+import { useScreenActivity } from '@/hooks/useScreenActivity';
 import { BariMascot, type BariExpression } from '@/components/BariMascot';
 
 import type { Bari3DState, BariModelProps } from './BariModel.types';
@@ -197,7 +198,8 @@ export function BariModel({
 }: BariModelProps) {
   const [loaded, setLoaded] = useState(false);
   const reduceMotion = useReduceMotionPreference();
-  const shouldAnimate = animated && !reduceMotion;
+  const activeScreen = useScreenActivity();
+  const shouldAnimate = animated && !reduceMotion && activeScreen;
   const fallbackNode = fallback ?? (
     <BariMascot
       animated={shouldAnimate}

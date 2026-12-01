@@ -1,5 +1,5 @@
 export const BARION_BACKUP_FORMAT = 'barion-learning-backup';
-export const BARION_BACKUP_VERSION = 4;
+export const BARION_BACKUP_VERSION = 5;
 export const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
 export const MAX_BACKUP_ROWS = 250_000;
 
@@ -33,6 +33,8 @@ export const backupTableNames = [
   'library_trash',
   'bari_conversations',
   'bari_messages',
+  'card_tags',
+  'card_revisions',
 ] as const;
 
 const VERSION_TWO_TABLES = new Set([
@@ -50,6 +52,11 @@ const VERSION_THREE_TABLES = new Set([
 const VERSION_FOUR_TABLES = new Set([
   'bari_conversations',
   'bari_messages',
+]);
+
+const VERSION_FIVE_TABLES = new Set([
+  'card_tags',
+  'card_revisions',
 ]);
 
 export type BackupTableName = (typeof backupTableNames)[number];
@@ -87,6 +94,14 @@ export type BarionBackupEnvelope = {
 };
 
 export function parseBackupEnvelope(serialized: string): BarionBackupEnvelope {
+  return parseBackupFile(serialized).envelope;
+}
+
+/** Keep the original payload intact until its versioned checksum is verified. */
+export function parseBackupFile(serialized: string): {
+  envelope: BarionBackupEnvelope;
+  originalPayload: string;
+} {
   if (!serialized.trim()) throw new Error('This backup file is empty.');
   if (new TextEncoder().encode(serialized).byteLength > MAX_BACKUP_BYTES) {
     throw new Error('This backup is larger than the 50 MB safety limit.');
@@ -103,7 +118,7 @@ export function parseBackupEnvelope(serialized: string): BarionBackupEnvelope {
     throw new Error('This file was not created by Barion backup.');
   }
   const sourceFormatVersion = Number(parsed.formatVersion);
-  if (sourceFormatVersion < 1 || sourceFormatVersion > BARION_BACKUP_VERSION) {
+  if (!Number.isInteger(sourceFormatVersion) || sourceFormatVersion < 1 || sourceFormatVersion > BARION_BACKUP_VERSION) {
     throw new Error(`Barion cannot restore backup format version ${String(parsed.formatVersion)}.`);
   }
   if (!isRecord(parsed.checksum) || parsed.checksum.algorithm !== 'SHA-256' || !isSha256(parsed.checksum.value)) {
@@ -132,6 +147,8 @@ export function parseBackupEnvelope(serialized: string): BarionBackupEnvelope {
       ? []
       : sourceFormatVersion < 4 && storedRows === undefined && VERSION_FOUR_TABLES.has(tableName)
       ? []
+      : sourceFormatVersion < 5 && storedRows === undefined && VERSION_FIVE_TABLES.has(tableName)
+      ? []
       : storedRows;
     if (!Array.isArray(rows)) throw new Error(`The backup is missing ${tableName}.`);
     totalRows += rows.length;
@@ -141,15 +158,18 @@ export function parseBackupEnvelope(serialized: string): BarionBackupEnvelope {
   }
 
   return {
-    format: BARION_BACKUP_FORMAT,
-    formatVersion: BARION_BACKUP_VERSION,
-    checksum: { algorithm: 'SHA-256', value: parsed.checksum.value },
-    payload: {
-      app: 'barion',
-      schemaVersion: Number(payload.schemaVersion),
-      exportedAt: payload.exportedAt,
-      includesSourceFiles: false,
-      tables,
+    originalPayload: JSON.stringify(payload),
+    envelope: {
+      format: BARION_BACKUP_FORMAT,
+      formatVersion: BARION_BACKUP_VERSION,
+      checksum: { algorithm: 'SHA-256', value: parsed.checksum.value },
+      payload: {
+        app: 'barion',
+        schemaVersion: Number(payload.schemaVersion),
+        exportedAt: payload.exportedAt,
+        includesSourceFiles: false,
+        tables,
+      },
     },
   };
 }

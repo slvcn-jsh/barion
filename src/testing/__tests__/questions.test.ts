@@ -105,4 +105,59 @@ describe('buildTestQuestions', () => {
     expect(proposed?.correctAnswer).not.toBe('Correct');
     expect(proposed?.correctAnswer).not.toBe('Not correct');
   });
+
+  it('builds deterministic scrambled sequencing questions from arrow or numbered steps', () => {
+    const cards = [
+      card('seq-arrow', 'algorithm', 'Preoxygenation -> Induction -> Paralysis -> Intubation', 'RSI sequence?'),
+      card('seq-num', 'algorithm', '1. Airway 2. Breathing 3. Circulation 4. Disability', 'Primary trauma survey?'),
+    ];
+
+    const questions = buildTestQuestions(cards, 'adaptive', 'standard', 'front-to-back');
+
+    expect(questions.every((question) => question.type === 'sequencing')).toBe(true);
+    for (const question of questions) {
+      expect(question.correctSequenceIds).toHaveLength(4);
+      expect(question.sequenceItems).toHaveLength(4);
+      expect(question.sequenceItems?.map((item) => item.id)).not.toEqual(question.correctSequenceIds);
+    }
+  });
+
+  it('builds deterministic matching questions from Term: Detail comparison cards', () => {
+    const cards = [
+      card(
+        'match-1',
+        'comparison',
+        'Alpha-1: Vasoconstriction; Beta-1: Increased heart rate; Beta-2: Bronchodilation',
+        'Adrenergic receptors?',
+      ),
+    ];
+
+    const questions = buildTestQuestions(cards, 'adaptive', 'standard', 'front-to-back');
+
+    expect(questions).toHaveLength(1);
+    expect(questions[0].type).toBe('matching');
+    expect(questions[0].matchingPairs?.map((pair) => pair.left)).toEqual(['Alpha-1', 'Beta-1', 'Beta-2']);
+    expect(questions[0].matchingChoices).toHaveLength(3);
+  });
+
+  it('builds select-all questions using source list items and distinct compatible distractors', () => {
+    const cards = [
+      card('sa-1', 'clinical-finding', 'Fever, hypotension, tachycardia, warm skin', 'Early septic shock signs?'),
+      card('sa-2', 'clinical-finding', 'Bradycardia, hypertension, widened pulse pressure', 'Cushing triad?'),
+      card('sa-3', 'clinical-finding', 'JVD, muffled heart sounds, distant pulse', 'Cardiac tamponade findings?'),
+    ];
+
+    const questions = buildTestQuestions(cards, 'adaptive', 'standard', 'front-to-back');
+    const selectAll = questions[0];
+
+    expect(selectAll.type).toBe('select-all');
+    expect(selectAll.correctOptionIds).toHaveLength(4);
+    expect(selectAll.options.length).toBeGreaterThanOrEqual(6);
+    const correctLabels = new Set(
+      selectAll.options
+        .filter((option) => selectAll.correctOptionIds?.includes(option.id))
+        .map((option) => option.label),
+    );
+    expect(correctLabels).toEqual(new Set(['Fever', 'hypotension', 'tachycardia', 'warm skin']));
+  });
 });

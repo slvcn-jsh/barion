@@ -73,7 +73,7 @@ export function extractConceptTargets(segments: ParsedSegment[]): ConceptTarget[
   const sortedEntries = [...conceptMap.entries()]
     .sort((a, b) => b[1].score - a[1].score);
 
-  const deduplicated: Array<[string, ConceptEntry]> = [];
+  const deduplicated: [string, ConceptEntry][] = [];
   for (const [key, entry] of sortedEntries) {
     const isSubsumed = deduplicated.some(([exKey, existing]) => {
       const commonSegments = [...entry.segmentIds].filter((id) => existing.segmentIds.has(id));
@@ -304,8 +304,18 @@ function classifyEmphasis(sentence: string, sectionPath: string): ConceptEmphasi
 function importanceScore(importance: ConceptImportance): number { if (importance === 'critical') return 3; if (importance === 'high') return 2; return 1; }
 function emphasisScore(emphasis: ConceptEmphasis): number { if (emphasis === 'safety') return 0.5; if (emphasis === 'treatment') return 0.4; if (emphasis === 'clinical') return 0.35; if (emphasis === 'mechanism') return 0.3; if (emphasis === 'definition') return 0.25; return 0.1; }
 function medicalTermBoost(term: string): number { return MEDICAL_TERMS.some((t) => term.toLowerCase().includes(t)) ? 0.8 : 0; }
+function isNoiseTerm(value: string): boolean {
+  const lower = value.toLowerCase().trim();
+  if (/^https?:\/\//i.test(lower) || /^(https?|ftp|file|www|doi|url|uri)\b/i.test(lower)) return true;
+  if (/^(benchmark|controlled benchmark|pdf_input|doc_id|page\s+\d+|table\s+\d+|figure\s+\d+|reference|bibliography|citation|test material|case packet|mini-check|clinical note|clinic note|ed note|margin shorthand|student shorthand|teaching focus|repeated lecture|lecture fragment)/i.test(lower)) return true;
+  if (/^(organ-level contrasts|overview|summary|introduction|conclusion|table of contents|general rules?|key takeaways?|clinical cases?)$/i.test(lower)) return true;
+  if (/^case\s+[a-z0-9]+/i.test(lower)) return true;
+  return false;
+}
+
 function isUsefulTerm(value: string): boolean {
   const trimmed = value.trim();
+  if (isNoiseTerm(trimmed)) return false;
   const words = trimmed.split(/\s+/).filter(Boolean);
   if (trimmed.length < 3 || trimmed.length > 90 || words.length > 10) return false;
   if (!hasBalancedDelimiters(trimmed)) return false;
@@ -338,9 +348,16 @@ function delimiterBalance(value: string, open: string, close: string) {
   return balance;
 }
 function isUsefulDetail(value: string): boolean { return value.length >= 12 && value.length <= 260 && !isReferenceNoise(value); }
-function isReferenceNoise(value: string): boolean { return /^(references|bibliography|copyright|doi:|http|www\.|figure\s+\d+|table\s+\d+)/i.test(value); }
+function isReferenceNoise(value: string): boolean {
+  return /^(references|bibliography|copyright|doi:|https?|www\.|figure\s+\d+|table\s+\d+|benchmark purpose|controlled benchmark|pdf_input|test material|case packet|mini-check statements?|references used to fact-check|this benchmark source is original)/i.test(value.trim());
+}
 function splitSentences(text: string): string[] {
-  return text.split(/\n+/).flatMap((line) => line.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [line]).map(cleanSentence).filter((s) => s.length >= 35 && s.length <= 320 && !isReferenceNoise(s));
+  const unwrapped = text.replace(/([a-z0-9,;:\-])\r?\n([a-z])/g, '$1 $2');
+  return unwrapped
+    .split(/\n+/)
+    .flatMap((line) => line.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [line])
+    .map(cleanSentence)
+    .filter((s) => s.length >= 35 && s.length <= 320 && !isReferenceNoise(s));
 }
 function cleanSentence(value: string): string {
   return value.replace(/\[[^\]]+\]/g, '').replace(/\s*\([^)]*(figure|table|see|page)[^)]*\)/gi, '').replace(/\s+/g, ' ').replace(/^[,;:\-\s]+/, '').replace(/[,;:\-\s]+$/, '').trim();
@@ -361,6 +378,7 @@ function stripEnclosingParens(value: string): string {
 
 function cleanTerm(value: string): string {
   let cleaned = stripEnclosingParens(cleanSentence(value).replace(/^(the|a|an)\s+/i, '').replace(/^(in|for|among|with)\s+[^,]{3,80},\s*/i, '')).trim();
+  cleaned = cleaned.replace(/^(?:\d+[\.\)]\s+|[A-Z][\.\)]\s+|case\s+[A-Z0-9]+(?:\s*[:-]\s*)?)/i, '');
   const colonMatch = cleaned.match(/^([^:]+):\s*(?:(?:since|with)\s+)?(.*)$/i);
   if (colonMatch) {
     cleaned = colonMatch[1].trim();

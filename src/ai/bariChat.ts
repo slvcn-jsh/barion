@@ -1,3 +1,5 @@
+import { requireCloudTransmission } from '@/privacy/preferences';
+import { readGatewayFailure } from '@/ai/gatewayErrors';
 import type { PublicGatewayConfig } from '@/ai/config';
 import { resolvePublicGatewayConfig } from '@/ai/config';
 import { BarionAIError } from '@/ai/errors';
@@ -15,12 +17,14 @@ export type BariChatClientOptions = {
   fetchImplementation?: typeof fetch;
   accessTokenProvider?: GatewayAccessTokenProvider;
   allowFallback?: boolean;
+  signal?: AbortSignal;
 };
 
 export async function sendBariChatMessage(
   payload: BariChatRequestPayload,
   options: BariChatClientOptions = {},
 ): Promise<BariChatResponsePayload> {
+  if (options.signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
   const config = options.config ?? resolvePublicGatewayConfig();
   const fetchImplementation = options.fetchImplementation ?? fetch;
   const accessTokenProvider = options.accessTokenProvider;
@@ -33,10 +37,11 @@ export async function sendBariChatMessage(
         payload,
         fetchImplementation,
         accessTokenProvider,
+        options.signal,
       );
       return response;
     } catch (error) {
-      if (!allowFallback) throw error;
+      if (!allowFallback || (error instanceof BarionAIError && error.code === 'cancelled')) throw error;
       return generateLocalBariFallback(payload, error);
     }
   }
@@ -57,12 +62,21 @@ async function requestGatewayChat(
   payload: BariChatRequestPayload,
   fetchImplementation: typeof fetch,
   accessTokenProvider?: GatewayAccessTokenProvider,
+  signal?: AbortSignal,
 ): Promise<BariChatResponsePayload> {
   const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), config.timeoutMs);
+  const cancel = () => abortController.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  const timeout = setTimeout(cancel, config.timeoutMs);
 
   try {
+    try { await requireCloudTransmission(); } catch {
+      throw new BarionAIError('cloud_disabled', 'Cloud AI is off. Review Privacy and cloud sharing.', { recoverable: false });
+    }
+    if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
     const body = JSON.stringify({
+      requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
       conversationId: payload.conversationId,
       message: payload.message,
       history: payload.history ?? [],
@@ -77,6 +91,7 @@ async function requestGatewayChat(
     const configuredToken = config.accessToken?.trim() || null;
     let accessToken = configuredToken || (accessTokenProvider ? await accessTokenProvider(false) : null);
 
+    await requireCloudTransmission();
     let response = await fetchImplementation(`${config.gatewayUrl}/v1/bari/chat`, {
       method: 'POST',
       headers: {
@@ -89,6 +104,7 @@ async function requestGatewayChat(
 
     if (response.status === 401 && accessTokenProvider && !configuredToken) {
       accessToken = await accessTokenProvider(true);
+      await requireCloudTransmission();
       response = await fetchImplementation(`${config.gatewayUrl}/v1/bari/chat`, {
         method: 'POST',
         headers: {
@@ -101,7 +117,7 @@ async function requestGatewayChat(
     }
 
     if (!response.ok) {
-      throw await httpChatError(response, config.model);
+      throw await readGatewayFailure(response, config.model);
     }
 
     const data: unknown = await response.json();
@@ -148,6 +164,7 @@ async function requestGatewayChat(
     };
   } catch (error) {
     if (error instanceof BarionAIError) throw error;
+    if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
     if (abortController.signal.aborted) {
       throw new BarionAIError('timeout_error', 'Bari chat request timed out.', {
         recoverable: true,
@@ -162,33 +179,8 @@ async function requestGatewayChat(
     });
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
   }
-}
-
-async function httpChatError(response: Response, modelId: string): Promise<BarionAIError> {
-  const status = response.status;
-  if (status === 401 || status === 403) {
-    return new BarionAIError('authentication_error', 'Bari chat authorization failed.', {
-      recoverable: false,
-      providerId: 'barion-gateway',
-      modelId,
-      httpStatus: status,
-    });
-  }
-  if (status === 429) {
-    return new BarionAIError('rate_limited', 'Bari is busy right now. Please wait a moment.', {
-      recoverable: true,
-      providerId: 'barion-gateway',
-      modelId,
-      httpStatus: status,
-    });
-  }
-  return new BarionAIError('model_unavailable', 'Bari service is temporarily unavailable.', {
-    recoverable: true,
-    providerId: 'barion-gateway',
-    modelId,
-    httpStatus: status,
-  });
 }
 
 export function generateLocalBariFallback(

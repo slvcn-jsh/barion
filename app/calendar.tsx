@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
-import { LoadingState } from '@/components/ScreenState';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import type { ReviewCalendarDay } from '@/domain/types';
 import {
   createStudyBlock,
@@ -17,15 +17,22 @@ import { initializeDatabase } from '@/storage/database';
 import { colors, fonts, radii } from '@/theme/colors';
 
 export default function ReviewCalendarScreen() {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const active = useRef(false);
+  const request = useRef(0);
   const [days, setDays] = useState<ReviewCalendarDay[] | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    await initializeDatabase();
-    setDays(await getReviewCalendar(14));
+    const version = ++request.current;
+    try {
+      await initializeDatabase();
+      const next = await getReviewCalendar(14);
+      if (active.current && version === request.current) { setDays(next); setLoadError(null); }
+    } catch { if (active.current && version === request.current) setLoadError('Your review calendar could not be loaded.'); }
   }, []);
 
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  useFocusEffect(useCallback(() => { active.current = true; void refresh(); return () => { active.current = false; request.current += 1; }; }, [refresh]));
 
   async function plan(day: ReviewCalendarDay) {
     setBusyId(day.date);
@@ -41,18 +48,19 @@ export default function ReviewCalendarScreen() {
 
   async function toggleBlock(blockId: string, completed: boolean) {
     setBusyId(blockId);
-    await setStudyBlockCompleted(blockId, completed);
-    await refresh();
-    setBusyId(null);
+    try { await setStudyBlockCompleted(blockId, completed); await refresh(); }
+    catch { Alert.alert('Study block was not updated', 'Please try again.'); }
+    finally { setBusyId(null); }
   }
 
   async function removeBlock(blockId: string) {
     setBusyId(blockId);
-    await deleteStudyBlock(blockId);
-    await refresh();
-    setBusyId(null);
+    try { await deleteStudyBlock(blockId); await refresh(); }
+    catch { Alert.alert('Study block was not removed', 'Please try again.'); }
+    finally { setBusyId(null); }
   }
 
+  if (!days && loadError) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
   if (!days) return <LoadingState label="Building review calendar" />;
 
   const dueToday = days[0]?.dueCount ?? 0;
@@ -61,12 +69,14 @@ export default function ReviewCalendarScreen() {
   return (
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
+        <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
       <View style={styles.hero}>
         <View style={styles.heroIcon}><Ionicons name="calendar" size={25} color={colors.surface} /></View>
         <View style={styles.heroCopy}>
           <Text style={styles.eyebrow}>NEXT 14 DAYS</Text>
           <Text style={styles.title}>Your reviews, without calendar math.</Text>
           <Text style={styles.heroBody}>Overdue cards roll into today. Quick-spacing practice stays visibly separate from durable FSRS review.</Text>
+          <AppButton icon="stats-chart-outline" label="Open mastery & workload" variant="secondary" onPress={() => router.push('/analytics')} />
         </View>
       </View>
 
@@ -148,7 +158,7 @@ const styles = StyleSheet.create({
   noteText: { color: colors.tealDark, flex: 1, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 18 },
   title: { color: colors.surface, fontFamily: fonts.extraBold, fontSize: 24, lineHeight: 31 },
   todayCard: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderColor: colors.blue, borderRadius: radii.lg, borderWidth: 2, flexDirection: 'row', flexWrap: 'wrap', gap: 16, justifyContent: 'space-between', padding: 18 },
-  todayCopy: { flex: 1, gap: 3, minWidth: 220 },
+  todayCopy: { flexBasis: 200, flexGrow: 1, gap: 3, maxWidth: '100%', minWidth: 0 },
   todayLabel: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1 },
   todayTitle: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 20 },
 });

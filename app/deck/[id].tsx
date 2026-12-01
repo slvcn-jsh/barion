@@ -5,13 +5,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useCallback, useState } from 'react';
-import { Alert, Platform, Pressable, FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { cardTrustSummary } from '@/cards/trust';
 import { AppButton } from '@/components/AppButton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { EmptyState, LoadingState } from '@/components/ScreenState';
+import { ModalFocusScope } from '@/components/ModalFocusScope';
+import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { StructuredAnswer } from '@/components/StructuredAnswer';
 import { SourceProvenance } from '@/components/SourceProvenance';
 import type { DeckSummary, StudyCard } from '@/domain/types';
@@ -23,10 +24,13 @@ import {
   deleteDeckToTrash,
   exportDeckToCsv,
   getCardDeletionImpact,
+  getDashboard,
   getDeck,
   getDeckDeletionImpact,
   getSourceSegmentsForDeck,
+  getTagsForCards,
   markCardNeedsSourceReview,
+  moveCardsToDeck,
   restoreCardFromSourceReview,
   setCardFlagged,
   setCardsSuspended,
@@ -36,6 +40,10 @@ import { colors, fonts, radii } from '@/theme/colors';
 
 export default function DeckScreen() {
   const params = useLocalSearchParams<{ id: string }>();
+  const actionLock = useRef(false);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [deck, setDeck] = useState<DeckSummary | null>(null);
   const [cards, setCards] = useState<StudyCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,6 +57,10 @@ export default function DeckScreen() {
   const [editNotes, setEditNotes] = useState('');
   const [bariChatOpen, setBariChatOpen] = useState(false);
   const [deckEvidence, setDeckEvidence] = useState<BariChatSourceSegment[]>([]);
+  const [tagsByCard, setTagsByCard] = useState<Record<string, string[]>>({});
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [allDecks, setAllDecks] = useState<DeckSummary[]>([]);
+  const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     kind: 'deck' | 'cards';
     ids: string[];
@@ -57,23 +69,23 @@ export default function DeckScreen() {
   } | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!params.id) {
-      return;
-    }
-
-    setLoading(true);
-    await initializeDatabase();
-    const result = await getDeck(params.id);
-    setDeck(result.deck);
-    setCards(result.cards);
-    setLoading(false);
+    const version = ++loadVersion.current;
+    try {
+      if (!params.id) { if (focused.current) setDeck(null); return; }
+      await initializeDatabase();
+      const [result, dashboard] = await Promise.all([getDeck(params.id), getDashboard()]);
+      const nextTags = await getTagsForCards(result.cards.map((card) => card.id));
+      if (focused.current && version === loadVersion.current) {
+        setDeck(result.deck);
+        setCards(result.cards);
+        setTagsByCard(nextTags);
+        setAllDecks(dashboard.decks);
+        setLoadError(null);
+      }
+    } catch { if (focused.current && version === loadVersion.current) setLoadError('This deck could not be loaded. Your saved cards remain unchanged.'); }
+    finally { if (focused.current && version === loadVersion.current) setLoading(false); }
   }, [params.id]);
-
-  useFocusEffect(
-    useCallback(() => {
-      refresh();
-    }, [refresh]),
-  );
+  useFocusEffect(useCallback(() => { focused.current = true; void refresh(); return () => { focused.current = false; loadVersion.current += 1; }; }, [refresh]));
 
   function toggleCard(cardId: string) {
     setSelectedIds((current) =>
@@ -82,18 +94,20 @@ export default function DeckScreen() {
   }
 
   async function requestCardRemoval(ids: string[]) {
-    const impact = await getCardDeletionImpact(ids);
-    setConfirmation({ kind: 'cards', ids, count: impact.cardCount, reviewedCount: impact.reviewedCardCount });
+    try { const impact = await getCardDeletionImpact(ids); setConfirmation({ kind: 'cards', ids, count: impact.cardCount, reviewedCount: impact.reviewedCardCount }); }
+    catch { setLoadError('Removal details could not be checked. Please try again.'); }
   }
 
   async function requestDeckRemoval() {
     if (!deck) return;
-    const impact = await getDeckDeletionImpact(deck.id);
-    setConfirmation({ kind: 'deck', ids: [], count: impact.cardCount, reviewedCount: impact.reviewedCardCount });
+    try { const impact = await getDeckDeletionImpact(deck.id); setConfirmation({ kind: 'deck', ids: [], count: impact.cardCount, reviewedCount: impact.reviewedCardCount }); }
+    catch { setLoadError('Removal details could not be checked. Please try again.'); }
   }
 
   async function confirmRemoval() {
     if (!confirmation || !deck) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       if (confirmation.kind === 'deck') {
@@ -110,12 +124,15 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Removal did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function archiveCurrentDeck() {
     if (!deck) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await archiveDeck(deck.id);
@@ -123,12 +140,15 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Archive did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function suspendSelected() {
     if (!selectedIds.length) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await setCardsSuspended(selectedIds, true);
@@ -138,26 +158,53 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Cards were not paused', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function toggleCardFlag(card: StudyCard) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await setCardFlagged(card.id, !card.isFlagged);
       await refresh();
-    } finally {
+    } catch { setLoadError('Card change was not saved. Please try again.'); }
+    finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function toggleCardSuspended(card: StudyCard) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await setCardsSuspended([card.id], !card.isSuspended);
       await refresh();
+    } catch { setLoadError('Card change was not saved. Please try again.'); }
+    finally {
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function moveSelectedToDeck(targetDeckId: string) {
+    if (!selectedIds.length || actionLock.current) return;
+    actionLock.current = true;
+    setBusy(true);
+    try {
+      await moveCardsToDeck(selectedIds, targetDeckId);
+      setMoveModalOpen(false);
+      setSelecting(false);
+      setSelectedIds([]);
+      await refresh();
+    } catch (error) {
+      Alert.alert('Cards were not moved', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
@@ -184,6 +231,8 @@ export default function DeckScreen() {
       return;
     }
 
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await updateStudyCard(card.id, {
@@ -196,11 +245,14 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Card was not saved', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function holdCardForReview(card: StudyCard) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await markCardNeedsSourceReview(card.id);
@@ -208,11 +260,14 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Card was not held', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function restoreCardAfterReview(card: StudyCard) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await restoreCardFromSourceReview(card.id);
@@ -220,12 +275,15 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Card was not restored', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function exportCsv() {
     if (!deck || exporting) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setExporting(true);
     try {
       const exported = await exportDeckToCsv(deck.id);
@@ -257,6 +315,7 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Export did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setExporting(false);
     }
   }
@@ -272,6 +331,8 @@ export default function DeckScreen() {
 
   async function copyCurrentDeck() {
     if (!deck || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const copied = await copyDeck(deck.id);
@@ -280,11 +341,13 @@ export default function DeckScreen() {
     } catch (error) {
       Alert.alert('Copy did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
-  if (loading) {
+  if (loadError && !deck) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
+  if (loading && !deck) {
     return <LoadingState label="Loading deck" />;
   }
 
@@ -296,15 +359,22 @@ export default function DeckScreen() {
     deck.needsReviewCount,
     cards.filter((card) => card.status === 'needs_review' || card.evidence?.verificationStatus === 'needs-source-review').length,
   );
+  const deckTags = [...new Set(Object.values(tagsByCard).flat())].sort();
+  const resolvedTag = activeTag && deckTags.includes(activeTag) ? activeTag : null;
+  const visibleCards = resolvedTag
+    ? cards.filter((card) => (tagsByCard[card.id] ?? []).includes(resolvedTag))
+    : cards;
+  const moveDestinations = allDecks.filter((candidate) => candidate.id !== deck.id);
 
   return (
     <>
     <FlatList
-      data={cards}
+      data={visibleCards}
       keyExtractor={(card) => card.id}
       contentContainerStyle={styles.container}
       ListHeaderComponent={
         <>
+          <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
       <View style={styles.header}>
         <View style={[styles.icon, { backgroundColor: deck.color }]}>
           <Ionicons name={deck.icon as keyof typeof Ionicons.glyphMap} size={24} color="#fff" />
@@ -397,6 +467,7 @@ export default function DeckScreen() {
           <View style={styles.actions}>
             {selecting && selectedIds.length ? (
               <>
+                <AppButton icon="swap-horizontal-outline" label={`Move ${selectedIds.length}`} variant="secondary" onPress={() => setMoveModalOpen(true)} />
                 <AppButton icon="pause-circle-outline" label={`Pause ${selectedIds.length}`} variant="secondary" onPress={() => void suspendSelected()} />
                 <AppButton icon="trash-outline" label={`Remove ${selectedIds.length}`} variant="danger" onPress={() => void requestCardRemoval(selectedIds)} />
               </>
@@ -411,12 +482,26 @@ export default function DeckScreen() {
             />
           </View>
         </View>
+        {deckTags.length > 0 ? (
+          <View style={styles.tagFilterBar}>
+            <AppButton label="All tags" variant={resolvedTag === null ? 'primary' : 'secondary'} onPress={() => setActiveTag(null)} />
+            {deckTags.map((tag) => (
+              <AppButton
+                key={tag}
+                label={`#${tag}`}
+                variant={resolvedTag === tag ? 'primary' : 'secondary'}
+                onPress={() => setActiveTag((current) => (current === tag ? null : tag))}
+              />
+            ))}
+          </View>
+        ) : null}
         </>
       }
       renderItem={({ item: card }) => {
           const trust = cardTrustSummary(card);
           const needsCheck = trust.tone === 'review';
           const editing = editingCardId === card.id;
+          const cardTags = tagsByCard[card.id] ?? [];
           return (
           <View key={card.id} style={[styles.cardRow, needsCheck && styles.cardRowReview]}>
             <View style={styles.cardTitleRow}>
@@ -490,6 +575,13 @@ export default function DeckScreen() {
               </>
             )}
             <SourceProvenance evidence={card.evidence} initialExpanded={false} />
+            {cardTags.length > 0 ? (
+              <View style={styles.cardTagRow}>
+                {cardTags.map((tag) => (
+                  <Text key={tag} style={styles.cardTagPill}>#{tag}</Text>
+                ))}
+              </View>
+            ) : null}
             {!editing && needsCheck && card.qualityNotes ? (
               <View style={styles.reviewReason}>
                 <Ionicons name="create-outline" size={16} color="#9a5b09" />
@@ -506,6 +598,7 @@ export default function DeckScreen() {
                 ) : (
                   <>
                     <AppButton disabled={busy} icon="create-outline" label="Edit" variant="quiet" onPress={() => beginEditingCard(card)} />
+                    <AppButton disabled={busy} icon="time-outline" label="History & tags" variant="quiet" onPress={() => router.push({ pathname: '/card/[id]', params: { id: card.id } })} />
                     {needsCheck ? (
                       <AppButton disabled={busy} icon="play-circle-outline" label="Allow study" variant="quiet" onPress={() => void restoreCardAfterReview(card)} />
                     ) : (
@@ -546,6 +639,33 @@ export default function DeckScreen() {
         evidence={deckEvidence}
       />
     ) : null}
+    <Modal animationType="fade" onRequestClose={() => setMoveModalOpen(false)} transparent visible={moveModalOpen}>
+      <View style={styles.modalBackdrop}>
+        <Pressable accessibilityLabel="Close move cards dialog" onPress={() => setMoveModalOpen(false)} style={StyleSheet.absoluteFill} />
+        <View nativeID="move-cards-dialog" accessibilityLabel="Move selected cards to deck" accessibilityRole="alert" accessibilityViewIsModal style={styles.modalCard}>
+          <ModalFocusScope nativeID="move-cards-dialog" visible={moveModalOpen} onClose={() => setMoveModalOpen(false)} />
+          <Text style={styles.sectionTitle}>Move {selectedIds.length} card{selectedIds.length === 1 ? '' : 's'} to deck</Text>
+          <Text style={styles.manageBody}>Scheduling memory, review history, tags, and source evidence remain attached.</Text>
+          {moveDestinations.length === 0 ? (
+            <Text style={styles.manageBody}>Create another active deck first to move cards.</Text>
+          ) : (
+            <View style={styles.actions}>
+              {moveDestinations.slice(0, 12).map((candidate) => (
+                <AppButton
+                  key={candidate.id}
+                  disabled={busy}
+                  icon="folder-open-outline"
+                  label={candidate.title}
+                  variant="secondary"
+                  onPress={() => void moveSelectedToDeck(candidate.id)}
+                />
+              ))}
+            </View>
+          )}
+          <AppButton disabled={busy} label="Cancel" variant="quiet" onPress={() => setMoveModalOpen(false)} />
+        </View>
+      </View>
+    </Modal>
     </>
   );
 }
@@ -656,8 +776,13 @@ const styles = StyleSheet.create({
   },
   input: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, fontFamily: fonts.medium, fontSize: 14, lineHeight: 21, minHeight: 48, padding: 12 },
   manageBody: { color: colors.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 19 },
-  manageCopy: { flex: 1, gap: 3, minWidth: 220 },
+  manageCopy: { flex: 1, gap: 3, minWidth: 0 },
   managePanel: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 12, padding: 15 },
+  modalBackdrop: { alignItems: 'center', backgroundColor: 'rgba(15, 45, 96, 0.42)', flex: 1, justifyContent: 'center', padding: 18 },
+  modalCard: { backgroundColor: colors.surface, borderRadius: radii.lg, gap: 14, maxWidth: 500, padding: 20, width: '100%' },
+  cardTagPill: { backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, color: colors.blueDark, fontFamily: fonts.bold, fontSize: 11, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 4 },
+  cardTagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  tagFilterBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   section: {
     gap: 10,
   },
@@ -687,7 +812,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  sourceCheckCopy: { flex: 1, gap: 3, minWidth: 220 },
+  sourceCheckCopy: { flex: 1, gap: 3, minWidth: 0 },
   sourceCheckIcon: { alignItems: 'center', backgroundColor: colors.warningSurface, borderRadius: 13, height: 46, justifyContent: 'center', width: 46 },
   sourceCheckPanel: { alignItems: 'center', backgroundColor: colors.warningSurface, borderColor: '#efd59f', borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 12, padding: 14 },
   summaryWarning: { color: '#9a5b09' },

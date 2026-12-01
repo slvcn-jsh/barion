@@ -3,20 +3,14 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from pathlib import Path
 
 from services.card_evaluation.adapters.dailymed import DailyMedAdapter
 from services.card_evaluation.verification import VerificationCoordinator
-
-# Load environment variables from .env file in same directory as this file
-env_path = Path(__file__).parent / ".env"
-load_dotenv(dotenv_path=env_path)
 
 from .config import GatewaySettings
 from .errors import GatewayError
@@ -88,18 +82,25 @@ def create_app(
     app = FastAPI(title="Barion AI Gateway", version="1.0.0", lifespan=lifespan)
     app.state.settings = resolved_settings
     app.state.orchestrator = orchestrator
-    app.state.rate_limiter = InMemoryRateLimiter()
+    app.state.rate_limiter = InMemoryRateLimiter(
+        limit=resolved_settings.rate_limit_requests,
+        window_seconds=resolved_settings.rate_limit_window_seconds,
+        daily_limit=resolved_settings.daily_request_limit,
+    )
     auth = require_gateway_identity(resolved_authenticator)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["X-Request-ID", "Retry-After"],
     )
 
     @app.exception_handler(GatewayError)
     async def gateway_error_handler(_request: Request, error: GatewayError) -> JSONResponse:
+        if not error.diagnostics.get("requestId"):
+            error.diagnostics["requestId"] = getattr(_request.state, "logical_request_id", str(uuid4()))
         return _gateway_error_response(error)
 
     @app.exception_handler(RequestValidationError)
@@ -111,11 +112,40 @@ def create_app(
 
     @app.middleware("http")
     async def request_controls(request: Request, call_next):
+        supplied_id = request.headers.get("x-request-id", "")
+        request.state.logical_request_id = supplied_id if supplied_id and len(supplied_id) <= 200 and all(
+            character.isalnum() or character in "-_.:" for character in supplied_id
+        ) else str(uuid4())
+        if (
+            resolved_settings.environment in {"production", "prod"}
+            and request.method == "POST"
+            and request.url.path in {"/v1/card-generation", "/v1/bari/chat"}
+        ):
+            origin = request.headers.get("origin")
+            if origin and origin not in resolved_settings.allowed_origins:
+                response = _gateway_error_response(
+                    GatewayError(
+                        "origin_not_allowed",
+                        "Origin is not allowed by gateway configuration.",
+                        403,
+                        diagnostics={"requestId": request.state.logical_request_id},
+                    )
+                )
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("Cache-Control", "no-store")
+                return response
         try:
             await enforce_body_limit(request, resolved_settings.max_request_bytes)
         except GatewayError as error:
-            return _gateway_error_response(error)
-        return await call_next(request)
+            response = _gateway_error_response(error)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("Cache-Control", "no-store")
+            return response
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Request-ID", request.state.logical_request_id)
+        return response
 
     @app.get("/v1/health")
     async def health() -> dict[str, object]:
@@ -135,6 +165,7 @@ def create_app(
                 "status": "configured" if (configured and has_gemini) else "not-configured",
                 "provider": resolved_settings.embedding_provider if has_gemini else None,
                 "model": resolved_settings.embedding_model if has_gemini else None,
+                "readiness": embedding_provider.diagnostics() if embedding_provider else None,
             },
             "validator": "ok",
             "aiPolicy": {
@@ -173,29 +204,8 @@ def create_app(
 
 
 def _create_task_provider(settings: GatewaySettings, policy: EffectiveTaskPolicy):
-    primary = GeminiGenerationProvider(
-        settings.gemini_api_key or "",
-        policy.model_id,
-        policy.timeout_seconds,
-        max_attempts=policy.max_attempts,
-        retry_base_delay_seconds=policy.retry_base_delay_seconds,
-        retry_max_delay_seconds=policy.retry_max_delay_seconds,
-        temperature=policy.temperature,
-        thinking_level=policy.thinking,
-    )
-    if not policy.fallback_model_id:
-        return primary
-    fallback = GeminiGenerationProvider(
-        settings.gemini_api_key or "",
-        policy.fallback_model_id,
-        policy.timeout_seconds,
-        max_attempts=1,
-        retry_base_delay_seconds=policy.retry_base_delay_seconds,
-        retry_max_delay_seconds=policy.retry_max_delay_seconds,
-        temperature=policy.temperature,
-        thinking_level=policy.thinking,
-    )
-    return FailoverGenerationProvider([primary, fallback])
+    from .providers.factory import build_task_provider
+    return build_task_provider(settings.gemini_api_key or "", policy, provider_type=GeminiGenerationProvider)
 
 
 def _policy_health(policy: EffectiveTaskPolicy) -> dict[str, object]:
@@ -229,8 +239,12 @@ def _create_authenticator(settings: GatewaySettings) -> GatewayAuthenticator:
 
 
 def _gateway_error_response(error: GatewayError) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if error.status_code == 401 else None
     diagnostics = error.diagnostics or {}
+    headers = {"X-Request-ID": str(diagnostics.get("requestId") or uuid4())}
+    if error.status_code == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    if isinstance(diagnostics.get("retryAfterSeconds"), (int, float)):
+        headers["Retry-After"] = str(diagnostics["retryAfterSeconds"])
     return JSONResponse(
         status_code=error.status_code,
         headers=headers,
@@ -239,13 +253,18 @@ def _gateway_error_response(error: GatewayError) -> JSONResponse:
                 "code": error.code,
                 "message": error.message,
                 "recoverable": error.recoverable,
-                "requestId": str(uuid4()),
+                "requestId": headers["X-Request-ID"],
                 "provider": error.provider,
                 "model": diagnostics.get("model"),
                 "providerRequestId": diagnostics.get("providerRequestId"),
                 "inputTokens": diagnostics.get("inputTokens"),
                 "outputTokens": diagnostics.get("outputTokens"),
                 "remoteCandidateCount": diagnostics.get("remoteCandidateCount"),
+                **{name: diagnostics[name] for name in (
+                    "retryAfterSeconds", "finishReason", "blockReason", "providerStatus", "providerErrorStatus",
+                    "quotaCategory", "timeoutPhase", "attempt", "maxAttempts", "retryCount", "retryDeferred",
+                    "attemptedModels", "failedModel",
+                ) if name in diagnostics},
             }
         },
     )

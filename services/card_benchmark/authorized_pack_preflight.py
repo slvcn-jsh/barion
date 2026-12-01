@@ -2,15 +2,25 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .authorized_source_registry import REGISTRY_VERSION, extract_registered_text
 from .extraction import extract_source_pages, segment_pages
 from .io_utils import read_json, sha256_file, sha256_text, write_json
-from .models import Page
+from .models import Page, Segment
 
 PREFLIGHT_VERSION = "1.0.0"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSource:
+    source: dict[str, Any]
+    path: Path
+    extracted_text: str
+    pages: list[Page]
+    segments: list[Segment]
 
 
 def build_preflight(pack_path: Path, registry_path: Path, output_path: Path) -> Path:
@@ -21,8 +31,8 @@ def build_preflight(pack_path: Path, registry_path: Path, output_path: Path) -> 
         raise ValueError(f"Benchmark preflight already exists: {output_path}")
 
     registry = read_json(registry_path)
-    sources = _registry_sources(registry)
-    rows = [_preflight_source(pack_path, source) for source in sources]
+    prepared = prepare_registered_sources(pack_path, registry)
+    rows = [_preflight_row(item) for item in prepared]
     ready_count = sum(bool(row["generationReady"]) for row in rows)
     payload = {
         "preflightVersion": PREFLIGHT_VERSION,
@@ -43,7 +53,7 @@ def build_preflight(pack_path: Path, registry_path: Path, output_path: Path) -> 
     return output_path
 
 
-def _registry_sources(registry: object) -> list[dict[str, Any]]:
+def registry_sources(registry: object) -> list[dict[str, Any]]:
     if not isinstance(registry, dict) or registry.get("registryVersion") != REGISTRY_VERSION:
         raise ValueError("Authorized source registry is missing or incompatible.")
     if registry.get("invariants", {}).get("rawContentIncluded") is not False:
@@ -63,7 +73,12 @@ def _registry_sources(registry: object) -> list[dict[str, Any]]:
     return sources
 
 
-def _preflight_source(pack_path: Path, source: dict[str, Any]) -> dict[str, object]:
+def prepare_registered_sources(pack_path: Path, registry: object) -> list[PreparedSource]:
+    pack_path = pack_path.resolve()
+    return [_prepare_source(pack_path, source) for source in registry_sources(registry)]
+
+
+def _prepare_source(pack_path: Path, source: dict[str, Any]) -> PreparedSource:
     required = ("sourceId", "relativePath", "artifactSha256", "extractedTextSha256", "format")
     if any(not isinstance(source.get(field), str) or not source[field].strip() for field in required):
         raise ValueError("Authorized source registry record is incomplete.")
@@ -81,8 +96,16 @@ def _preflight_source(pack_path: Path, source: dict[str, Any]) -> dict[str, obje
     if registered_page_count != source.get("pageCount"):
         raise ValueError(f"Registered benchmark page count changed: {source['sourceId']}")
 
-    pages = _source_pages(path, extracted_text, source["artifactSha256"])
+    pages = source_pages(path, extracted_text, source["artifactSha256"])
     segments = segment_pages(pages, source["sourceId"])
+    return PreparedSource(source, path, extracted_text, pages, segments)
+
+
+def _preflight_row(prepared: PreparedSource) -> dict[str, object]:
+    source = prepared.source
+    pages = prepared.pages
+    segments = prepared.segments
+    extracted_text = prepared.extracted_text
     warning_counts = Counter(warning for page in pages for warning in page.extractionWarnings)
     blockers: list[str] = []
     if not extracted_text.strip():
@@ -106,7 +129,7 @@ def _preflight_source(pack_path: Path, source: dict[str, Any]) -> dict[str, obje
     }
 
 
-def _source_pages(path: Path, extracted_text: str, artifact_hash: str) -> list[Page]:
+def source_pages(path: Path, extracted_text: str, artifact_hash: str) -> list[Page]:
     if path.suffix.lower() == ".pdf":
         _page_count, pages = extract_source_pages(path)
         return pages

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import math
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -37,13 +38,17 @@ class GatewaySettings:
     max_input_characters: int
     fallback_generation_model: str | None = None
     embedding_provider: str = "gemini"
-    embedding_model: str = "text-embedding-004"
+    embedding_model: str = "gemini-embedding-001"
     chat_model: str | None = None
     fallback_chat_model: str | None = None
     chat_provider_timeout_seconds: float | None = None
     chat_provider_max_attempts: int | None = None
     chat_provider_retry_base_delay_seconds: float | None = None
     chat_provider_retry_max_delay_seconds: float | None = None
+    environment: str = "development"
+    rate_limit_requests: int = 30
+    rate_limit_window_seconds: int = 60
+    daily_request_limit: int = 200
 
     @property
     def card_generation_policy(self) -> EffectiveTaskPolicy:
@@ -85,9 +90,13 @@ class GatewaySettings:
 
     @classmethod
     def from_env(cls) -> "GatewaySettings":
+        environment = os.getenv("BARION_ENV", "development").strip().lower() or "development"
+        is_production = environment in {"production", "prod"}
         auth_mode = os.getenv("BARION_AI_AUTH_MODE", "static").strip().lower()
         if auth_mode not in {"static", "supabase"}:
             raise GatewayError("configuration_error", "BARION_AI_AUTH_MODE must be static or supabase.", 503)
+        if is_production and auth_mode != "supabase":
+            raise GatewayError("configuration_error", "Production AI gateway requires BARION_AI_AUTH_MODE=supabase.", 503)
 
         auth_token = os.getenv("BARION_AI_GATEWAY_AUTH_TOKEN", "").strip() or None
         supabase_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/") or None
@@ -131,16 +140,28 @@ class GatewaySettings:
             raise GatewayError("configuration_error", "Bari Chat model IDs must not exceed 200 characters.", 503)
 
         embedding_provider = os.getenv("PRIMARY_EMBEDDING_PROVIDER", "gemini").strip().lower()
-        embedding_model = os.getenv("PRIMARY_EMBEDDING_MODEL", "text-embedding-004").strip() or "text-embedding-004"
+        embedding_model = os.getenv("PRIMARY_EMBEDDING_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001"
 
-        allowed_origins = tuple(
-            origin.strip()
-            for origin in os.getenv(
-                "BARION_AI_ALLOWED_ORIGINS",
-                "http://localhost:8081,http://127.0.0.1:8081,http://localhost:8082,http://127.0.0.1:8082,http://localhost:19006,http://127.0.0.1:19006",
-            ).split(",")
-            if origin.strip()
-        )
+        raw_origins = os.getenv("BARION_AI_ALLOWED_ORIGINS")
+        if is_production:
+            allowed_origins = tuple(
+                origin.strip() for origin in (raw_origins or "").split(",") if origin.strip()
+            )
+            if not allowed_origins or not all(_valid_https_origin(origin) for origin in allowed_origins):
+                raise GatewayError(
+                    "configuration_error",
+                    "Production BARION_AI_ALLOWED_ORIGINS must list explicit HTTPS origins.",
+                    503,
+                )
+        else:
+            allowed_origins = tuple(
+                origin.strip()
+                for origin in (
+                    raw_origins
+                    or "http://localhost:8081,http://127.0.0.1:8081,http://localhost:8082,http://127.0.0.1:8082,http://localhost:19006,http://127.0.0.1:19006"
+                ).split(",")
+                if origin.strip()
+            )
         retry_base_delay_seconds = _bounded_float(
             "BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS", 1, 0, 60
         )
@@ -216,6 +237,10 @@ class GatewaySettings:
             provider_retry_max_delay_seconds=retry_max_delay_seconds,
             max_request_bytes=_bounded_int("BARION_AI_MAX_REQUEST_BYTES", 300_000, 10_000, 2_000_000),
             max_input_characters=_bounded_int("BARION_AI_MAX_INPUT_CHARACTERS", 180_000, 10_000, 500_000),
+            environment=environment,
+            rate_limit_requests=_bounded_int("BARION_AI_RATE_LIMIT_REQUESTS", 30, 1, 600),
+            rate_limit_window_seconds=_bounded_int("BARION_AI_RATE_LIMIT_WINDOW_SECONDS", 60, 10, 3600),
+            daily_request_limit=_bounded_int("BARION_AI_DAILY_REQUEST_LIMIT", 200, 1, 10_000),
         )
 
 
@@ -254,12 +279,26 @@ def _valid_supabase_url(value: str | None) -> bool:
     )
 
 
+def _valid_https_origin(value: str) -> bool:
+    parsed = urlsplit(value)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and "*" not in parsed.hostname
+        and not parsed.username
+        and not parsed.password
+        and parsed.path == ""
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
 def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
     try:
         value = int(os.getenv(name, str(default)))
     except ValueError as error:
         raise GatewayError("configuration_error", f"{name} must be an integer.", 503) from error
-    if value < minimum or value > maximum:
+    if not math.isfinite(value) or value < minimum or value > maximum:
         raise GatewayError("configuration_error", f"{name} must be between {minimum} and {maximum}.", 503)
     return value
 
@@ -269,6 +308,6 @@ def _bounded_float(name: str, default: float, minimum: float, maximum: float) ->
         value = float(os.getenv(name, str(default)))
     except ValueError as error:
         raise GatewayError("configuration_error", f"{name} must be numeric.", 503) from error
-    if value < minimum or value > maximum:
+    if not math.isfinite(value) or value < minimum or value > maximum:
         raise GatewayError("configuration_error", f"{name} must be between {minimum} and {maximum}.", 503)
     return value

@@ -12,14 +12,11 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
-const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+  || '';
 
-if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-  console.warn(
-    '[Barion] Supabase env vars missing. Auth features disabled. ' +
-      'Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY.'
-  );
-}
+// Account features are optional. Callers present setup guidance when the client is absent.
 
 /**
  * SecureStore adapter for @supabase/supabase-js on native platforms.
@@ -55,14 +52,36 @@ export function getSupabaseClient(): SupabaseClient | null {
     return null;
   }
 
+  try {
+    const url = new URL(SUPABASE_URL);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))
+        || url.username || url.password || url.search || url.hash) return null;
+  } catch { return null; }
+
   _client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     auth: {
       storage: Platform.OS === 'web' ? undefined : secureStoreAdapter,
       autoRefreshToken: true,
       persistSession: true,
-      detectSessionInUrl: Platform.OS === 'web',
+      // Recovery route owns its one-use callback; avoid exchanging the same code twice.
+      detectSessionInUrl: Platform.OS === 'web'
+        && !(typeof window !== 'undefined' && window.location?.pathname.endsWith('/auth/recovery')),
     },
   });
 
   return _client;
+}
+
+/** Isolated memory-only auth state pins a recovery update to its verified tokens. */
+export function createRecoveryAuthClient(): SupabaseClient | null {
+  if (!getSupabaseClient()) return null;
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: {
+      storageKey: 'barion-password-recovery',
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 }

@@ -81,3 +81,32 @@ Execution order:
 6. Run preflight against all ten real sources, then rerun focused and full regression gates.
 
 Stop when every registered source either reports generation-ready or has an explicit source-pipeline blocker. Remote generation and gold scoring remain separate later phases.
+
+## Frozen baseline blinded-review iteration
+
+Objective: turn the immutable ten-source first pass into a manageable candidate-level truth set before changing prompts or publication gates.
+
+Execution order:
+
+1. Verify baseline manifest, response hashes, source registry, and reconstructed segments.
+2. Include every P02/T02 numeric-table candidate, then fill a 30-case cap by deterministic round-robin coverage of PUBLISH/REVIEW/REJECT, source IDs, and major reason codes.
+3. Preserve system disposition/reasons only inside the unblinded fixture; omit them from reviewer packets.
+4. Reuse existing independent reviewer preparation and consensus locking rather than creating another review protocol.
+5. Reuse evaluator calibration after lock to measure false acceptance/rejection against reviewer consensus.
+6. Add regression tests for selection determinism, priority-source inclusion, reviewer blinding, hash drift, and incomplete-run rejection.
+
+Stop when a frozen unlabeled fixture and blinded packet exist and repository tests pass. False-acceptance/rejection measurement remains blocked until required independent reviewers complete and lock labels.
+
+
+## Approved recovery and completion implementation December 2026
+
+The owner approved the complete recovery audit plan on December 1, 2026. The detailed baseline and acceptance conditions are in `docs/engineering/RECOVERY_AUDIT_AND_COMPLETION_PLAN_2026-12-01.md`.
+
+- Canonical working folder: current `skipjack` worktree. Original `C:\\Users\\salva\\ansel` remains untouched. The verified 87-file overlay is restored here; private environment is separated into public client values and server-owned secrets.
+- Preserve existing production `ts-fsrs`, reviewed/manual/edited cards, and offline study. Recovered prototype scheduler remains disconnected.
+- Implement data integrity, AI/server safety, and frontend reliability in independent ownership areas; integrate and test their interfaces.
+- Update compatible SDK 57 dependencies and CI/setup scripts without forced framework downgrade, new cloud infrastructure, or secret exposure.
+- Do not treat documentation, mock tests, APK presence, or AI-provisional labels as production or medical review proof.
+- Complete all reversible local code, tests, docs, offline benchmark replay and build checks. Deployment, signing, billable inference, account credentials, physical-device interaction, and independent medical review need their actual evidence and authority; record those remaining gates accurately.
+
+Verification sequence: focused regression suites, complete Python/Jest/typecheck/lint, default and 320px browser acceptance, mocked AI fallback, production export with bounded workers, dependency and redacted secret scans, and available native preflight. Do not repeatedly run equivalent gates without new changes.

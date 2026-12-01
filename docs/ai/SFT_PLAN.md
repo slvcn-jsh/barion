@@ -16,6 +16,14 @@ Sources:
 
 Therefore no Gemini 3.8 Flash tuning job should be implemented or purchased now.
 
+## Automated preparation while review is unavailable
+
+The provider-free `services.card_benchmark.training_readiness` command can
+continuously audit candidate records against these gates and produce a
+content-free report. AI-provisional, behavioral, unreviewed, unauthorized, or
+sensitive records remain inference-only or blocked. The report never authorizes
+training; it only makes the next human-review boundary explicit.
+
 ## Readiness gates
 
 Before any SFT experiment:

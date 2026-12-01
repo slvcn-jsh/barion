@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { AppShell } from '@/components/AppShell';
-import { LoadingState } from '@/components/ScreenState';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import type {
   EvidenceDisplay,
   ExamGoal,
@@ -21,48 +21,63 @@ import { colors, fonts, radii } from '@/theme/colors';
 type Choice<T extends string | number> = { value: T; label: string; detail: string; recommended?: boolean };
 
 export default function ProfileScreen() {
+  const compact = useWindowDimensions().width < 600;
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const saveTail = useRef<Promise<unknown>>(Promise.resolve());
+  const saveVersion = useRef(0);
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
       void initializeDatabase()
         .then(getStudyProfile)
-        .then((next) => active && setProfile(next));
+        .then((next) => { if (active) { setProfile(next); setLoadError(null); void syncStudyReminders(next, false).catch(() => undefined); } })
+        .catch(() => { if (active) setLoadError('Your study profile could not be loaded.'); });
       return () => { active = false; };
-    }, []),
+    }, [reload]),
   );
 
   async function choose(patch: Partial<StudyProfile>) {
     if (!profile) return;
-    const optimistic = { ...profile, ...patch };
-    setProfile(optimistic);
+    const version = ++saveVersion.current;
+    setProfile((current) => current ? { ...current, ...patch } : current);
     setSaving(true);
-    try {
+    const task = saveTail.current.catch(() => undefined).then(async () => {
       let saved = await updateStudyProfile(patch);
       if ('reminderEnabled' in patch || 'reminderHour' in patch || 'weeklyStudyDays' in patch) {
-        const result = await syncStudyReminders(saved);
-        if (result === 'denied' && saved.reminderEnabled) {
-          saved = await updateStudyProfile({ reminderEnabled: false });
-          Alert.alert('Reminders remain off', 'Notification permission was not granted. Your study plan still works normally inside Barion.');
+        try {
+          const result = await syncStudyReminders(saved);
+          if (result === 'denied' && saved.reminderEnabled) {
+            saved = await updateStudyProfile({ reminderEnabled: false });
+            Alert.alert('Reminders remain off', 'Notification permission was not granted. Your study plan still works normally inside Barion.');
+          }
+        } catch {
+          Alert.alert('Preference saved', 'Reminder scheduling did not finish. Your previous reminders remain active where possible. Open Study Profile to retry.');
         }
       }
-      setProfile(saved);
-    } catch (error) {
-      setProfile(profile);
-      Alert.alert('Preference was not saved', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
-      setSaving(false);
-    }
+      if (version === saveVersion.current) setProfile(saved);
+    });
+    saveTail.current = task;
+    try { await task; }
+    catch (error) {
+      if (version === saveVersion.current) {
+        try { setProfile(await getStudyProfile()); } catch { /* Keep last displayed settings and report failure. */ }
+        Alert.alert('Preference was not saved', error instanceof Error ? error.message : 'Please try again.');
+      }
+    } finally { if (version === saveVersion.current) setSaving(false); }
   }
 
+  if (!profile && loadError) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
   if (!profile) return <LoadingState label="Loading Study Profile" />;
 
   return (
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
-      <View style={styles.hero}>
+        <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
+      <View style={[styles.hero, compact && { flexDirection: 'column', alignItems: 'stretch' }]}>
         <View style={styles.heroIcon}><Ionicons name="options" size={25} color={colors.surface} /></View>
         <View style={styles.heroCopy}>
           <Text style={styles.eyebrow}>PERSONALIZED WITHOUT EXTRA SETUP</Text>
@@ -95,7 +110,7 @@ export default function ProfileScreen() {
         <OptionGroup value={profile.sessionLength} choices={SESSION_LENGTHS} onChange={(sessionLength) => void choose({ sessionLength })} />
       </ProfileSection>
 
-      <View style={styles.sectionRow}>
+      <View style={[styles.sectionRow, compact && { flexDirection: 'column' }]}>
         <ProfileSection title="Test feedback" body="Choose whether answers appear as you go or together at the end." half>
           <OptionGroup value={profile.feedbackTiming} choices={FEEDBACK} onChange={(feedbackTiming) => void choose({ feedbackTiming })} />
         </ProfileSection>
@@ -105,7 +120,7 @@ export default function ProfileScreen() {
       </View>
 
       <ProfileSection title="Daily workload guardrails" body="These are safety rails, not streak penalties. Zero means unlimited.">
-        <View style={styles.guardrailsGrid}>
+        <View style={[styles.guardrailsGrid, compact && { flexDirection: 'column' }]}>
           <View style={styles.limitBlock}>
             <Text style={styles.limitLabel}>NEW CARDS PER DAY</Text>
             <OptionGroup value={profile.dailyNewLimit} choices={NEW_LIMITS} onChange={(dailyNewLimit) => void choose({ dailyNewLimit })} />
@@ -246,10 +261,10 @@ const styles = StyleSheet.create({
   dayTextSelected: { color: colors.surface },
   eyebrow: { color: '#c8dbf7', fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.2 },
   hero: { alignItems: 'center', backgroundColor: colors.ink, borderRadius: radii.lg, flexDirection: 'row', flexWrap: 'wrap', gap: 15, padding: 22 },
-  heroCopy: { flex: 1, gap: 6, minWidth: 230 },
+  heroCopy: { flex: 1, gap: 6, minWidth: 0 },
   heroBody: { color: '#d8e5f7', fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
   heroIcon: { alignItems: 'center', backgroundColor: colors.blue, borderRadius: 16, height: 54, justifyContent: 'center', width: 54 },
-  limitBlock: { flex: 1, gap: 9, minWidth: 260 },
+  limitBlock: { flex: 1, gap: 9, minWidth: 0 },
   limitLabel: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1 },
   guardrailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, width: '100%' },
   note: { alignItems: 'center', backgroundColor: colors.surfaceTeal, borderRadius: radii.md, flexDirection: 'row', gap: 10, padding: 14 },
@@ -266,7 +281,7 @@ const styles = StyleSheet.create({
   savedBadge: { alignItems: 'center', backgroundColor: colors.surfaceTeal, borderRadius: radii.pill, flexDirection: 'row', gap: 5, paddingHorizontal: 10, paddingVertical: 7 },
   savedText: { color: colors.tealDark, fontFamily: fonts.bold, fontSize: 10 },
   section: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 10, padding: 18, width: '100%' },
-  sectionHalf: { flex: 1, minWidth: 280 },
+  sectionHalf: { flex: 1, minWidth: 0 },
   sectionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, width: '100%' },
   sectionTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 18 },
   title: { color: colors.surface, fontFamily: fonts.extraBold, fontSize: 25, lineHeight: 32 },

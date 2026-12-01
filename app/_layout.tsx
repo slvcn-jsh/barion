@@ -9,10 +9,10 @@ import {
   useFonts,
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { Ionicons } from '@expo/vector-icons';
-import { Stack } from 'expo-router';
+import { Stack, router } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import type { Session } from '@supabase/supabase-js';
@@ -21,6 +21,7 @@ import { AppButton } from '@/components/AppButton';
 import { BrandMark } from '@/components/BrandMark';
 import { initializeDatabase } from '@/storage/database';
 import { resumeQueuedGenerationJobs } from '@/storage/repository';
+import { reconcileStudyReminders } from '@/notifications/studyReminders';
 import { colors, fonts } from '@/theme/colors';
 import { restoreSession, onAuthStateChange, signOut, AuthContext } from '@/auth';
 
@@ -41,6 +42,8 @@ export default function RootLayout() {
   // Auth state
   const [session, setSession] = useState<Session | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const openDatabase = useCallback(() => {
     setDatabaseError(null);
@@ -48,6 +51,7 @@ export default function RootLayout() {
     void initializeDatabase()
       .then(() => {
         setDatabaseReady(true);
+        void reconcileStudyReminders().catch(() => undefined);
         void resumeQueuedGenerationJobs().catch((error) => {
           if (process.env.NODE_ENV === 'development') {
             console.warn('barion.ai.queue_resume_failed', error);
@@ -70,12 +74,32 @@ export default function RootLayout() {
   // Restore Supabase session on launch; subscribe to subsequent auth changes
   useEffect(() => {
     let cancelled = false;
+    let authChanged = false;
     void restoreSession().then((s) => {
-      if (!cancelled) { setSession(s); setSessionReady(true); }
+      if (!cancelled && !authChanged) { setSession(s); setSessionReady(true); }
+    }).catch(() => {
+      if (!cancelled && !authChanged) {
+        setSessionError('Account session could not be restored. Offline study remains available. Open Sign in to try again.');
+        setSessionReady(true);
+      }
     });
-    const unsubscribe = onAuthStateChange((s) => { if (!cancelled) setSession(s); });
+    const unsubscribe = onAuthStateChange((s, event) => {
+      if (cancelled) return;
+      authChanged = true;
+      setSession(s);
+      setSessionReady(true);
+      setSessionError(null);
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
+      }
+      if (event === 'SIGNED_OUT') setPasswordRecovery(false);
+    });
     return () => { cancelled = true; unsubscribe(); };
   }, []);
+
+  useEffect(() => {
+    if (databaseReady && passwordRecovery) router.replace('/auth/recovery');
+  }, [databaseReady, passwordRecovery]);
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -86,9 +110,10 @@ export default function RootLayout() {
   }
 
   return (
-    <AuthContext.Provider value={{ session, sessionReady, signOut }}>
+    <AuthContext.Provider value={{ session, sessionReady, signOut, passwordRecovery, finishPasswordRecovery: () => setPasswordRecovery(false) }}>
       <SafeAreaProvider>
         <StatusBar style="dark" />
+        {sessionError ? <Text accessibilityRole="alert" style={{ color: colors.red, padding: 12 }}>{sessionError}</Text> : null}
         <Stack
           screenOptions={{
             contentStyle: { backgroundColor: colors.canvas },
@@ -102,21 +127,26 @@ export default function RootLayout() {
           <Stack.Screen name="index" options={{ headerShown: false, title: 'BARION' }} />
           <Stack.Screen name="study" options={{ title: 'Review' }} />
           <Stack.Screen name="modes" options={{ headerShown: false, title: 'Ways to Study' }} />
+          <Stack.Screen name="analytics" options={{ headerShown: false, title: 'Mastery & Workload' }} />
           <Stack.Screen name="calendar" options={{ headerShown: false, title: 'Review Calendar' }} />
           <Stack.Screen name="match" options={{ headerShown: false, title: 'Match' }} />
           <Stack.Screen name="print" options={{ title: 'Print Deck' }} />
           <Stack.Screen name="sources" options={{ headerShown: false, title: 'Source Library' }} />
           <Stack.Screen name="library" options={{ headerShown: false, title: 'Manage Library' }} />
+          <Stack.Screen name="privacy" options={{ headerShown: false, title: 'Privacy and data' }} />
+          <Stack.Screen name="candidates/[id]" options={{ title: 'Review source drafts' }} />
           <Stack.Screen name="data" options={{ headerShown: false, title: 'Data & Offline' }} />
           <Stack.Screen name="profile" options={{ headerShown: false, title: 'Study Profile' }} />
           <Stack.Screen name="classes" options={{ headerShown: false, title: 'Classes & Folders' }} />
           <Stack.Screen name="courses" options={{ headerShown: false, title: 'Classes & Folders' }} />
           <Stack.Screen name="more" options={{ headerShown: false, title: 'More' }} />
+          <Stack.Screen name="auth/recovery" options={{ title: 'Reset password' }} />
           <Stack.Screen name="signin" options={{ headerShown: false, title: 'Sign In' }} />
           <Stack.Screen name="test" options={{ headerShown: false, title: 'Test Mode' }} />
           <Stack.Screen name="deck/[id]" options={{ title: 'Deck' }} />
           <Stack.Screen name="deck/new" options={{ title: 'New Deck' }} />
           <Stack.Screen name="card/new" options={{ title: 'New Card' }} />
+          <Stack.Screen name="card/[id]" options={{ title: 'Card History & Tags' }} />
           <Stack.Screen name="source/[id]" options={{ title: 'Source' }} />
         </Stack>
       </SafeAreaProvider>

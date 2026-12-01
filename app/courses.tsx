@@ -2,14 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { router, useFocusEffect } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { LoadingState } from '@/components/ScreenState';
-import type { CourseModuleSummary, CourseSummary, Dashboard, DeckSummary } from '@/domain/types';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
+import type { CourseSummary, Dashboard, DeckSummary } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
 import {
   createCourse,
@@ -26,6 +26,12 @@ import {
 import { colors, fonts, radii } from '@/theme/colors';
 
 export default function CoursesScreen() {
+  const compact = useWindowDimensions().width < 700;
+  const actionLock = useRef(false);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
+  const lastClasses = useRef<CourseSummary[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [classes, setClasses] = useState<CourseSummary[] | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -37,6 +43,7 @@ export default function CoursesScreen() {
   const [deckDescription, setDeckDescription] = useState('');
   const [selectedExamDate, setSelectedExamDate] = useState('');
   const [busy, setBusy] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(25);
   const [showPortableTools, setShowPortableTools] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     kind: 'class' | 'folder';
@@ -49,8 +56,12 @@ export default function CoursesScreen() {
   } | null>(null);
 
   const refresh = useCallback(async () => {
+    const version = ++loadVersion.current;
+    try {
     await initializeDatabase();
     const [nextClasses, nextDashboard] = await Promise.all([getCourses(), getDashboard()]);
+    if (!focused.current || version !== loadVersion.current) return nextClasses;
+    lastClasses.current = nextClasses; setLoadError(null);
     setClasses(nextClasses);
     setDashboard(nextDashboard);
     setSelectedClassId((current) => {
@@ -64,9 +75,10 @@ export default function CoursesScreen() {
       return nextClass?.id ?? '';
     });
     return nextClasses;
+    } catch { if (focused.current && version === loadVersion.current) setLoadError('Classes and folders could not be loaded.'); return lastClasses.current; }
   }, []);
 
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  useFocusEffect(useCallback(() => { focused.current = true; void refresh(); return () => { focused.current = false; loadVersion.current += 1; }; }, [refresh]));
 
   const selectedClass = useMemo(
     () => classes?.find((course) => course.id === selectedClassId) ?? classes?.[0] ?? null,
@@ -88,6 +100,8 @@ export default function CoursesScreen() {
 
   async function addClass() {
     if (busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const classId = await createCourse(classTitle, classExamDate);
@@ -100,12 +114,15 @@ export default function CoursesScreen() {
     } catch (error) {
       Alert.alert('Class was not created', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function addFolder() {
     if (!selectedClass || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const folderId = await createCourseModule(selectedClass.id, folderTitle);
@@ -116,12 +133,15 @@ export default function CoursesScreen() {
     } catch (error) {
       Alert.alert('Folder was not created', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function addDeckToFolder() {
     if (!selectedFolder || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await createDeck({ title: deckTitle, description: deckDescription, moduleId: selectedFolder.id });
@@ -131,30 +151,39 @@ export default function CoursesScreen() {
     } catch (error) {
       Alert.alert('Deck was not created', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function toggleDeck(deckId: string) {
     if (!selectedFolder || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await setDeckInModule(selectedFolder.id, deckId, !selectedFolder.deckIds.includes(deckId));
       await refresh();
-    } finally {
+    } catch { setLoadError('Your class change was not saved. Please try again.'); }
+    finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function saveExamDate() {
     if (!selectedClass || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await updateCourseExamDate(selectedClass.id, selectedExamDate);
       await refresh();
     } catch (error) {
       Alert.alert('Exam date was not saved', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
+    }
+    finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
@@ -163,6 +192,8 @@ export default function CoursesScreen() {
     const courseId = scope === 'class' ? selectedClass?.id : undefined;
     const moduleId = scope === 'folder' ? selectedFolder?.id : undefined;
     if ((!courseId && !moduleId) || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const exported = await exportCollectionCards({ courseId, moduleId, format });
@@ -193,6 +224,7 @@ export default function CoursesScreen() {
     } catch (error) {
       Alert.alert('Export did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
@@ -224,6 +256,8 @@ export default function CoursesScreen() {
 
   async function confirmRemoval() {
     if (!confirmation || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       if (confirmation.kind === 'class') {
@@ -242,16 +276,19 @@ export default function CoursesScreen() {
     } catch (error) {
       Alert.alert('Removal did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
+  if (loadError && (!classes || !dashboard)) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
   if (!classes || !dashboard) return <LoadingState label="Opening Classes & Folders" />;
 
   return (
     <AppShell active="library">
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-      <View style={styles.hero}>
+      <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
+      <View style={[styles.hero, compact && { minWidth: 0, width: '100%', flexDirection: 'column' }]}>
         <View style={styles.heroIcon}><Ionicons name="school" size={23} color={colors.surface} /></View>
         <View style={styles.heroCopy}>
           <Text style={styles.eyebrow}>CLASS - FOLDER - DECK</Text>
@@ -280,10 +317,10 @@ export default function CoursesScreen() {
         </View>
       </View>
 
-      <View style={styles.workspace}>
-        <View style={styles.classRail}>
+      <View style={[styles.workspace, compact && { minWidth: 0, width: '100%', flexDirection: 'column' }]}>
+        <View style={[styles.classRail, compact && { flex: 0, flexBasis: 'auto', maxWidth: '100%', minWidth: 0, width: '100%' }]}>
           <Text style={styles.sectionTitle}>Classes</Text>
-          {classes.map((course) => (
+          {classes.slice(0, visibleCount).map((course) => (
             <Pressable
               accessibilityLabel={`Class ${course.title}, ${course.moduleCount} folders, ${course.deckCount} decks`}
               accessibilityRole="button"
@@ -307,7 +344,7 @@ export default function CoursesScreen() {
           ))}
         </View>
 
-        <View style={styles.detailPane}>
+        <View style={[styles.detailPane, compact && { flex: 0, flexBasis: 'auto', maxWidth: '100%', minWidth: 0, width: '100%' }]}>
           <View style={styles.classHeader}>
             <View style={styles.panelCopy}>
               <Text style={styles.eyebrowDark}>SELECTED CLASS</Text>
@@ -322,7 +359,7 @@ export default function CoursesScreen() {
           </View>
 
           <View style={styles.folderGrid}>
-            {selectedClass?.modules.map((folder) => {
+            {selectedClass?.modules.slice(0, visibleCount).map((folder) => {
               const active = selectedFolder?.id === folder.id;
               return (
                 <Pressable
@@ -351,14 +388,14 @@ export default function CoursesScreen() {
         </View>
       </View>
 
-      <View style={styles.folderWorkspace}>
-        <View style={styles.folderHeader}>
+      <View style={[styles.folderWorkspace, compact && { maxWidth: '100%', minWidth: 0, width: '100%' }]}>
+        <View style={[styles.folderHeader, compact && { alignItems: 'stretch', flexDirection: 'column' }]}>
           <View style={styles.panelCopy}>
             <Text style={styles.eyebrowDark}>SELECTED FOLDER</Text>
             <Text style={styles.detailTitle}>{selectedFolder?.title ?? 'Choose a folder'}</Text>
             <Text style={styles.body}>Review or test this folder as one combined set without copying cards.</Text>
           </View>
-          <View style={styles.moduleActions}>
+          <View style={[styles.moduleActions, compact && { width: '100%' }]}>
             <AppButton
               disabled={!selectedFolder?.deckCount}
               icon="play"
@@ -426,7 +463,7 @@ export default function CoursesScreen() {
             </View>
             <Text style={styles.countBadge}>{folderDecks.length}</Text>
           </View>
-          {folderDecks.map((deck) => (
+          {folderDecks.slice(0, visibleCount).map((deck) => (
             <DeckRow
               deck={deck}
               key={deck.id}
@@ -446,8 +483,8 @@ export default function CoursesScreen() {
             </View>
             <Text style={styles.countBadge}>{dashboard.decks.length}</Text>
           </View>
-          <View style={styles.deckGrid}>
-            {dashboard.decks.map((deck) => (
+          <View style={[styles.deckGrid, compact && { minWidth: 0, width: '100%' }]}>
+            {dashboard.decks.slice(0, visibleCount).map((deck) => (
               <DeckRow
                 compact
                 deck={deck}
@@ -459,6 +496,9 @@ export default function CoursesScreen() {
               />
             ))}
           </View>
+          {(classes.length > visibleCount || (selectedClass?.modules.length ?? 0) > visibleCount || folderDecks.length > visibleCount || dashboard.decks.length > visibleCount) ? (
+            <AppButton label="Show more" variant="secondary" onPress={() => setVisibleCount((value) => value + 25)} />
+          ) : null}
         </View>
       </View>
     </ScrollView>
@@ -547,60 +587,60 @@ function DeckRow({
 
 const styles = StyleSheet.create({
   body: { color: colors.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
-  classActions: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  classActions: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: '100%', minWidth: 0 },
   classCard: { alignItems: 'center', backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 10, padding: 12 },
   classCardActive: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue, borderWidth: 2 },
   classCopy: { flex: 1, gap: 3, minWidth: 0 },
-  classHeader: { alignItems: 'flex-start', flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between' },
+  classHeader: { alignItems: 'flex-start', flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', maxWidth: '100%' },
   classIcon: { alignItems: 'center', borderRadius: 12, height: 42, justifyContent: 'center', width: 42 },
-  classRail: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, flex: 0.86, gap: 10, minWidth: 270, padding: 15 },
+  classRail: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, flex: 0.86, gap: 10, minWidth: 0, padding: 15 },
   classTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 14, lineHeight: 19 },
   container: { gap: 18, marginHorizontal: 'auto', maxWidth: 1180, padding: 18, paddingBottom: 48, width: '100%' },
   countBadge: { backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, color: colors.blueDark, fontFamily: fonts.bold, minWidth: 32, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 6, textAlign: 'center' },
   createClassPanel: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 12, padding: 18 },
   createDeckPanel: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, gap: 11, padding: 14 },
   createFolder: { alignItems: 'center', backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 9, padding: 12 },
-  dateInput: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, fontFamily: fonts.medium, fontSize: 14, minHeight: 48, minWidth: 165, paddingHorizontal: 13 },
+  dateInput: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, flexBasis: 140, flexGrow: 1, fontFamily: fonts.medium, fontSize: 14, maxWidth: '100%', minHeight: 48, minWidth: 0, paddingHorizontal: 13 },
   deckCopy: { flex: 1, gap: 3, minWidth: 0 },
   deckGrid: { gap: 8 },
   deckIcon: { alignItems: 'center', borderRadius: 12, height: 42, justifyContent: 'center', width: 42 },
   deckOpenArea: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 10, minWidth: 0 },
   deckRow: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 9, padding: 11 },
-  deckRowCompact: { flex: 1, minWidth: 260 },
+  deckRowCompact: { flex: 1, minWidth: 0 },
   deckRowSelected: { borderColor: colors.blue },
   deckSection: { gap: 9 },
   deckTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 14 },
   deckToggle: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: 11, height: 40, justifyContent: 'center', width: 40 },
   deckToggleDisabled: { opacity: 0.45 },
   deckToggleSelected: { backgroundColor: colors.blue },
-  detailPane: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, flex: 1.45, gap: 14, minWidth: 320, padding: 16 },
+  detailPane: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, flex: 1.45, gap: 14, minWidth: 0, padding: 16 },
   detailTitle: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 22, lineHeight: 29 },
   examDate: { color: colors.tealDark, fontFamily: fonts.bold, fontSize: 10 },
   eyebrow: { color: '#c8dbf7', fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.2 },
   eyebrowDark: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.1 },
-  folderCard: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, gap: 7, minWidth: 155, padding: 12 },
+  folderCard: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, gap: 7, maxWidth: '100%', minWidth: 155, padding: 12 },
   folderCardActive: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue, borderWidth: 2 },
-  folderGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
-  folderHeader: { alignItems: 'flex-start', flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between' },
+  folderGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, maxWidth: '100%' },
+  folderHeader: { alignItems: 'flex-start', flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', maxWidth: '100%' },
   folderTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 14 },
   folderTopline: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  folderWorkspace: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 16, padding: 18 },
-  formRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  folderWorkspace: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 16, maxWidth: '100%', minWidth: 0, padding: 18 },
+  formRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 9, maxWidth: '100%' },
   hero: { alignItems: 'center', backgroundColor: colors.ink, borderRadius: radii.lg, flexDirection: 'row', flexWrap: 'wrap', gap: 14, padding: 18 },
   heroBody: { color: '#d8e5f7', fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
-  heroCopy: { flex: 1, gap: 6, minWidth: 230 },
+  heroCopy: { flex: 1, gap: 6, minWidth: 0 },
   heroIcon: { alignItems: 'center', backgroundColor: colors.blue, borderRadius: 14, height: 48, justifyContent: 'center', width: 48 },
   hierarchyLabel: { color: colors.muted, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 0.8, textTransform: 'uppercase' },
-  hierarchyStep: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, flexDirection: 'row', gap: 9, minHeight: 58, minWidth: 165, padding: 11 },
+  hierarchyStep: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, flexDirection: 'row', gap: 9, maxWidth: '100%', minHeight: 58, minWidth: 165, padding: 11 },
   hierarchyStepActive: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue },
   hierarchyValue: { color: colors.ink, fontFamily: fonts.bold, fontSize: 13, maxWidth: 190 },
-  input: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, flex: 1, fontFamily: fonts.medium, fontSize: 14, minHeight: 48, minWidth: 210, paddingHorizontal: 13 },
-  mapStrip: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  input: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, color: colors.ink, flexBasis: 200, flexGrow: 1, fontFamily: fonts.medium, fontSize: 14, maxWidth: '100%', minHeight: 48, minWidth: 0, paddingHorizontal: 13 },
+  mapStrip: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: '100%' },
   meta: { color: colors.muted, fontFamily: fonts.medium, fontSize: 11, lineHeight: 17 },
-  moduleActions: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  panelCopy: { flex: 1, gap: 4, minWidth: 220 },
-  portablePanel: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, gap: 10, padding: 14 },
-  portableToggle: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 12, padding: 14 },
+  moduleActions: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: '100%', minWidth: 0 },
+  panelCopy: { flexBasis: 200, flexGrow: 1, gap: 4, maxWidth: '100%', minWidth: 0 },
+  portablePanel: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, gap: 10, maxWidth: '100%', padding: 14 },
+  portableToggle: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 12, maxWidth: '100%', padding: 14 },
   pressed: { opacity: 0.78 },
   sectionHeading: { alignItems: 'flex-start', flexDirection: 'row', gap: 12, justifyContent: 'space-between' },
   sectionTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 18, lineHeight: 24 },

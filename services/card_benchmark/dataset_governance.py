@@ -38,6 +38,7 @@ TRAINING_PROVENANCE = frozenset({
 })
 DATASET_SPLITS = frozenset({"train", "validation", "test", "adversarial", "rejected"})
 TRAINING_ELIGIBILITY = frozenset({"eligible", "inference-only", "rejected"})
+PROVISIONAL_AI_REVIEW_TYPES = frozenset({"AI_EXPERT_PROVISIONAL"})
 
 
 def validate_dataset_record(record: dict[str, Any]) -> None:
@@ -54,6 +55,10 @@ def validate_dataset_record(record: dict[str, Any]) -> None:
         raise ValueError("Training and validation splits require eligible records.")
     if record["trainingEligibility"] != "eligible":
         return
+    if record.get("reviewerType") in PROVISIONAL_AI_REVIEW_TYPES:
+        raise ValueError("AI provisional review cannot become training truth.")
+    if record.get("reviewStatus") in {"ai-provisional", "ai-expert-provisional"}:
+        raise ValueError("AI provisional labels cannot enter training datasets.")
     if record["split"] in {"test", "adversarial", "rejected"}:
         raise ValueError("Frozen test, adversarial, and rejected records cannot be training eligible.")
     if record["qualityStatus"] not in TRAINING_QUALITY:

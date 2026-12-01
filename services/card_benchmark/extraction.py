@@ -26,6 +26,8 @@ def extract_source_pages(path: Path) -> tuple[int, list[Page]]:
         for page_index, page in enumerate(document):
             text = page.get_text("text", sort=True).strip()
             warnings = _pdf_layout_warnings(page, text)
+            if "multi_column_ambiguity" in warnings:
+                text = _extract_column_aware_blocks(page)
             if not text:
                 warnings = (*warnings, "missing_selectable_text")
             pages.append(Page(locator=f"Page {page_index + 1}", text=text, pageIndex=page_index,
@@ -236,3 +238,25 @@ def _group_lines(lines: list[str]) -> list[str]:
 def _is_page_noise(value: str) -> bool:
     trimmed = value.strip()
     return bool(re.fullmatch(r"\d+", trimmed) or re.fullmatch(r"page\s+\d+(\s+of\s+\d+)?", trimmed, re.I))
+
+
+def _extract_column_aware_blocks(page: pymupdf.Page) -> str:
+    blocks = [b for b in page.get_text("blocks") if str(b[4]).strip()]
+    if not blocks:
+        return ""
+    midpoint = page.rect.width / 2
+    left = [b for b in blocks if b[2] <= midpoint * 1.12]
+    right = [b for b in blocks if b[0] >= midpoint * 0.88]
+    has_multi = left and right and any(max(a[1], b[1]) < min(a[3], b[3]) for a in left for b in right)
+    if not has_multi:
+        return page.get_text("text", sort=True).strip()
+    col_top = min(min(b[1] for b in left), min(b[1] for b in right))
+    col_bottom = max(max(b[3] for b in left), max(b[3] for b in right))
+    header = [b for b in blocks if b[3] <= col_top + 5 and not (b in left or b in right)]
+    footer = [b for b in blocks if b[1] >= col_bottom - 5 and not (b in left or b in right)]
+    left_sorted = sorted([b for b in left if b not in header and b not in footer], key=lambda b: (b[1], b[0]))
+    right_sorted = sorted([b for b in right if b not in header and b not in footer], key=lambda b: (b[1], b[0]))
+    header_sorted = sorted(header, key=lambda b: (b[1], b[0]))
+    footer_sorted = sorted(footer, key=lambda b: (b[1], b[0]))
+    ordered = header_sorted + left_sorted + right_sorted + footer_sorted
+    return '\n\n'.join(b[4].strip() for b in ordered if b[4].strip())

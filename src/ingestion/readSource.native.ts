@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import { requestPdfExtraction, resolveIngestionServiceUrl } from './service';
 
 import { SourceActionRequiredError, type ExtractedPage, type SourceAssetInput } from './types';
 
@@ -23,12 +24,7 @@ export async function readSourceAsset(asset: SourceAssetInput): Promise<Extracte
 }
 
 async function extractPdfWithService(asset: SourceAssetInput) {
-  const serviceUrl = process.env.EXPO_PUBLIC_BARION_INGESTION_URL?.replace(/\/$/, '');
-  if (!serviceUrl) {
-    throw new SourceActionRequiredError(
-      'PDF extraction is not configured for this mobile build. Use Barion Web, or configure the private Barion ingestion service and try again.',
-    );
-  }
+  const serviceUrl = resolveIngestionServiceUrl(process.env.EXPO_PUBLIC_BARION_INGESTION_URL);
 
   const form = new FormData();
   form.append('file', {
@@ -40,11 +36,7 @@ async function extractPdfWithService(asset: SourceAssetInput) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
   try {
-    const response = await fetch(`${serviceUrl}/v1/extract`, {
-      body: form,
-      method: 'POST',
-      signal: controller.signal,
-    });
+    const response = await requestPdfExtraction(serviceUrl, form, controller.signal);
     const result = await response.json() as { detail?: string; pages?: ExtractedPage[] };
     if (!response.ok) {
       throw new SourceActionRequiredError(result.detail || 'The PDF extraction service could not read this file.');

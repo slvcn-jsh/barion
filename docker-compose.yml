@@ -1,0 +1,46 @@
+services:
+  ai-gateway:
+    build:
+      context: .
+      dockerfile: services/ai_gateway/Dockerfile
+    ports:
+      - "127.0.0.1:8790:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BARION_ENV: ${BARION_ENV:-production}
+      BARION_AI_AUTH_MODE: ${BARION_AI_AUTH_MODE:-supabase}
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL before starting production containers}
+      BARION_AI_ALLOWED_ORIGINS: ${BARION_AI_ALLOWED_ORIGINS:?Set explicit HTTPS allowed origins}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      PRIMARY_GENERATION_PROVIDER: gemini
+      PRIMARY_GENERATION_MODEL: ${PRIMARY_GENERATION_MODEL:-gemini-3.8-flash}
+      FALLBACK_GENERATION_MODEL: ${FALLBACK_GENERATION_MODEL:-gemini-3.5-flash-lite}
+      PRIMARY_EMBEDDING_MODEL: ${PRIMARY_EMBEDDING_MODEL:-gemini-embedding-001}
+      BARI_CHAT_MODEL: ${BARI_CHAT_MODEL:-gemini-3.8-flash}
+      BARI_CHAT_FALLBACK_MODEL: ${BARI_CHAT_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      BARION_AI_RATE_LIMIT_REQUESTS: ${BARION_AI_RATE_LIMIT_REQUESTS:-30}
+      BARION_AI_RATE_LIMIT_WINDOW_SECONDS: ${BARION_AI_RATE_LIMIT_WINDOW_SECONDS:-60}
+      BARION_AI_DAILY_REQUEST_LIMIT: ${BARION_AI_DAILY_REQUEST_LIMIT:-200}
+
+  ingestion-api:
+    build:
+      context: .
+      dockerfile: services/ingestion_api/Dockerfile
+    ports:
+      - "127.0.0.1:8787:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BARION_ENV: ${BARION_ENV:-production}
+      BARION_INGESTION_AUTH_MODE: ${BARION_INGESTION_AUTH_MODE:-supabase}
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL before starting production containers}
+      BARION_ALLOWED_ORIGINS: ${BARION_ALLOWED_ORIGINS:?Set explicit HTTPS allowed origins}
+      BARION_INGESTION_MAX_CONCURRENT: ${BARION_INGESTION_MAX_CONCURRENT:-2}
+      BARION_INGESTION_TIMEOUT_SECONDS: ${BARION_INGESTION_TIMEOUT_SECONDS:-45}

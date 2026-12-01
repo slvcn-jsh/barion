@@ -1,5 +1,5 @@
 import { createId, nowIso } from '@/domain/ids';
-import type { ReviewRating, StudyCard, StudyEngineMode, StudyLearningGoal, StudyMode } from '@/domain/types';
+import type { ReviewRating, StudyCard, StudyMode } from '@/domain/types';
 import { applyFsrsReview, replayFsrsReviews, schedulerVersion } from '@/scheduler/fsrs';
 import { getDatabase } from '@/storage/database';
 import { nextLocalDayIso, runWriteTransaction, type WritableDatabase } from './shared';
@@ -41,14 +41,17 @@ export async function recordCardReview(
     await updateLearningSafetyState(txn, card.id, rating, reviewedAt);
 
     if (studySessionId) {
-      await txn.runAsync(
+      const completedItem = await txn.runAsync(
         `UPDATE study_session_items SET status = 'completed', completed_at = ?
          WHERE session_id = ? AND card_id = ? AND status = 'pending'`,
         reviewedAt,
         studySessionId,
         card.id,
       );
-      await txn.runAsync(
+      if (!completedItem.changes) {
+        throw new Error('This card was completed by another study action.');
+      }
+      const completedSession = await txn.runAsync(
         `UPDATE study_sessions
          SET completed_count = completed_count + 1,
              status = CASE WHEN completed_count + 1 >= total_count THEN 'completed' ELSE status END,
@@ -59,57 +62,94 @@ export async function recordCardReview(
         reviewedAt,
         studySessionId,
       );
+      if (!completedSession.changes) {
+        throw new Error('The study session is no longer active.');
+      }
     }
   });
 }
 
+// Repeated calls from the same mounted action share one operation. Repository
+// transactions still select and validate the event they own before reverting it.
+const undoOperations = new WeakMap<WritableDatabase, Map<string, Promise<boolean>>>();
+
 export async function undoLastReview(cardId: string, studySessionId?: string) {
   const db = await getDatabase();
-  const now = nowIso();
-
-  const memory = await db.getFirstAsync<{
-    initialFsrsCardJson: string | null;
-    fsrsCardJson: string;
-  }>(
-    `
-    SELECT
-      initial_fsrs_card_json AS initialFsrsCardJson,
-      fsrs_card_json AS fsrsCardJson
-    FROM memory_states
-    WHERE card_id = ?
-    `,
-    cardId,
-  );
-
-  const latestReview = await db.getFirstAsync<{ id: string; rating: ReviewRating }>(
-    `
-      SELECT id, rating
-    FROM review_events
-    WHERE card_id = ? AND reverted_at IS NULL
-    ORDER BY reviewed_at DESC
-    LIMIT 1
-    `,
-    cardId,
-  );
-
-  if (!memory || !latestReview) {
-    return false;
+  const key = JSON.stringify([cardId, studySessionId ?? null]);
+  const pending = undoOperations.get(db) ?? new Map<string, Promise<boolean>>();
+  undoOperations.set(db, pending);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const operation = undoReview(db, cardId, studySessionId);
+  pending.set(key, operation);
+  try {
+    return await operation;
+  } finally {
+    if (pending.get(key) === operation) pending.delete(key);
+    if (!pending.size) undoOperations.delete(db);
   }
+}
 
+async function undoReview(db: WritableDatabase, cardId: string, studySessionId?: string) {
+  const now = nowIso();
+  let reverted = false;
   await runWriteTransaction(db, async (txn) => {
-    await txn.runAsync('UPDATE review_events SET reverted_at = ? WHERE id = ?', now, latestReview.id);
+    const memory = await txn.getFirstAsync<{
+      initialFsrsCardJson: string | null;
+      fsrsCardJson: string;
+    }>(
+      `SELECT initial_fsrs_card_json AS initialFsrsCardJson, fsrs_card_json AS fsrsCardJson
+       FROM memory_states WHERE card_id = ?`,
+      cardId,
+    );
+    const latestReview = await txn.getFirstAsync<{
+      id: string;
+      rating: ReviewRating;
+      reviewedAt: string;
+      studyMode: string;
+      studySessionId: string | null;
+      responseTimeMs: number;
+    }>(
+      `SELECT id, rating, reviewed_at AS reviewedAt, study_mode AS studyMode,
+              study_session_id AS studySessionId, response_time_ms AS responseTimeMs
+       FROM review_events
+       WHERE card_id = ? AND reverted_at IS NULL
+         AND (? IS NULL OR study_session_id = ?)
+       ORDER BY reviewed_at DESC, rowid DESC LIMIT 1`,
+      cardId,
+      studySessionId ?? null,
+      studySessionId ?? null,
+    );
+    if (!memory || !latestReview) return;
+    if (!memory.initialFsrsCardJson) {
+      throw new Error('This older card has no scheduling origin for safe undo. Its review and memory were left unchanged.');
+    }
+    const result = await txn.runAsync(
+      'UPDATE review_events SET reverted_at = ? WHERE id = ? AND reverted_at IS NULL',
+      now,
+      latestReview.id,
+    );
+    if (!result.changes) return;
+
+    // Older schemas have no review-event foreign key on activities. Match all
+    // recorded identity fields, not merely the latest activity for this card.
     await txn.runAsync(
-      `UPDATE study_activity_events
-       SET reverted_at = ?
+      `UPDATE study_activity_events SET reverted_at = ?
        WHERE id = (
          SELECT id FROM study_activity_events
          WHERE card_id = ? AND affects_fsrs = 1 AND reverted_at IS NULL
-         ORDER BY occurred_at DESC LIMIT 1
+           AND occurred_at = ? AND outcome = ? AND session_id IS ?
+           AND activity_mode = ? AND response_time_ms = ?
+         ORDER BY rowid DESC LIMIT 1
        )`,
       now,
       cardId,
+      latestReview.reviewedAt,
+      latestReview.rating,
+      latestReview.studySessionId,
+      latestReview.studyMode === 'scheduled' ? 'fsrs' : latestReview.studyMode,
+      latestReview.responseTimeMs,
     );
-
     if (latestReview.rating === 'again') {
       await txn.runAsync(
         `UPDATE card_learning_state
@@ -120,7 +160,6 @@ export async function undoLastReview(cardId: string, studySessionId?: string) {
         cardId,
       );
     }
-
     if (studySessionId) {
       const restoredItem = await txn.runAsync(
         `UPDATE study_session_items SET status = 'pending', completed_at = NULL
@@ -130,54 +169,41 @@ export async function undoLastReview(cardId: string, studySessionId?: string) {
       );
       if (restoredItem.changes) {
         await txn.runAsync(
-          `UPDATE study_sessions
-           SET completed_count = MAX(0, completed_count - 1), status = 'active',
-               completed_at = NULL, updated_at = ?
-           WHERE id = ?`,
+          `UPDATE study_sessions SET completed_count = MAX(0, completed_count - 1),
+             status = 'active', completed_at = NULL, updated_at = ? WHERE id = ?`,
           now,
           studySessionId,
         );
       }
     }
-
-    const reviews = await txn.getAllAsync<{ rating: ReviewRating; reviewedAt: string }>(
-      `
-      SELECT rating, reviewed_at AS reviewedAt
-      FROM review_events
-      WHERE card_id = ? AND reverted_at IS NULL
-      ORDER BY reviewed_at ASC
-      `,
+    const reviews = await txn.getAllAsync<{
+      rating: ReviewRating; reviewedAt: string; studyMode: string;
+    }>(
+      `SELECT rating, reviewed_at AS reviewedAt, study_mode AS studyMode
+       FROM review_events WHERE card_id = ? AND reverted_at IS NULL
+       ORDER BY reviewed_at ASC, rowid ASC`,
       cardId,
     );
-
-    const initialCard = memory.initialFsrsCardJson ?? memory.fsrsCardJson;
-    const next = replayFsrsReviews(initialCard, reviews);
-    const last = reviews.at(-1)?.reviewedAt ?? null;
-
-    await txn.runAsync(
-      `UPDATE memory_states
-       SET fsrs_card_json = ?,
-           difficulty = ?,
-           stability = ?,
-           retrievability = ?,
-           due_at = ?,
-           last_reviewed_at = ?,
-           scheduler_version = ?
+    const next = replayFsrsReviews(memory.initialFsrsCardJson, reviews);
+    const last = reviews.at(-1);
+    const saved = await txn.runAsync(
+      `UPDATE memory_states SET fsrs_card_json = ?, difficulty = ?, stability = ?,
+         retrievability = ?, due_at = ?, last_reviewed_at = ?, scheduler_version = ?
        WHERE card_id = ?`,
       next.cardJson,
       next.difficulty,
       next.stability,
       next.retrievability,
       next.dueAt,
-      last,
+      last?.reviewedAt ?? null,
       schedulerVersion,
       cardId,
     );
+    if (!saved.changes) throw new Error('Card memory state is unavailable; review undo was not saved.');
+    reverted = true;
   });
-
-  return true;
+  return reverted;
 }
-
 
 
 async function writeReviewState(
@@ -200,7 +226,7 @@ async function writeReviewState(
   const cardJson = JSON.stringify(nextCard);
   const dueAt = makeDueNow ? reviewedAt : scheduled.dueAt;
 
-  await db.runAsync(
+  const reviewInsert = await db.runAsync(
     `INSERT INTO review_events
      (id, card_id, deck_id, reviewed_at, rating, response_time_ms, study_mode, scheduler_version, study_session_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -214,8 +240,11 @@ async function writeReviewState(
     schedulerVersion,
     studySessionId ?? null,
   );
+  if (!reviewInsert.changes) {
+    throw new Error('Review event was not saved.');
+  }
 
-  await db.runAsync(
+  const memoryUpdate = await db.runAsync(
     `UPDATE memory_states
      SET fsrs_card_json = ?, difficulty = ?, stability = ?, retrievability = ?,
          due_at = ?, last_reviewed_at = ?, scheduler_version = ?
@@ -229,6 +258,9 @@ async function writeReviewState(
     schedulerVersion,
     card.id,
   );
+  if (!memoryUpdate.changes) {
+    throw new Error('Card memory state is unavailable; review was not saved.');
+  }
 }
 
 async function updateLearningSafetyState(

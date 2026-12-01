@@ -142,3 +142,70 @@
 - Result: every registered source now verifies exact bytes/extracted text and produces stable generation segments; hidden evaluation directory is not read; report contains no raw content.
 - Remaining risk: PDF table and multi-column warnings may affect downstream card quality; no ten-source paid baseline or hidden-gold score exists yet.
 - Next task: execute a bounded native-default Gemini baseline on all ten sources, preserve first-pass artifacts, then score after generation without leaking hidden gold into prompts.
+
+## 2026-09-30 16:45 +08:00 — Iteration 14
+
+- Problem investigated: no frozen cross-format Gemini baseline existed for the authorized ten-source pack.
+- Evidence: sources preflighted successfully, but generation quality, publication yield, latency, token use, and gold coverage had not been measured under one reproducible policy.
+- Root cause: existing benchmark CLI coupled one PDF to a Quizlet comparison and did not enforce generation-before-hidden-gold isolation for the new pack.
+- Files changed: authorized pack baseline generation/scoring runner, resumability and isolation tests, benchmark/evaluation/performance/readiness/handoff documentation.
+- Tests run: focused baseline/preflight tests 6 pass; combined Python services 282 pass; paid Gemini baseline 10/10 complete; hidden-gold scoring completed after response freeze.
+- Result: run `6e17f4b90614210b8f325a80` froze 86 candidates; P50/P95 4.954/11.031 seconds; 21,086 input and 13,427 output tokens; 31 publish, 34 review, 21 reject; deterministic gold recall 37/126 (`0.2937`, diagnostic only).
+- Remaining risk: low publication yield and lexical gold recall cannot distinguish weak authorship from verifier/matcher false rejection. No 100-point medical rubric score is claimed.
+- Next task: create a blinded stratified packet across dispositions/reasons and obtain medical-student plus clinical/education labels before prompt or validator changes.
+
+## 2026-09-30 17:32 +08:00 — Iteration 15
+
+- Problem investigated: aggregate 31 publish / 34 review / 21 reject counts could not distinguish incorrect cards from verifier false positives, especially on P02/T02 numeric-table inputs.
+- Evidence: frozen run exposes 86 hash-linked candidates; 12 belong to P02/T02. System decisions and reason codes would bias reviewers if included in their packet.
+- Root cause: baseline generation/scoring existed, but no deterministic pack-level candidate sampler or consensus-gated error measurement connected it to blinded review.
+- Files changed: authorized-pack review sampler/measurement, label-review definitions and compatibility, tests, benchmark/evaluation/performance/readiness/handoff documentation.
+- Tests run: focused reviewer tests 13 pass; card-benchmark suite 163 pass; combined Python services 286 pass; Python compile and unstaged/staged diff checks pass.
+- Result: immutable 30-case fixture includes all 12 priority candidates, all ten sources, and 8 publish / 12 review / 10 reject decisions. Two blank v1.1 reviewer templates contain explicit label definitions and no system assessment, reason code, or gold leakage.
+- Remaining risk: false-acceptance and false-rejection rates cannot be measured until independent medical-student and clinical/education labels reach complete consensus. Stratified rates cannot be treated as unweighted population estimates.
+- Next task: complete both reviews independently, adjudicate disagreements, lock consensus, and run the measurement command before any prompt or trust-gate change.
+
+## 2026-10-21 — E2E study-flow hardening checkpoint
+
+- Focused Jest study-flow proof: 6 suites / 15 tests passed (queue scope, review persistence/undo, FSRS, queue, and end-to-end study flow).
+- TypeScript typecheck passed.
+- Clean validation baseline from preceding handoff: default Playwright 9/9 and isolated AI-fallback 3/3 passed.
+- Fresh managed-shell rerun: default Playwright 8/9 passed; the first autopilot test timed out navigating to `/classes`, and its isolated retry timed out with the browser context closing. AI-fallback assertions all passed, but the runner retained Expo/gateway child processes and required termination. No production change made.
+- Interpretation: queue/storage fixes remain green; browser lifecycle/process cleanup is the remaining automation debt. Do not start FSRS or mobile feature work until next scope is explicitly selected.
+
+## 2026-10-21 — Playwright process-tree cleanup
+
+- Root cause targeted: Windows Playwright/web-server shutdown could leave nested Expo/gateway children alive, contaminating later runs.
+- Narrow fix: `start-development.js` and `start-web.js` now terminate spawned child trees with `taskkill /T /F` on Windows and retain signal-based shutdown elsewhere.
+- Proof: `node --check` passed for both scripts; full default Playwright 9/9 passed in 7.4 minutes, with study-review E2E 2/2 and backup E2E 1/1 also passing; focused Jest 6/6 suites (15 tests) and TypeScript passed. Manual start/stop left no listeners on test ports.
+- AI-fallback full rerun still stalled before completion in this managed shell; prior clean 3/3 baseline remains. No production learning behavior changed.
+
+## 2026-10-22 — AI-fallback runner isolation
+
+- Added `scripts/run-ai-fallback-e2e.js` and routed `test:e2e:ai-fallback` through it.
+- Runner now uses local Playwright CLI (no `npx.cmd` quoting issues), reserves an isolated web/Metro port pair, disables stale-server reuse, and cleans spawned Windows process trees after exit.
+- `--list` proof reports all 3 fallback tests. Live execution remains blocked by inherited stale processes with Windows `Access denied`; this is recorded as an environment blocker, not a fallback quality pass.
+- Added offline CI gates: `test:study` (6 suites / 15 tests) and fallback runner discovery. These continue validating study persistence and runner wiring without requiring blocked live-server cleanup.
+
+## 2026-10-22 — Offline production study persistence coverage
+
+- Added production-path Jest coverage for study activity and session persistence without requiring device, Expo, gateway, or browser lifecycle access.
+- `npm run test:study`: **9 suites / 27 tests passed**.
+- Added assertions for short-term miss requeue, browse isolation from mastery, duplicate completion/review guards, session creation and resume, empty-session closure, and durable review/activity/session completion.
+- `npx tsc --noEmit` passed; targeted ESLint passed with 0 errors and 0 warnings; `git diff --check` passed.
+- No production behavior changed. Prototype FSRS/queue modules remain test-only.
+
+## 2026-10-22 — Full offline quality-gate proof
+
+- Full Jest suite: **54 suites / 293 tests passed**.
+- Full Python evaluation/benchmark/gateway suite passed. Fixed one time-sensitive test-only failure by injecting a deterministic pre-expiry clock into the frozen-authority cache test; production verifier unchanged.
+- `npm run lint` passed with 0 errors and 76 existing warnings; TypeScript and Python compile checks passed; `git diff --check` passed.
+
+## 2026-10-22 — Clean CI browser acceptance automation
+
+- Added `browser-acceptance` CI job: installs Chromium, runs default Playwright and AI-fallback suites, and uploads HTML/browser artifacts on failure or success.
+- Configs now select bundled Chromium on Linux, preserve Edge locally on Windows, disable stale-server reuse under CI, and retain failure traces/screenshots/videos.
+- Default browser runs now use the isolated-port runner too, eliminating fixed port 8081 collisions.
+- E2E startup now allocates a three-port group including the AI gateway, avoiding inherited gateway port 8790 collisions.
+- Managed-shell smoke run reached all 9 browser tests, but study-review initialization stayed on `Preparing your learning space` while inherited gateway port 8790 was occupied; no local browser pass is claimed.
+- No application runtime behavior changed.

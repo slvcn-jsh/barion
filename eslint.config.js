@@ -2,7 +2,10 @@ const { defineConfig } = require('eslint/config');
 const expoConfig = require('eslint-config-expo/flat');
 
 module.exports = defineConfig([
+  { ignores: ['tmp/**', '.tmp*/**', '.pytest_cache/**', 'dist/**', 'output/**', 'android/**', 'ios/**', 'playwright-report/**', 'test-results/**', 'assets/Barion_Bari_3D_Repository_Starter_Pack/**'] },
   expoConfig,
+  { files: ['scripts/**/*.{js,cjs}'], languageOptions: { globals: { __dirname: 'readonly' } } },
+  { files: ['jest.setup.js'], languageOptions: { globals: { jest: 'readonly' } } },
   {
     ignores: [
       'dist/**',

@@ -2,22 +2,17 @@ import { createId, nowIso } from '@/domain/ids';
 import type {
   ActiveStudySession,
   DailyPlan,
-  DeckSummary,
   EvidenceSnippet,
-  ReviewRating,
   StudyCard,
   StudyEngineMode,
   StudyLearningGoal,
-  StudyMode,
   StudyProfile,
   StudyQueueResult,
 } from '@/domain/types';
-import { createInitialFsrsCard, schedulerVersion } from '@/scheduler/fsrs';
 import { getDatabase } from '@/storage/database';
 import { planReason, summarizePlanCards } from '@/planning/dailyPlan';
 import {
   localDayStartIso,
-  nextLocalDayIso,
   normalizeLimit,
   normalizeWeeklyStudyDays,
   parseWeeklyStudyDays,
@@ -26,10 +21,13 @@ import {
   type CountRow,
   type WritableDatabase,
 } from './shared';
-import { buildStudyQueueScope } from './studyQueueScope';
+import { buildDueQueueParams, buildStudyQueueScope } from './studyQueueScope';
 
 export async function getStudyProfile(): Promise<StudyProfile> {
-  const db = await getDatabase();
+  return readStudyProfile(await getDatabase());
+}
+
+async function readStudyProfile(db: WritableDatabase): Promise<StudyProfile> {
   const profile = await db.getFirstAsync<StudyProfile>(
     `SELECT
        review_style AS reviewStyle,
@@ -66,40 +64,44 @@ export async function getStudyProfile(): Promise<StudyProfile> {
 
 export async function updateStudyProfile(patch: Partial<StudyProfile>) {
   const db = await getDatabase();
-  const current = await getStudyProfile();
-  const next: StudyProfile = {
-    ...current,
-    ...patch,
-    sessionLength: normalizeLimit(patch.sessionLength ?? current.sessionLength, 100),
-    dailyNewLimit: normalizeLimit(patch.dailyNewLimit ?? current.dailyNewLimit, 200),
-    dailyReviewLimit: normalizeLimit(patch.dailyReviewLimit ?? current.dailyReviewLimit, 500),
-    weeklyStudyDays: normalizeWeeklyStudyDays(patch.weeklyStudyDays ?? current.weeklyStudyDays),
-    reminderHour: Math.max(0, Math.min(23, Math.round(patch.reminderHour ?? current.reminderHour))),
-    updatedAt: nowIso(),
-  };
+  let saved!: StudyProfile;
+  await runWriteTransaction(db, async (txn) => {
+    const current = await readStudyProfile(txn);
+    const next: StudyProfile = {
+      ...current,
+      ...patch,
+      sessionLength: normalizeLimit(patch.sessionLength ?? current.sessionLength, 100),
+      dailyNewLimit: normalizeLimit(patch.dailyNewLimit ?? current.dailyNewLimit, 200),
+      dailyReviewLimit: normalizeLimit(patch.dailyReviewLimit ?? current.dailyReviewLimit, 500),
+      weeklyStudyDays: normalizeWeeklyStudyDays(patch.weeklyStudyDays ?? current.weeklyStudyDays),
+      reminderHour: Math.max(0, Math.min(23, Math.round(patch.reminderHour ?? current.reminderHour))),
+      updatedAt: nowIso(),
+    };
 
-  await db.runAsync(
-    `UPDATE study_profiles SET
-       review_style = ?, difficulty = ?, session_length = ?, feedback_timing = ?,
-       evidence_display = ?, daily_new_limit = ?, daily_review_limit = ?, exam_goal = ?,
-       workspace_mode = ?, weekly_days_json = ?, reminder_enabled = ?, reminder_hour = ?, updated_at = ?
-     WHERE id = 'default'`,
-    next.reviewStyle,
-    next.difficulty,
-    next.sessionLength,
-    next.feedbackTiming,
-    next.evidenceDisplay,
-    next.dailyNewLimit,
-    next.dailyReviewLimit,
-    next.examGoal,
-    next.workspaceMode,
-    JSON.stringify(next.weeklyStudyDays),
-    next.reminderEnabled ? 1 : 0,
-    next.reminderHour,
-    next.updatedAt,
-  );
+    await txn.runAsync(
+      `UPDATE study_profiles SET
+         review_style = ?, difficulty = ?, session_length = ?, feedback_timing = ?,
+         evidence_display = ?, daily_new_limit = ?, daily_review_limit = ?, exam_goal = ?,
+         workspace_mode = ?, weekly_days_json = ?, reminder_enabled = ?, reminder_hour = ?, updated_at = ?
+       WHERE id = 'default'`,
+      next.reviewStyle,
+      next.difficulty,
+      next.sessionLength,
+      next.feedbackTiming,
+      next.evidenceDisplay,
+      next.dailyNewLimit,
+      next.dailyReviewLimit,
+      next.examGoal,
+      next.workspaceMode,
+      JSON.stringify(next.weeklyStudyDays),
+      next.reminderEnabled ? 1 : 0,
+      next.reminderHour,
+      next.updatedAt,
+    );
 
-  return next;
+    saved = next;
+  });
+  return saved;
 }
 
 export async function getStudyQueue(
@@ -195,10 +197,14 @@ export async function getStudyQueueResult(
       AND (card_learning_state.buried_until IS NULL OR card_learning_state.buried_until <= ?)
       ${scope.clause}
       ${focusFilter}
-    ORDER BY COALESCE(card_learning_state.weak_score, 0) DESC, memory_states.due_at ASC, cards.created_at ASC
+    ORDER BY COALESCE(card_learning_state.weak_score, 0) DESC,
+             CASE WHEN memory_states.last_reviewed_at IS NULL THEN 1 ELSE 0 END,
+             memory_states.due_at ASC,
+             cards.created_at ASC,
+             cards.id ASC
     LIMIT 500
     `,
-    [now, ...scope.params, now],
+    buildDueQueueParams(now, scope.params),
   );
 
   let newCards = 0;
@@ -362,9 +368,10 @@ export async function getModeStudyQueue(
        AND COALESCE(card_learning_state.is_suspended, 0) = 0
        ${deckFilter}
      ORDER BY COALESCE(card_learning_state.weak_score, 0) DESC,
-              CASE WHEN card_mode_mastery.short_due_at IS NOT NULL AND card_mode_mastery.short_due_at <= ? THEN 0 ELSE 1 END,
-              memory_states.due_at ASC,
-              cards.created_at ASC
+             CASE WHEN card_mode_mastery.short_due_at IS NOT NULL AND card_mode_mastery.short_due_at <= ? THEN 0 ELSE 1 END,
+             memory_states.due_at ASC,
+             cards.created_at ASC,
+             cards.id ASC
      LIMIT ?`,
     [...params, nowIso(), limit === 0 ? 500 : Math.min(limit, 500)],
   );
@@ -579,21 +586,28 @@ export async function updateStudyCard(
   const card = await db.getFirstAsync<{
     deckId: string;
     noteId: string | null;
+    prompt: string;
+    answer: string;
     status: StudyCard['status'];
+    qualityNotes: string;
     evidenceCount: number;
   }>(
     `SELECT cards.deck_id AS deckId,
             cards.note_id AS noteId,
+            cards.prompt,
+            cards.answer,
             cards.status,
+            COALESCE(card_quality.quality_notes, '') AS qualityNotes,
             COUNT(card_evidence.id) AS evidenceCount
      FROM cards
      JOIN decks ON decks.id = cards.deck_id
+     LEFT JOIN card_quality ON card_quality.card_id = cards.id
      LEFT JOIN card_evidence ON card_evidence.card_id = cards.id
      WHERE cards.id = ?
        AND cards.deleted_at IS NULL
        AND decks.deleted_at IS NULL
        AND decks.archived_at IS NULL
-     GROUP BY cards.id, cards.deck_id, cards.note_id, cards.status`,
+     GROUP BY cards.id, cards.deck_id, cards.note_id, cards.prompt, cards.answer, cards.status, card_quality.quality_notes`,
     cardId,
   );
 
@@ -611,6 +625,20 @@ export async function updateStudyCard(
   const now = nowIso();
 
   await runWriteTransaction(db, async (txn) => {
+    if (card.prompt !== prompt || card.answer !== answer || card.status !== nextStatus) {
+      await txn.runAsync(
+        `INSERT INTO card_revisions
+         (id, card_id, prompt, answer, status, quality_notes, change_reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'manual-edit', ?)`,
+        createId('rev'),
+        cardId,
+        card.prompt,
+        card.answer,
+        card.status,
+        card.qualityNotes,
+        now,
+      );
+    }
     await txn.runAsync(
       'UPDATE cards SET prompt = ?, answer = ?, status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
       prompt,

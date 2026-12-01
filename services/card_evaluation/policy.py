@@ -40,16 +40,15 @@ def decide_publication(
     authority_conflicts = [claim for claim in claims if verified.get(claim.claimId) and verified[claim.claimId].verificationStatus in {"conflict", "incorrect", "outdated"}]
     unresolved_verification = [
         claim for claim in claims
-        if (
-            verified.get(claim.claimId) and (
-                verified[claim.claimId].verificationStatus in _UNRESOLVED_VERIFICATION
-                or (
-                    claim.riskLevel in {"critical", "high"}
-                    and verified[claim.claimId].verificationStatus == "verification_not_required"
+        if claim.riskLevel in {"critical", "high"} and (
+            (
+                verified.get(claim.claimId) and (
+                    verified[claim.claimId].verificationStatus in _UNRESOLVED_VERIFICATION
+                    or verified[claim.claimId].verificationStatus == "verification_not_required"
                 )
+            ) or (
+                claim.requiresVerification and not verified.get(claim.claimId)
             )
-        ) or (
-            claim.riskLevel in {"critical", "high"} and claim.requiresVerification and not verified.get(claim.claimId)
         )
     ]
     citation_failures = [

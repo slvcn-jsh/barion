@@ -128,4 +128,24 @@ describe('PDF layout reconstruction', () => {
     expect(patch?.text).not.toContain('Artificial hormone injection.');
     expect(depo?.text).toContain('How it is used: Receive every 12 weeks.');
   });
+
+  it('preserves natural reading order on multi-column prose pages without horizontal interleaving', () => {
+    const items = [
+      item('CASE A - soft tissue infection', 40, 700, { bold: true, size: 14 }),
+      item('ED note, 08:10.', 40, 650),
+      item('Adult patient with rapidly increasing pain.', 40, 600),
+      item('Visible erythema is modest compared with pain.', 40, 550),
+      item('Risk-note fragment: complement pathway.', 320, 700),
+      item('Certain exposures increase risk.', 320, 650),
+      item('CASE C - tuberculosis distinction.', 320, 600, { bold: true, size: 14 }),
+      item('Clinic note. TB is caused by Mycobacterium.', 320, 550),
+    ];
+
+    const text = structurePdfText(items);
+    expect(text.indexOf('Visible erythema')).toBeLessThan(text.indexOf('Risk-note fragment'));
+    expect(text).toContain('ED note, 08:10.');
+    expect(text).toContain('Adult patient with rapidly increasing pain.');
+    expect(text).toContain('Risk-note fragment: complement pathway.');
+    expect(text).toContain('Certain exposures increase risk.');
+  });
 });

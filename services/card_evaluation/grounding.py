@@ -6,7 +6,7 @@ from collections import Counter
 from services.source_span import resolve_source_span
 
 from .models import Claim, EvidenceSpan, GroundingResult, NormalizedCard, NumericValue, Segment
-from .text import STOP, tokens
+from .text import STOP, stem_token, tokens
 
 GROUNDING_VERSION = "1.4.0"
 _NEGATION = re.compile(r"\b(no|not|never|without|cannot|can't|does not|is not)\b", re.I)
@@ -122,15 +122,31 @@ def _assess(
 ):
     if not evidence.strip(): return "unsupported", [], [], 0.0
     windows = _candidate_windows(evidence)
-    best_score, best_window = max(((_support_score(claim.claimText, window), window) for window in windows), default=(0.0, ""))
+    best_tuple = max(
+        (
+            (
+                _support_score(claim.claimText, window),
+                1 if _negation_agrees(claim, window, card_type) else 0,
+                -len(window),
+                window,
+            )
+            for window in windows
+        ),
+        default=(0.0, 0, 0, ""),
+    )
+    best_score, best_window = best_tuple[0], best_tuple[3]
     contradiction = _contradiction(claim, best_window or evidence, tier, card_type)
     if contradiction: return "contradicted", [], [contradiction], 1.0
     numbers_match = _numbers_supported(claim.numericValues, best_window)
     negation_match = _negation_agrees(claim, best_window, card_type)
     relation_match = _relation_agrees(claim.relation, best_window)
     extractive_match = _normalized(claim.claimText) in _normalized(best_window)
-    structured_match = (best_score == 1.0 and relation_match and not claim.extractionAmbiguous
-                        and len(tokens(claim.claimText)) <= 14)
+    structured_match = (
+        (best_score == 1.0 or (best_score >= 0.85 and _entity_overlap(claim.claimText, best_window)))
+        and relation_match
+        and not claim.extractionAmbiguous
+        and len(tokens(claim.claimText)) <= 25
+    )
     if (extractive_match or structured_match) and numbers_match and negation_match and relation_match:
         start = evidence.find(best_window)
         base = segment.text.find(evidence) if segment and tier == "citation" else 0
@@ -149,8 +165,8 @@ def _candidate_windows(text: str) -> list[str]:
 
 
 def _support_score(claim: str, evidence: str) -> float:
-    claim_tokens = [token for token in tokens(claim) if token not in STOP and token not in {"about", "approximately"}]
-    evidence_tokens = Counter(tokens(evidence))
+    claim_tokens = [stem_token(token) for token in tokens(claim) if token not in STOP and token not in {"about", "approximately"}]
+    evidence_tokens = Counter(stem_token(token) for token in tokens(evidence))
     return sum(evidence_tokens[token] > 0 for token in claim_tokens) / len(claim_tokens) if claim_tokens else 0.0
 
 
@@ -189,7 +205,14 @@ def _contradiction(claim: Claim, evidence: str, tier: str = "citation", card_typ
     if (claim_negated != evidence_negated
             and not _clinical_prohibition_support(claim, lower_evidence, card_type)
             and _support_score(lower_claim, lower_evidence) >= 0.45):
-        return f"Negation mismatch: claim={claim.claimText!r}; source={evidence[:240]!r}"
+        clauses = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s+(?:but|however|whereas|while)\s+", lower_evidence) if part.strip()] or [lower_evidence]
+        has_agreeing_clause = any(
+            _has_relevant_negation(c) == claim_negated
+            and (_normalized(lower_claim) in _normalized(c) or _support_score(lower_claim, c) >= 0.45)
+            for c in clauses
+        )
+        if not has_agreeing_clause:
+            return f"Negation mismatch: claim={claim.claimText!r}; source={evidence[:240]!r}"
     claim_words, evidence_words = set(tokens(lower_claim)), set(tokens(lower_evidence))
     for left, right in _ANTONYMS:
         claim_side = left if left in claim_words else (right if right in claim_words else "")
@@ -205,7 +228,14 @@ def _contradiction(claim: Claim, evidence: str, tier: str = "citation", card_typ
 def _negation_agrees(claim: Claim, evidence: str, card_type: str) -> bool:
     claim_negated = _has_relevant_negation(claim.claimText)
     evidence_negated = _has_relevant_negation(evidence)
-    return claim_negated == evidence_negated or _clinical_prohibition_support(claim, evidence, card_type)
+    if claim_negated == evidence_negated or _clinical_prohibition_support(claim, evidence, card_type):
+        return True
+    clauses = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s+(?:but|however|whereas|while)\s+", evidence) if part.strip()] or [evidence]
+    return any(
+        _has_relevant_negation(c) == claim_negated
+        and (_normalized(claim.claimText) in _normalized(c) or _support_score(claim.claimText, c) >= 0.45)
+        for c in clauses
+    )
 
 
 def _has_relevant_negation(text: str) -> bool:

@@ -1,0 +1,44 @@
+import { render, fireEvent } from '@testing-library/react-native';
+import type { StudyCard } from '@/domain/types';
+import { FlipStudyCard, getStudyCardRevealAccessibility } from '@/components/FlipStudyCard';
+
+const card = {
+  id: 'card-1',
+  deckId: 'deck-1',
+  deckTitle: 'Autonomic nervous system',
+  prompt: 'What does sympathetic beta-1 activation do?',
+  answer: 'It increases heart rate and contractility.',
+  cardType: 'concept',
+  status: 'verified',
+  isStarred: false,
+  dueAt: '2026-01-05T08:00:00.000Z',
+  fsrsCardJson: '{}',
+  lastReviewedAt: null,
+  isSuspended: false,
+} as StudyCard;
+
+describe('FlipStudyCard accessibility', () => {
+  it('names reveal action with card prompt and reports collapsed state', () => {
+    expect(getStudyCardRevealAccessibility(card.prompt, false)).toEqual({
+      accessibilityHint: 'Reveals the answer for this study card',
+      accessibilityLabel: `Reveal answer: ${card.prompt}`,
+      accessibilityRole: 'button',
+      accessibilityState: { expanded: false },
+    });
+    expect(getStudyCardRevealAccessibility(card.prompt, true).accessibilityState).toEqual({ expanded: true });
+  });
+});
+
+
+jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
+jest.mock('@/hooks/useScreenActivity', () => ({ useReducedMotion: () => true }));
+
+it('applies expanded evidence preference and keeps source available when compact', async () => {
+  const sourceCard = { ...card, evidence: { sourceTitle: 'Study notes', locator: 'Page 3', text: 'Exact supporting evidence.' } } as StudyCard;
+  const screen = await render(<FlipStudyCard card={sourceCard} revealed evidenceDisplay="expanded" onFlip={() => undefined} />);
+  expect(screen.getByText('"Exact supporting evidence."')).toBeTruthy();
+  await screen.rerender(<FlipStudyCard card={sourceCard} revealed evidenceDisplay="compact" onFlip={() => undefined} />);
+  expect(screen.queryByText('"Exact supporting evidence."')).toBeNull();
+  await fireEvent.press(screen.getByLabelText('Toggle source provenance'));
+  expect(screen.getByText('"Exact supporting evidence."')).toBeTruthy();
+});

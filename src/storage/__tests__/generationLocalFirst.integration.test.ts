@@ -4,6 +4,18 @@ import type { BatchGenerationSummary } from '@/ai/batchGeneration';
 import { extractConceptTargets } from '@/ingestion/concepts';
 import { serializeGenerationCheckpoint } from '@/ai/generationCheckpoint';
 
+import {
+  enhanceDraftsForSource,
+  generateDraftsForSource,
+  queueSmartEnhancementForSource,
+  resumeQueuedGenerationJobs,
+} from '@/storage/repositories/generationRepository';
+
+jest.mock('@/privacy/preferences', () => ({
+  cloudTransmissionAllowed: jest.fn(async () => true),
+  requireCloudTransmission: jest.fn(async () => undefined),
+}));
+
 const mockGetDatabase = jest.fn();
 const mockReadGatewayConfig = jest.fn();
 const mockCreateGatewayProvider = jest.fn();
@@ -58,13 +70,6 @@ jest.mock('@/storage/repositories/sourceRepository', () => ({
   processSource: jest.fn(),
 }));
 
-import {
-  enhanceDraftsForSource,
-  generateDraftsForSource,
-  queueSmartEnhancementForSource,
-  resumeQueuedGenerationJobs,
-} from '@/storage/repositories/generationRepository';
-
 type CandidateRecord = {
   id: string;
   jobId: string;
@@ -99,7 +104,7 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
     jobRequestId: null as string | null,
     jobStatus: null as string | null,
     latestJobId: null as string | null,
-    queuedJobs: [] as Array<{ sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' }>,
+    queuedJobs: [] as { sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' }[],
     remoteCandidateCount: 0,
     sourceStatus: 'ready',
     sourceError: null as string | null,

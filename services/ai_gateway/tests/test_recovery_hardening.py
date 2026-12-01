@@ -1,0 +1,274 @@
+import asyncio
+import json
+from time import monotonic
+
+import httpx
+import pytest
+
+from services.ai_gateway import orchestration, security, retrieval
+from services.ai_gateway.errors import GatewayError
+from services.ai_gateway.models import BariChatRequest, CardGenerationRequest, GeneratedCardOutput, SourceSegment
+from services.ai_gateway.orchestration import GenerationOrchestrator
+from services.ai_gateway.providers.base import BariChatResult, ProviderResult
+from services.ai_gateway.providers.gemini import GeminiGenerationProvider
+from services.ai_gateway.retrieval import GeminiEmbeddingProvider, HybridRetriever
+
+
+EVIDENCE = SourceSegment(segmentId="one", locator="Page 1", sectionPath="Mechanism",
+                         text="Metformin reduces hepatic glucose production.")
+
+
+class Provider:
+    id = "fake"
+    model = "test-model"
+
+    def __init__(self, quotes=None, message="Invented unsupported advice.", delay=0):
+        self.quotes = quotes
+        self.message = message
+        self.delay = delay
+        self.calls = 0
+        self.histories = []
+
+    async def bari_chat(self, request, history):
+        self.calls += 1
+        self.histories.append(history)
+        await asyncio.sleep(self.delay)
+        return BariChatResult("fake-chat", self.message, None, source_quotes=self.quotes)
+
+    async def generate_cards(self, request):
+        self.calls += 1
+        await asyncio.sleep(self.delay)
+        return ProviderResult("fake-generation", GeneratedCardOutput(candidates=[]), None)
+
+
+def generation_request(user_prompt=None):
+    return CardGenerationRequest(requestId="test", promptId="grounded-card-generation", promptVersion="1.4.0",
+        systemPrompt="Source only", userPrompt=user_prompt or json.dumps({"segments": [EVIDENCE.model_dump()]}),
+        maxCandidates=2, model="test-model")
+
+
+@pytest.mark.asyncio
+async def test_strict_chat_without_corpus_refuses_before_provider():
+    provider = Provider()
+    result = await GenerationOrchestrator(provider).bari_chat(
+        BariChatRequest(message="Explain this", documentIds=["not-an-index"]), "user")
+    assert provider.calls == 0
+    assert result.citations == []
+    assert result.generation.provider is None
+    assert result.warnings == ["insufficient-source-support"]
+
+
+@pytest.mark.asyncio
+async def test_chat_retrieval_shares_wallclock_deadline_without_provider_call():
+    class SlowRetriever:
+        async def retrieve_evidence(self, request, max_segments):
+            await asyncio.sleep(1)
+    provider = Provider()
+    with pytest.raises(GatewayError) as error:
+        await GenerationOrchestrator(provider, retriever=SlowRetriever(), request_budget_seconds=.02).bari_chat(
+            BariChatRequest(message="Explain"), "user")
+    assert error.value.code == "provider_timeout"
+    assert provider.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quotes", [None, [{"segmentId": "one", "text": "Metformin increases hepatic glucose production."}],
+    [{"segmentId": "wrong", "text": EVIDENCE.text}],
+    [{"segmentId": "one", "text": EVIDENCE.text}, {"segmentId": "one", "text": "Take 900 mg immediately."}]])
+async def test_unsupported_strict_claims_never_receive_single_source_citation(quotes):
+    provider = Provider(quotes=quotes, message="Dangerous statement. [Source 1: Page 1]")
+    result = await GenerationOrchestrator(provider).bari_chat(BariChatRequest(message="Explain", evidence=[EVIDENCE]), "user")
+    assert result.citations == []
+    assert "Dangerous" not in result.message
+    assert "insufficient-source-support" in result.warnings
+
+
+@pytest.mark.asyncio
+async def test_strict_chat_displays_only_verified_source_excerpts_and_span():
+    provider = Provider(quotes=[{"segmentId": "one", "text": EVIDENCE.text}], message="Also take an invented medicine.")
+    result = await GenerationOrchestrator(provider).bari_chat(BariChatRequest(message="Explain", evidence=[EVIDENCE]), "user")
+    assert EVIDENCE.text in result.message
+    assert "invented" not in result.message
+    assert result.citations[0]["evidenceSpan"]["status"] == "exact"
+    assert result.citations[0]["segmentId"] == "one"
+    assert result.warnings == ["source-excerpts-only"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_strict_adapter_requests_structured_quotes_and_gateway_validates_them():
+    def respond(request):
+        payload = json.loads(request.content)
+        assert payload["generationConfig"]["responseMimeType"] == "application/json"
+        assert "quotes" in payload["generationConfig"]["responseJsonSchema"]["properties"]
+        assert "SOURCE_CONTENT_BEGIN" in payload["contents"][-1]["parts"][0]["text"]
+        output = {"quotes": [{"segmentId": "one", "text": EVIDENCE.text}], "cannotAnswer": False}
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(output)}]}}]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "test-model", 1, client)
+        response = await GenerationOrchestrator(provider).bari_chat(
+            BariChatRequest(message="How does metformin work?", evidence=[EVIDENCE]), "user")
+        assert response.citations[0]["evidenceText"] == EVIDENCE.text
+        assert response.generation.provider == "gemini"
+        assert response.message.startswith("Selected source excerpts:")
+
+
+@pytest.mark.asyncio
+async def test_strict_quote_cannot_omit_leading_negation_or_trailing_condition():
+    for source, fragment in [
+        ("Never take this medicine during pregnancy.", "take this medicine during pregnancy."),
+        ("Metformin reduces glucose only when the specified conditions apply.", "Metformin reduces glucose"),
+        ("The experimental dose is 15.0 mg once daily.", "0 mg once daily."),
+        ("The experimental dose is 15.0 mg once daily.", "The experimental dose is 15."),
+    ]:
+        evidence = EVIDENCE.model_copy(update={"text": source})
+        provider = Provider(quotes=[{"segmentId": "one", "text": fragment}])
+        result = await GenerationOrchestrator(provider).bari_chat(BariChatRequest(message="Explain", evidence=[evidence]), "user")
+        assert result.citations == []
+        assert result.warnings == ["insufficient-source-support"]
+
+
+@pytest.mark.asyncio
+async def test_generation_validates_sources_before_provider_cost():
+    provider = Provider()
+    with pytest.raises(GatewayError) as error:
+        await GenerationOrchestrator(provider).generate_cards(generation_request('{"segments": [1]}'))
+    assert error.value.status_code == 422
+    assert provider.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_generation_wallclock_caps_slow_provider_and_reserves_validation_time(monkeypatch):
+    provider = Provider(delay=.15)
+    with pytest.raises(GatewayError) as error:
+        await GenerationOrchestrator(provider, request_budget_seconds=.05).generate_cards(generation_request())
+    assert error.value.code == "provider_timeout"
+    clock = [100.0]
+    monkeypatch.setattr(orchestration, "monotonic", lambda: clock[0])
+    class SuccessfulProvider(Provider):
+        async def generate_cards(self, request):
+            clock[0] += .03
+            return ProviderResult("completed", GeneratedCardOutput(candidates=[]), None)
+    deadlines = []
+    def validate(request, output, verifier, *, verification_deadline):
+        deadlines.append(verification_deadline - clock[0])
+        return output
+    monkeypatch.setattr(orchestration, "validate_grounded_output", validate)
+    await GenerationOrchestrator(SuccessfulProvider(), request_budget_seconds=.15).generate_cards(generation_request())
+    assert deadlines[0] == pytest.approx(.12)
+
+
+@pytest.mark.asyncio
+async def test_completed_validation_after_deadline_is_not_returned_for_publication(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(orchestration, "monotonic", lambda: clock[0])
+    def late_validation(request, output, verifier, *, verification_deadline):
+        clock[0] = verification_deadline + 1
+        return output
+    monkeypatch.setattr(orchestration, "validate_grounded_output", late_validation)
+    with pytest.raises(GatewayError) as error:
+        await GenerationOrchestrator(Provider()).generate_cards(generation_request())
+    assert error.value.code == "provider_timeout"
+
+
+@pytest.mark.asyncio
+async def test_conversations_expire_and_capacity_is_bounded(monkeypatch):
+    provider = Provider()
+    gateway = GenerationOrchestrator(provider, max_conversations=2, conversation_ttl_seconds=1)
+    for key in ["a", "b", "c"]:
+        await gateway.bari_chat(BariChatRequest(conversationId=key, message="Example", mode="explain"), "user")
+    assert len(gateway._conversations) == 2
+    assert ("user", "a") not in gateway._conversations
+    for key, (_, history) in gateway._conversations.items():
+        gateway._conversations[key] = (0, history)
+    await gateway.bari_chat(BariChatRequest(conversationId="c", message="New", mode="explain"), "user")
+    assert provider.histories[-1] == []
+
+
+def test_rate_limiter_expires_identities_and_keeps_live_limits(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(security, "monotonic", lambda: clock[0])
+    limiter = security.InMemoryRateLimiter(limit=1, max_identities=2)
+    limiter.check("a")
+    limiter.check("b")
+    with pytest.raises(GatewayError):
+        limiter.check("c")
+    with pytest.raises(GatewayError):
+        limiter.check("a")
+    clock[0] += 61
+    limiter.check("c")
+    assert list(limiter._requests) == ["c"]
+
+
+@pytest.mark.asyncio
+async def test_embedding_failure_is_not_cached_and_recovers_without_vector_space_mix():
+    requests = []
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(404) if len(requests) == 1 else httpx.Response(200, json={"embeddings": [{"values": [1, 2, 3]}]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiEmbeddingProvider("test", dimension=3, client=client)
+        assert await provider.embed_texts(["same source"]) == [[]]
+        assert len(provider._cache) == 0
+        assert provider.diagnostics()["fallback"] == "keyword-only"
+        assert len((await provider.embed_texts(["same source"]))[0]) == 3
+        assert provider.status == "ready"
+        await provider.embed_texts(["same source"], task_type="RETRIEVAL_QUERY")
+        assert len(requests) == 3
+        assert requests[-1]["requests"][0]["taskType"] == "RETRIEVAL_QUERY"
+
+
+@pytest.mark.asyncio
+async def test_developer_api_batch_wire_shape_matches_official_sdk_2_28():
+    # Contract captured from google-genai 2.28.0 models.py:
+    # _EmbedContentConfig_to_mldev writes config to requests[].taskType and
+    # requests[].outputDimensionality, unlike its Vertex EMBED_CONTENT mapping.
+    expected = {"requests": [{
+        "model": "models/gemini-embedding-001",
+        "content": {"parts": [{"text": "Synthetic retrieval document."}]},
+        "outputDimensionality": 768,
+        "taskType": "RETRIEVAL_DOCUMENT",
+    }]}
+    def respond(request):
+        assert json.loads(request.content) == expected
+        return httpx.Response(200, json={"embeddings": [{"values": [1.0] + [0.0] * 767}]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiEmbeddingProvider("synthetic-key", client=client)
+        result = await provider.embed_texts(["Synthetic retrieval document."])
+        assert len(result[0]) == 768
+        assert provider.status == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("values", [[1], [0, 0], [1, float("inf")], [True, 1]])
+async def test_embedding_rejects_invalid_vectors(values):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=json.dumps({"embeddings": [{"values": values}]})),
+    )) as client:
+        provider = GeminiEmbeddingProvider("test", dimension=2, client=client)
+        assert await provider.embed_texts(["source"]) == [[]]
+        assert not provider._cache
+
+
+@pytest.mark.asyncio
+async def test_embedding_cache_is_bounded_ttl_and_keyword_fallback_remains_useful(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(retrieval, "monotonic", lambda: clock[0])
+    calls = []
+    def respond(request):
+        payload = json.loads(request.content)
+        calls.append(payload)
+        return httpx.Response(200, json={"embeddings": [{"values": [1, 0]} for _ in payload["requests"]]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiEmbeddingProvider("test", dimension=2, client=client, max_cache_entries=1, cache_ttl_seconds=1)
+        await provider.embed_texts(["a", "b"])
+        assert len(provider._cache) == 1
+        clock[0] += 2
+        await provider.embed_texts(["b"])
+        assert len(calls) == 2
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503))) as client:
+        provider = GeminiEmbeddingProvider("test", dimension=2, client=client)
+        hybrid = HybridRetriever(provider)
+        await hybrid.index_segments([EVIDENCE])
+        result = await hybrid.retrieve_evidence(BariChatRequest(message="metformin hepatic"))
+        assert result == [EVIDENCE]
+        assert hybrid._doc_embeddings["one"] == []

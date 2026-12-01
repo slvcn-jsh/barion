@@ -12,6 +12,13 @@ from services.source_span import resolve_source_span
 from .models import CandidateEvaluation, CardGenerationRequest, GeneratedCard, GeneratedCardOutput, SourceSegment
 
 
+def validate_source_request(request: CardGenerationRequest) -> None:
+    """Reject malformed source ownership before any provider work."""
+    segments = _read_segments(request.userPrompt)
+    if len({segment.segmentId for segment in segments}) != len(segments):
+        raise GatewayError("invalid_request", "Source segment identifiers must be unique.", 422)
+
+
 def validate_grounded_output(
     request: CardGenerationRequest,
     output: GeneratedCardOutput,

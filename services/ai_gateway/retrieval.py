@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
+from hashlib import sha256
+from time import monotonic
 from typing import Protocol
 from urllib.parse import quote
 
@@ -26,7 +28,7 @@ class SourceRetriever(Protocol):
 class EmbeddingProvider(Protocol):
     """Protocol for generating vector embeddings."""
 
-    async def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
+    async def embed_texts(self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]: ...
 
 
 class MockEmbeddingProvider:
@@ -35,7 +37,7 @@ class MockEmbeddingProvider:
     def __init__(self, dimension: int = 64):
         self.dimension = dimension
 
-    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+    async def embed_texts(self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
         embeddings: list[list[float]] = []
         for text in texts:
             vec = [0.0] * self.dimension
@@ -51,60 +53,83 @@ class MockEmbeddingProvider:
 
 
 class GeminiEmbeddingProvider:
-    """Production Gemini vector embedding provider with batching, validation, and LRU cache."""
+    """Semantic vectors with bounded hash-keyed cache and explicit keyword fallback."""
 
     def __init__(
         self,
         api_key: str,
-        model: str = "text-embedding-004",
+        model: str = "gemini-embedding-001",
         timeout_seconds: float = 15.0,
         dimension: int = 768,
         client: httpx.AsyncClient | None = None,
         max_batch_size: int = 100,
-        fallback_provider: EmbeddingProvider | None = None,
+        max_cache_entries: int = 512,
+        cache_ttl_seconds: float = 300,
     ) -> None:
+        if dimension < 1 or max_batch_size < 1 or max_cache_entries < 1 or cache_ttl_seconds <= 0:
+            raise ValueError("Embedding dimensions, batch and cache limits must be positive.")
         self.api_key = api_key
-        self.model = model
+        self.model = model.removeprefix("models/")
         self.timeout_seconds = timeout_seconds
         self.dimension = dimension
-        self.max_batch_size = max_batch_size
+        self.max_batch_size = min(100, max_batch_size)
+        self.max_cache_entries = max_cache_entries
+        self.cache_ttl_seconds = cache_ttl_seconds
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._cache: dict[str, list[float]] = {}
-        self._fallback = fallback_provider or MockEmbeddingProvider(dimension=dimension)
+        self._cache: OrderedDict[tuple[str, int, str, str], tuple[float, list[float]]] = OrderedDict()
+        self.status = "not-tested"
+        self.last_error: str | None = None
+
+    def diagnostics(self) -> dict[str, object]:
+        return {"status": self.status, "model": self.model, "dimensions": self.dimension,
+                "cacheEntries": len(self._cache), "lastError": self.last_error,
+                "fallback": "keyword-only" if self.status == "degraded" else None}
 
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
 
-    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+    async def embed_texts(self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
         if not texts:
             return []
-
-        results: list[list[float] | None] = [self._cache.get(t) for t in texts]
-        missing_indices = [i for i, v in enumerate(results) if v is None]
-
-        if not missing_indices:
-            return [r for r in results if r is not None]
-
-        missing_texts = [texts[i] for i in missing_indices]
+        if task_type not in {"RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"}:
+            raise ValueError("Unsupported retrieval embedding task.")
+        for key, (expires, _) in list(self._cache.items()):
+            if expires <= monotonic():
+                del self._cache[key]
+        keys = [(self.model, self.dimension, task_type, sha256(text.encode()).hexdigest()) for text in texts]
+        results: list[list[float]] = [[] for _ in texts]
+        missing: dict[tuple[str, int, str, str], list[int]] = {}
+        for index, key in enumerate(keys):
+            cached = self._cache.get(key)
+            if cached:
+                self._cache.move_to_end(key)
+                results[index] = list(cached[1])
+            else:
+                missing.setdefault(key, []).append(index)
+        missing_items = list(missing.items())
         clean_model = self.model.removeprefix("models/")
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{quote(clean_model, safe='')}:batchEmbedContents"
         )
 
-        for batch_start in range(0, len(missing_texts), self.max_batch_size):
-            batch_slice = missing_texts[batch_start : batch_start + self.max_batch_size]
-            indices_slice = missing_indices[batch_start : batch_start + self.max_batch_size]
-
+        failed = False
+        for batch_start in range(0, len(missing_items), self.max_batch_size):
+            batch = missing_items[batch_start : batch_start + self.max_batch_size]
             try:
                 requests_payload = [
                     {
                         "model": f"models/{clean_model}",
-                        "content": {"parts": [{"text": t or " "}]},
+                        "content": {"parts": [{"text": texts[indices[0]] or " "}]},
+                        # Developer API batch items follow google-genai's
+                        # _EmbedContentConfig_to_mldev wire format. The common
+                        # nested config is ignored by this endpoint/model.
+                        "outputDimensionality": self.dimension,
+                        "taskType": task_type,
                     }
-                    for t in batch_slice
+                    for _, indices in batch
                 ]
                 resp = await self._client.post(
                     url,
@@ -113,40 +138,38 @@ class GeminiEmbeddingProvider:
                         "x-goog-api-key": self.api_key,
                     },
                     json={"requests": requests_payload},
+                    timeout=self.timeout_seconds,
                 )
-                if resp.is_success:
-                    data = resp.json()
-                    raw_embeddings = data.get("embeddings", [])
-                    for idx, emb_data in zip(indices_slice, raw_embeddings):
-                        values = emb_data.get("values", []) if isinstance(emb_data, dict) else []
-                        if values and len(values) == self.dimension:
-                            norm = math.sqrt(sum(x * x for x in values))
-                            if norm > 0:
-                                values = [x / norm for x in values]
-                            results[idx] = values
-                            self._cache[texts[idx]] = values
-                        else:
-                            fallback_vec = (await self._fallback.embed_texts([texts[idx]]))[0]
-                            results[idx] = fallback_vec
-                            self._cache[texts[idx]] = fallback_vec
-                else:
-                    fallback_vecs = await self._fallback.embed_texts([texts[i] for i in indices_slice])
-                    for idx, vec in zip(indices_slice, fallback_vecs):
-                        results[idx] = vec
-                        self._cache[texts[idx]] = vec
-            except Exception:
-                fallback_vecs = await self._fallback.embed_texts([texts[i] for i in indices_slice])
-                for idx, vec in zip(indices_slice, fallback_vecs):
-                    results[idx] = vec
-                    self._cache[texts[idx]] = vec
+                resp.raise_for_status()
+                raw = resp.json().get("embeddings")
+                if not isinstance(raw, list) or len(raw) != len(batch):
+                    raise ValueError("Embedding response count mismatch.")
+                vectors = [self._validated_vector(item) for item in raw]
+                for (key, indices), vector in zip(batch, vectors):
+                    self._cache[key] = (monotonic() + self.cache_ttl_seconds, vector)
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > self.max_cache_entries:
+                        self._cache.popitem(last=False)
+                    for index in indices:
+                        results[index] = list(vector)
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError, OverflowError):
+                # Empty vectors signal unavailable semantic retrieval. Do not cache
+                # failures or put deterministic fallback into the semantic space.
+                failed = True
+        if missing_items:
+            self.status = "degraded" if failed else "ready"
+            self.last_error = "embedding_unavailable" if failed else None
+        return results
 
-        for idx in range(len(results)):
-            if results[idx] is None:
-                vec = (await self._fallback.embed_texts([texts[idx]]))[0]
-                results[idx] = vec
-                self._cache[texts[idx]] = vec
-
-        return [r for r in results if r is not None]
+    def _validated_vector(self, item: object) -> list[float]:
+        values = item.get("values") if isinstance(item, dict) else None
+        if (not isinstance(values, list) or len(values) != self.dimension
+                or not all(type(value) in {int, float} and math.isfinite(value) for value in values)):
+            raise ValueError("Invalid semantic embedding vector.")
+        norm = math.sqrt(sum(value * value for value in values))
+        if not math.isfinite(norm) or norm <= 0:
+            raise ValueError("Invalid semantic embedding norm.")
+        return [value / norm for value in values]
 
 
 class BM25Retriever:
@@ -272,7 +295,7 @@ class HybridRetriever:
 
         if segments:
             texts = [seg.text for seg in segments]
-            vectors = await self.embedding_provider.embed_texts(texts)
+            vectors = await self.embedding_provider.embed_texts(texts, task_type="RETRIEVAL_DOCUMENT")
             self._doc_embeddings = {
                 seg.segmentId: vec
                 for seg, vec in zip(segments, vectors)
@@ -305,7 +328,7 @@ class HybridRetriever:
         )
 
         # 2. Dense Embedding scores
-        query_vectors = await self.embedding_provider.embed_texts([request.message])
+        query_vectors = await self.embedding_provider.embed_texts([request.message], task_type="RETRIEVAL_QUERY")
         query_vec = query_vectors[0] if query_vectors else []
 
         dense_scores: dict[str, float] = {}

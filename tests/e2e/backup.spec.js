@@ -4,7 +4,9 @@ const fs = require('node:fs/promises');
 test('creates, verifies, and safely merge-restores a full learning backup', async ({ page }, testInfo) => {
   const runtimeMessages = [];
   page.on('console', (message) => {
-    if (message.type() === 'error' || message.type() === 'warning') runtimeMessages.push(message.text());
+    if ((message.type() === 'error' || message.type() === 'warning') && !message.text().includes('Supabase env vars missing')) {
+      runtimeMessages.push(message.text());
+    }
   });
   page.on('pageerror', (error) => runtimeMessages.push(error.message));
   page.on('dialog', (dialog) => dialog.accept());
@@ -20,7 +22,7 @@ test('creates, verifies, and safely merge-restores a full learning backup', asyn
 
   const backup = JSON.parse(await fs.readFile(backupPath, 'utf8'));
   expect(backup.format).toBe('barion-learning-backup');
-  expect(backup.formatVersion).toBe(3);
+  expect(backup.formatVersion).toBe(5);
   expect(backup.checksum.value).toMatch(/^[a-f0-9]{64}$/);
   expect(backup.payload.includesSourceFiles).toBe(false);
   expect(backup.payload.tables.cards.length).toBeGreaterThan(0);

@@ -1,5 +1,5 @@
 import { learnerAnswer } from '@/cards/answerView';
-import type { StudyCard, StudyDifficulty, TestDirection, TestFormat, TestQuestion } from '@/domain/types';
+import type { StudyCard, StudyDifficulty, TestDirection, TestFormat, TestOption, TestQuestion } from '@/domain/types';
 
 const CLINICAL_TYPES = /clinical|contraindication|treatment|risk|diagnostic|mechanism/i;
 const LIST_PATTERN = /[,;]|\band\b/i;
@@ -40,12 +40,24 @@ export function buildTestQuestions(
     );
     const compatiblePool = answerPool.filter((candidate) => isCompatibleDistractor(correct, candidate));
     const distractors = deterministicPick(compatiblePool, 3, hash(`${card.id}:${index}`));
+    const challengingWrittenTurn = difficulty === 'challenging' && index % 2 === 0;
+    if (!reverse && !challengingWrittenTurn) {
+      const sequencing = maybeSequencingQuestion(card, prompt, correctAnswer);
+      if (sequencing) return sequencing;
+
+      const matching = maybeMatchingQuestion(card, prompt, correctAnswer);
+      if (matching) return matching;
+
+      const selectAll = maybeSelectAllQuestion(card, prompt, correctAnswer, compatiblePool);
+      if (selectAll) return selectAll;
+    }
+
     const trueFalse = maybeTrueFalseQuestion(card, prompt, correctAnswer, reverse, format, difficulty, index, compatiblePool);
     if (trueFalse) return trueFalse;
 
     // Recognition is only useful when every option is the same kind of answer.
     // Otherwise Barion uses written recall instead of producing a misleading medical MCQ.
-    if (distractors.length < 3 || (difficulty === 'challenging' && index % 2 === 0)) {
+    if (distractors.length < 3 || challengingWrittenTurn) {
       return writtenQuestion(card, prompt, correctAnswer, reverse);
     }
 
@@ -99,6 +111,184 @@ function maybeTrueFalseQuestion(
     correctAnswer,
     direction: 'front-to-back',
   };
+}
+
+function maybeSequencingQuestion(card: StudyCard, prompt: string, correctAnswer: string): TestQuestion | null {
+  let rawSteps: string[] = [];
+  if (/(?:->|→|=>)/.test(correctAnswer)) {
+    rawSteps = correctAnswer
+      .split(/\s*(?:->|→|=>)\s*/)
+      .map((part) => part.replace(/^\d+[.)]\s*/, '').trim())
+      .filter(Boolean);
+  } else if (/^\s*1[.)]\s+/.test(correctAnswer)) {
+    rawSteps = [...correctAnswer.trim().matchAll(/(?:^|\s)\d+[.)]\s+(.+?)(?=(?:\s+\d+[.)]\s)|$)/gs)]
+      .map((match) => match[1].replace(/[;\s]+$/, '').trim())
+      .filter(Boolean);
+  }
+
+  if (rawSteps.length < 3 || rawSteps.length > 5) return null;
+  if (!hasUniqueNormalizedValues(rawSteps)) return null;
+
+  const orderedOptions: TestOption[] = rawSteps.map((label, stepIndex) => ({
+    id: `${card.id}-step-${stepIndex}`,
+    label,
+  }));
+  const correctSequenceIds = orderedOptions.map((option) => option.id);
+  const sequenceItems = ensureNonIdentityOrder(
+    deterministicShuffle(orderedOptions, hash(`${card.id}:sequence`)),
+    correctSequenceIds,
+  );
+
+  return {
+    id: `question-${card.id}-sequencing`,
+    card,
+    type: 'sequencing',
+    prompt,
+    options: [],
+    sequenceItems,
+    correctSequenceIds,
+    correctAnswer,
+    direction: 'front-to-back',
+  };
+}
+
+function maybeMatchingQuestion(card: StudyCard, prompt: string, correctAnswer: string): TestQuestion | null {
+  const segments = correctAnswer
+    .split(/\s*[;\n]+\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (segments.length < 3 || segments.length > 4) return null;
+
+  const parsed: { left: string; right: string }[] = [];
+  for (const segment of segments) {
+    const match = segment.match(/^(.+?)\s*(?::|—|\s-\s)\s*(.+)$/);
+    if (!match) return null;
+    const left = match[1].replace(/^[-•*\s]+/, '').trim();
+    const right = match[2].replace(/[.\s]+$/, '').trim();
+    const leftWords = wordCount(left);
+    if (!left || !right || leftWords < 1 || leftWords > 6) return null;
+    parsed.push({ left, right });
+  }
+
+  if (!hasUniqueNormalizedValues(parsed.map((pair) => pair.left))) return null;
+  if (!hasUniqueNormalizedValues(parsed.map((pair) => pair.right))) return null;
+
+  const matchingPairs = parsed.map((pair, pairIndex) => ({
+    id: `${card.id}-pair-${pairIndex}`,
+    left: pair.left,
+    right: pair.right,
+  }));
+  const orderedChoices: TestOption[] = parsed.map((pair, pairIndex) => ({
+    id: `${card.id}-choice-${pairIndex}`,
+    label: pair.right,
+  }));
+  const matchingChoices = ensureNonIdentityOrder(
+    deterministicShuffle(orderedChoices, hash(`${card.id}:match`)),
+    orderedChoices.map((choice) => choice.id),
+  );
+
+  return {
+    id: `question-${card.id}-matching`,
+    card,
+    type: 'matching',
+    prompt,
+    options: [],
+    matchingPairs,
+    matchingChoices,
+    correctAnswer,
+    direction: 'front-to-back',
+  };
+}
+
+function maybeSelectAllQuestion(
+  card: StudyCard,
+  prompt: string,
+  correctAnswer: string,
+  compatiblePool: AnswerCandidate[],
+): TestQuestion | null {
+  if (/(?:->|→|=>|:)/.test(correctAnswer)) return null;
+  const items = extractListItems(correctAnswer);
+  if (items.length < 3 || items.length > 5) return null;
+  if (!hasUniqueNormalizedValues(items)) return null;
+  if (items.some((item) => wordCount(item) < 1 || wordCount(item) > 7 || NEGATION_PATTERN.test(item))) return null;
+
+  const distractorPool: string[] = [];
+  const seenDistractors = new Set<string>();
+  const normalizedCardType = normalizeCardType(card.cardType);
+
+  for (const candidate of compatiblePool) {
+    if (normalizeCardType(candidate.card.cardType) !== normalizedCardType) continue;
+    if (/(?:->|→|=>|:)/.test(candidate.answer)) continue;
+    const candidateItems = extractListItems(candidate.answer);
+    const pieces = candidateItems.length >= 2 ? candidateItems : [candidate.answer.trim()];
+    for (const piece of pieces) {
+      const clean = piece.replace(/^[-•*\s]+|[.\s]+$/g, '').trim();
+      const key = normalize(clean);
+      if (!key || seenDistractors.has(key)) continue;
+      if (wordCount(clean) < 1 || wordCount(clean) > 7 || NEGATION_PATTERN.test(clean)) continue;
+      if (items.some((correctItem) => normalize(correctItem) === key || tokenSimilarity(correctItem, clean) >= 0.65)) {
+        continue;
+      }
+      seenDistractors.add(key);
+      distractorPool.push(clean);
+    }
+  }
+
+  if (distractorPool.length < 2) return null;
+
+  const distractors = deterministicShuffle(distractorPool, hash(`${card.id}:sa-distractors`)).slice(0, 3);
+  const correctOptions: TestOption[] = items.map((label, itemIndex) => ({
+    id: `${card.id}-sa-correct-${itemIndex}`,
+    label,
+  }));
+  const distractorOptions: TestOption[] = distractors.map((label, itemIndex) => ({
+    id: `${card.id}-sa-distractor-${itemIndex}`,
+    label,
+  }));
+  const options = deterministicShuffle([...correctOptions, ...distractorOptions], hash(`${card.id}:sa-options`));
+
+  return {
+    id: `question-${card.id}-select-all`,
+    card,
+    type: 'select-all',
+    prompt,
+    options,
+    correctOptionIds: correctOptions.map((option) => option.id),
+    correctAnswer,
+    direction: 'front-to-back',
+  };
+}
+
+function extractListItems(value: string): string[] {
+  const parts = value
+    .split(/\s*(?:;|,(?!\s*\d)|\n[-•*]?\s*)\s*/)
+    .map((part) => part.replace(/^[-•*\s]+|[.\s]+$/g, '').replace(/^(?:and|or)\s+/i, '').trim())
+    .filter(Boolean);
+  return parts;
+}
+
+function hasUniqueNormalizedValues(values: string[]) {
+  const normalized = values.map((item) => normalize(item)).filter(Boolean);
+  return normalized.length === values.length && new Set(normalized).size === values.length;
+}
+
+function deterministicShuffle<T>(values: T[], seed: number): T[] {
+  if (values.length <= 1) return [...values];
+  const remaining = [...values];
+  const result: T[] = [];
+  let cursor = seed;
+  while (remaining.length) {
+    cursor = (cursor * 1664525 + 1013904223) >>> 0;
+    result.push(remaining.splice(cursor % remaining.length, 1)[0]);
+  }
+  return result;
+}
+
+function ensureNonIdentityOrder(items: TestOption[], orderedIds: string[]): TestOption[] {
+  if (items.length <= 1) return items;
+  const sameOrder = items.every((item, idx) => item.id === orderedIds[idx]);
+  if (!sameOrder) return items;
+  return [...items.slice(1), items[0]];
 }
 
 function writtenQuestion(card: StudyCard, prompt: string, correctAnswer: string, reverse: boolean): TestQuestion {

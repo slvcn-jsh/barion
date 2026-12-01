@@ -51,6 +51,13 @@ export function structurePdfText(items: PdfLayoutTextItem[]) {
     const reconstructed = reconstructTable(lines, table.columns, table.headerMinY, table.headerMaxY, bodySize);
     if (reconstructed) return reconstructed;
   }
+  const textColumns = detectTextColumns(positioned, bodySize);
+  if (textColumns) {
+    const parts = textColumns
+      .map((colItems) => reconstructReadingOrder(groupIntoLines(colItems, bodySize), bodySize))
+      .filter(Boolean);
+    if (parts.length) return parts.join('\n\n');
+  }
   return reconstructReadingOrder(lines, bodySize);
 }
 
@@ -302,4 +309,47 @@ function median(values: number[]) {
   if (!values.length) return 0;
   const sorted = [...values].sort((left, right) => left - right);
   return sorted[Math.floor(sorted.length / 2)];
+}
+
+function detectTextColumns(items: PositionedItem[], bodySize: number): PositionedItem[][] | null {
+  if (items.length < 8) return null;
+  const minX = Math.min(...items.map((it) => it.x));
+  const maxX = Math.max(...items.map((it) => it.x + it.width));
+  if (maxX - minX < bodySize * 22) return null;
+
+  const midpoint = (minX + maxX) / 2;
+  const gutterMargin = bodySize * 1.2;
+  const leftItems = items.filter((it) => it.x + it.width <= midpoint + gutterMargin);
+  const rightItems = items.filter((it) => it.x >= midpoint - gutterMargin);
+  if (leftItems.length < 4 || rightItems.length < 4) return null;
+
+  const leftMinY = Math.min(...leftItems.map((it) => it.y));
+  const leftMaxY = Math.max(...leftItems.map((it) => it.y));
+  const rightMinY = Math.min(...rightItems.map((it) => it.y));
+  const rightMaxY = Math.max(...rightItems.map((it) => it.y));
+  const overlapMinY = Math.max(leftMinY, rightMinY);
+  const overlapMaxY = Math.min(leftMaxY, rightMaxY);
+  if (overlapMaxY - overlapMinY < bodySize * 4) return null;
+
+  const leftInBand = leftItems.filter((it) => it.y >= overlapMinY && it.y <= overlapMaxY);
+  const rightInBand = rightItems.filter((it) => it.y >= overlapMinY && it.y <= overlapMaxY);
+  if (leftInBand.length < 3 || rightInBand.length < 3) return null;
+
+  const headerThreshold = overlapMaxY + bodySize * 1.5;
+  const footerThreshold = overlapMinY - bodySize * 1.5;
+  const leftSet = new Set(leftItems);
+  const rightSet = new Set(rightItems);
+  const headerItems = items.filter((it) => it.y > headerThreshold && !leftSet.has(it) && !rightSet.has(it));
+  const footerItems = items.filter((it) => it.y < footerThreshold && !leftSet.has(it) && !rightSet.has(it));
+  const headerSet = new Set(headerItems);
+  const footerSet = new Set(footerItems);
+  const colLeft = leftItems.filter((it) => !headerSet.has(it) && !footerSet.has(it));
+  const colRight = rightItems.filter((it) => !headerSet.has(it) && !footerSet.has(it));
+
+  const result: PositionedItem[][] = [];
+  if (headerItems.length) result.push(headerItems);
+  if (colLeft.length) result.push(colLeft);
+  if (colRight.length) result.push(colRight);
+  if (footerItems.length) result.push(footerItems);
+  return result.length >= 2 ? result : null;
 }
