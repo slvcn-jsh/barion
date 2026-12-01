@@ -1,0 +1,20 @@
+// Local verification only: Gradle worker limits do not limit Ninja compiler jobs.
+// Applied explicitly by build-native-debug.ps1, never installed in global init.d.
+gradle.beforeProject { target ->
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        target.pluginManager.withPlugin(pluginId) {
+            def components = target.extensions.getByName('androidComponents')
+            components.finalizeDsl { androidDsl ->
+                def jobs = target.providers.gradleProperty('barionNativeJobs').getOrElse('1')
+                if (!(jobs ==~ /[1-4]/)) {
+                    throw new GradleException('barionNativeJobs must be between 1 and 4.')
+                }
+                androidDsl.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
+                    "-DCMAKE_JOB_POOLS=barion_native=${jobs}".toString(),
+                    '-DCMAKE_JOB_POOL_COMPILE=barion_native',
+                    '-DCMAKE_JOB_POOL_LINK=barion_native'
+                ])
+            }
+        }
+    }
+}

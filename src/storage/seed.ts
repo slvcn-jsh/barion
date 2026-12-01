@@ -3,6 +3,7 @@ import type * as SQLite from 'expo-sqlite';
 import { createId, nowIso } from '@/domain/ids';
 import { createInitialFsrsCard, schedulerVersion } from '@/scheduler/fsrs';
 import { colors } from '@/theme/colors';
+import { runWriteTransaction } from '@/storage/transactions';
 
 type SeedCard = {
   type: string;
@@ -63,6 +64,14 @@ const seedCards: SeedCard[] = [
 ];
 
 export async function seedDatabaseIfNeeded(db: SQLite.SQLiteDatabase) {
+  await runWriteTransaction(db, seedLibrary);
+}
+
+async function seedLibrary(db: SQLite.SQLiteDatabase) {
+  const erased = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM workspace_preferences WHERE key = 'library-erased'",
+  );
+  if (erased?.value === 'true') return;
   const seeded = await db.getFirstAsync<{ value: string }>(
     'SELECT value FROM app_metadata WHERE key = ?',
     'seeded_v1',
@@ -72,6 +81,15 @@ export async function seedDatabaseIfNeeded(db: SQLite.SQLiteDatabase) {
     return;
   }
 
+  // Preserve any earlier demo (including a legacy partial seed) rather than
+  // creating another deck. New seeds commit all rows and the marker atomically.
+  const existing = await db.getFirstAsync<{ id: string }>(
+    "SELECT id FROM sources WHERE sha256 = 'built-in-curated-demo-v1' LIMIT 1",
+  );
+  if (existing) {
+    await db.runAsync("INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('seeded_v1', 'true')");
+    return;
+  }
   const now = nowIso();
   const deckId = createId('deck');
   const sourceId = createId('src');

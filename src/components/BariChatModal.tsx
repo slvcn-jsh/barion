@@ -15,11 +15,16 @@ import {
 } from 'react-native';
 
 import { sendBariChatMessage } from '@/ai/bariChat';
+import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
 import type { BariChatSourceSegment, BariCitation } from '@/ai/types';
+import { createId } from '@/domain/ids';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ModalFocusScope } from '@/components/ModalFocusScope';
+import { AppButton } from '@/components/AppButton';
 import { createSupabaseAccessTokenProvider } from '@/auth';
 import { BariMascot } from '@/components/BariMascot';
 import { BariModel, type Bari3DState } from '@/components/bari3d';
-import { clearBariConversation, getOrCreateBariConversation, saveBariMessage } from '@/storage/repository';
+import { clearBariConversation, getBariConversationMessages, getOrCreateBariConversation, saveBariMessage } from '@/storage/repository';
 import { colors, fonts, radii } from '@/theme/colors';
 
 export type ChatMessage = {
@@ -29,6 +34,7 @@ export type ChatMessage = {
   citations?: BariCitation[];
   evidence?: BariChatSourceSegment[];
   createdAt: string;
+  saveState?: 'saving' | 'failed';
 };
 
 type Props = {
@@ -156,8 +162,23 @@ export function BariChatModal({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(true);
+  const epoch = useRef(0);
+  const sendLock = useRef(false);
   const [bariState, setBariState] = useState<Bari3DState>('greeting');
   const [expandedCitation, setExpandedCitation] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [failedSaves, setFailedSaves] = useState<Record<string, { message: ChatMessage; conversationId: string }>>({});
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
+  const requestController = useRef<AbortController | null>(null);
+  const pendingAnswers = useRef(new Map<string, () => Promise<void>>());
+  const historyLock = useRef(false);
+  const autoScroll = useRef(true);
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
 
   useEffect(() => {
@@ -167,9 +188,26 @@ export function BariChatModal({
   }, [bariState]);
 
   useEffect(() => {
+    const version = ++epoch.current;
+    requestController.current?.abort(); requestController.current = null;
+    pendingAnswers.current.clear(); historyLock.current = false;
+    setFailedSaves({}); setNotice(null); setHasMore(false); setNextCursor(undefined); setLoadingHistory(false);
+    sendLock.current = false;
+    setLoading(false);
+    setConversationId(null);
+    setMessages([]);
+    setInput(initialPrompt || '');
+    setExpandedCitation(null);
+    setCloudReadiness(null);
+    setInitializing(true);
     if (!visible) return;
     setBariState('greeting');
     let active = true;
+    void inspectCloudAiReadiness()
+      .then((nextReadiness) => {
+        if (active && version === epoch.current) setCloudReadiness(nextReadiness);
+      })
+      .catch(() => undefined);
     void (async () => {
       try {
         const conv = await getOrCreateBariConversation(
@@ -177,8 +215,10 @@ export function BariChatModal({
           contextId,
           contextTitle || 'Study Assistant',
         );
-        if (!active) return;
+        if (!active || version !== epoch.current) return;
         setConversationId(conv.id);
+        setHasMore(Boolean(conv.hasMore)); setNextCursor(conv.nextCursor);
+        setInitializing(false);
         if (conv.messages.length > 0) {
           setBariState('idle');
           setMessages(
@@ -195,115 +235,124 @@ export function BariChatModal({
           setMessages([{
             id: 'msg-greeting',
             role: 'bari',
-            text: "Hi! I'm Bari, your medical study assistant. Ask me anything about this concept or select a suggestion below.",
+            text: evidence.length ? "Ask a question about the linked source evidence." : "Open a card or source first to ask grounded study questions. Your local library remains available offline.",
             createdAt: new Date().toISOString(),
           }]);
         }
-        if (initialPrompt) {
-          void handleSend(initialPrompt, conv.id);
-        }
+
       } catch {
         if (!active) return;
+        setInitializing(false);
         setBariState('error');
         setMessages([{
           id: 'msg-greeting-fallback',
           role: 'bari',
-          text: "Hi! I'm Bari, your study assistant. Ask me anything about your notes!",
+          text: 'This conversation could not be opened. Close Bari and try again. Your library is unchanged.',
           createdAt: new Date().toISOString(),
         }]);
       }
     })();
-    return () => { active = false; };
-  }, [visible, contextId, contextType]);
+    return () => { active = false; epoch.current += 1; requestController.current?.abort(); };
+  }, [visible, contextId, contextType, contextTitle, initialPrompt, evidence.length]);
 
-  async function handleSend(promptText?: string, explicitConvId?: string) {
-    const textToSend = (promptText || input).trim();
-    const activeConvId = explicitConvId || conversationId;
-    if (!textToSend || loading) return;
-
-    const userMsgId = `msg-user-${Date.now()}`;
-    const userCreatedAt = new Date().toISOString();
-    const userMessage: ChatMessage = {
-      id: userMsgId,
-      role: 'user',
-      text: textToSend,
-      createdAt: userCreatedAt,
-    };
-
-    const recentHistory = messages
-      .filter((m) => m.id !== 'msg-greeting' && m.id !== 'msg-greeting-fallback')
-      .slice(-10)
-      .map((m) => ({
-        role: m.role as 'user' | 'bari',
-        text: m.text,
-      }));
-
-    setMessages((prev) => [...prev, userMessage]);
-    if (!promptText) setInput('');
-    setLoading(true);
-    setBariState('thinking');
-    if (activeConvId) {
-      try {
-        await saveBariMessage(activeConvId, 'user', textToSend, [], [], userMsgId, userCreatedAt);
-      } catch (err) {
-        console.warn('Failed to persist user message', err);
-      }
-    }
-
+  async function persistMessage(message: ChatMessage, targetConversation: string, version: number) {
     try {
-      const response = await sendBariChatMessage({
-        conversationId: activeConvId ?? undefined,
-        message: textToSend,
-        history: recentHistory,
-        evidence,
-        mode: 'source-strict',
-      }, {
-        accessTokenProvider: createSupabaseAccessTokenProvider(),
-      });
-
-      const bariMsgId = `msg-bari-${Date.now()}`;
-      const bariCreatedAt = new Date().toISOString();
-      const bariMessage: ChatMessage = {
-        id: bariMsgId,
-        role: 'bari',
-        text: response.message,
-        citations: response.citations,
-        evidence: response.evidence,
-        createdAt: bariCreatedAt,
-      };
-
-      setMessages((prev) => [...prev, bariMessage]);
-      setBariState(response.generation.provider === 'local-fallback' ? 'offline' : 'explaining');
-      if (activeConvId) {
-        try {
-          await saveBariMessage(activeConvId, 'bari', response.message, response.citations, response.evidence, bariMsgId, bariCreatedAt);
-        } catch (err) {
-          console.warn('Failed to persist Bari response', err);
-        }
+      await saveBariMessage(targetConversation, message.role, message.text, message.citations ?? [], message.evidence ?? [], message.id, message.createdAt);
+      if (version === epoch.current) {
+        setFailedSaves((previous) => { const next = { ...previous }; delete next[message.id]; return next; });
+        setMessages((previous) => previous.map((item) => item.id === message.id ? { ...item, saveState: undefined } : item));
       }
-    } catch (error) {
-      setBariState('error');
-      const errMsgId = `msg-err-${Date.now()}`;
-      const errCreatedAt = new Date().toISOString();
-      const errorMessage: ChatMessage = {
-        id: errMsgId,
-        role: 'bari',
-        text: "I couldn't complete that explanation right now. Here is what your note segment mentions: " +
-          (evidence[0]?.text ? `"${evidence[0].text.slice(0, 200)}…"` : 'No source notes linked.'),
-        createdAt: errCreatedAt,
-      };
-      setMessages((prev) => [...prev, errorMessage]);
-      if (activeConvId) {
-        try {
-          await saveBariMessage(activeConvId, 'bari', errorMessage.text, [], [], errMsgId, errCreatedAt);
-        } catch (err) {
-          console.warn('Failed to persist error message', err);
-        }
+      return true;
+    } catch {
+      if (version === epoch.current) {
+        setFailedSaves((previous) => ({ ...previous, [message.id]: { message, conversationId: targetConversation } }));
+        setMessages((previous) => previous.map((item) => item.id === message.id ? { ...item, saveState: 'failed' } : item));
+        setNotice('A message is not saved on this device. Retry saving before closing Bari. Saving an existing answer does not request AI again.');
       }
-    } finally {
-      setLoading(false);
-      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 150);
+      return false;
     }
+  }
+
+  async function requestAnswer(targetConversation: string, text: string, history: { role: 'user' | 'bari'; text: string }[], version: number) {
+    if (version !== epoch.current) return;
+    const controller = new AbortController(); requestController.current = controller;
+    setBariState('thinking');
+    try {
+      const response = await sendBariChatMessage({ conversationId: targetConversation, message: text, history, evidence, mode: 'source-strict' }, {
+        accessTokenProvider: createSupabaseAccessTokenProvider(), signal: controller.signal,
+      });
+      if (version !== epoch.current || controller.signal.aborted) return;
+      const message: ChatMessage = { id: createId('msg'), role: 'bari', text: response.message, citations: response.citations, evidence: response.evidence, createdAt: new Date().toISOString(), saveState: 'saving' };
+      autoScroll.current = true; setMessages((previous) => [...previous, message]);
+      setBariState(response.generation.provider === 'local-fallback' ? 'offline' : 'explaining');
+      await persistMessage(message, targetConversation, version);
+    } catch {
+      if (version !== epoch.current || controller.signal.aborted) return;
+      setBariState('error'); setNotice('The answer did not finish. Your saved question remains available. You can ask again; a new request may reach the configured service.');
+    } finally { if (requestController.current === controller) requestController.current = null; }
+  }
+
+  async function handleSend(promptText?: string) {
+    const text = (promptText || input).trim();
+    if (!text || sendLock.current || initializing || !visible || !conversationId) return;
+    if (!evidence.length) { setNotice('Choose a card or source with linked evidence before asking a study question.'); return; }
+    sendLock.current = true; setLoading(true); setNotice(null);
+    const version = epoch.current;
+    const message: ChatMessage = { id: createId('msg'), role: 'user', text, createdAt: new Date().toISOString(), saveState: 'saving' };
+    const history = messages.filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed').slice(-10).map((item) => ({ role: item.role, text: item.text }));
+    const answer = () => requestAnswer(conversationId, text, history, version);
+    pendingAnswers.current.set(message.id, answer);
+    autoScroll.current = true; setMessages((previous) => [...previous, message]); setInput('');
+    try {
+      if (!await persistMessage(message, conversationId, version)) return;
+      pendingAnswers.current.delete(message.id);
+      await answer();
+    } finally { if (version === epoch.current) { sendLock.current = false; setLoading(false); } }
+  }
+
+  function cancelResponse() {
+    requestController.current?.abort(); requestController.current = null;
+    epoch.current += 1; sendLock.current = false; setLoading(false); setBariState('idle');
+    pendingAnswers.current.clear();
+    setNotice('Response canceled on this device. A server that already received the request may finish processing it. Saved messages remain available.');
+  }
+  function closeChat() {
+    if (loading) cancelResponse();
+    if (Object.keys(failedSaves).length) setConfirmClose(true); else onClose();
+  }
+  async function retrySave(id: string) {
+    const failed = failedSaves[id];
+    if (!failed || sendLock.current) return;
+    sendLock.current = true; setLoading(true);
+    const version = epoch.current;
+    try {
+      if (!await persistMessage(failed.message, failed.conversationId, version)) return;
+      const answer = pendingAnswers.current.get(id); pendingAnswers.current.delete(id);
+      if (answer) await answer();
+      if (version === epoch.current) setNotice('Message saved on this device.');
+    } finally { if (version === epoch.current) { sendLock.current = false; setLoading(false); } }
+  }
+  async function loadOlder() {
+    if (!conversationId || !hasMore || !nextCursor || historyLock.current) return;
+    historyLock.current = true; setLoadingHistory(true); const version = epoch.current;
+    try {
+      const page = await getBariConversationMessages(conversationId, { before: nextCursor, limit: 50 });
+      if (version !== epoch.current) return;
+      autoScroll.current = false;
+      setMessages((previous) => [...page.messages, ...previous].filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index));
+      setHasMore(page.hasMore); setNextCursor(page.nextCursor);
+    } catch { if (version === epoch.current) setNotice('Older messages could not be loaded. Try again.'); }
+    finally { if (version === epoch.current) { historyLock.current = false; setLoadingHistory(false); } }
+  }
+  async function clearChat() {
+    if (!conversationId || sendLock.current) return;
+    sendLock.current = true; setLoading(true); requestController.current?.abort(); epoch.current += 1;
+    try {
+      await clearBariConversation(conversationId);
+      pendingAnswers.current.clear(); setFailedSaves({}); setMessages([]); setHasMore(false); setNextCursor(undefined);
+      setConfirmClear(false); setNotice('Saved chat cleared from this device. This does not retract messages already sent to a provider.');
+    } catch { setConfirmClear(false); setNotice('Chat could not be cleared. Your existing messages remain available.'); }
+    finally { sendLock.current = false; setLoading(false); }
   }
 
   const toggleCitation = useCallback((locator: string) => {
@@ -320,12 +369,13 @@ export function BariChatModal({
   ), [evidence, expandedCitation, toggleCitation]);
 
   return (
-    <Modal animationType="slide" transparent visible={visible} onRequestClose={onClose}>
+    <Modal animationType="slide" transparent visible={visible} onRequestClose={closeChat}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.modalOverlay}
       >
-        <View style={styles.modalContent}>
+        <View nativeID="bari-chat-dialog" role="dialog" accessibilityLabel="Bari source chat" accessibilityViewIsModal style={styles.modalContent}>
+          <ModalFocusScope nativeID="bari-chat-dialog" visible={visible && !confirmClear && !confirmClose} onClose={closeChat} />
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerLeft}>
@@ -342,7 +392,7 @@ export function BariChatModal({
             <Pressable
               accessibilityLabel="Close Bari chat"
               accessibilityRole="button"
-              onPress={onClose}
+              onPress={closeChat}
               style={styles.closeButton}
             >
               <Ionicons name="close" size={22} color={colors.inkSoft} />
@@ -352,7 +402,7 @@ export function BariChatModal({
           <View style={[styles.mascotHero, messages.length > 1 && styles.mascotHeroCompact]}>
             <BariModel
               size={messages.length > 1 ? 72 : 96}
-              state={bariState}
+              state={bariState} animated={visible}
               style={styles.mascotHeroModel}
             />
             <View style={styles.mascotHeroText}>
@@ -362,13 +412,35 @@ export function BariChatModal({
             </View>
           </View>
 
+          {notice ? <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}><Text accessibilityLiveRegion="polite" style={styles.messageText}>{notice}</Text></View> : null}
+          {cloudReadiness?.actionRoute && cloudReadiness.actionLabel ? (
+            <View style={styles.readinessBanner}>
+              <Text style={styles.readinessBannerText}>Offline fallback active: {cloudReadiness.summary}</Text>
+              <AppButton
+                label={cloudReadiness.actionLabel}
+                variant="secondary"
+                onPress={() => {
+                  const target = cloudReadiness.actionRoute!;
+                  closeChat();
+                  void import('expo-router').then(({ router }) => router.push(target));
+                }}
+              />
+            </View>
+          ) : null}
+          <View style={{ paddingHorizontal: 16, gap: 8, flexDirection: 'row', flexWrap: 'wrap' }}>
+            {loading ? <AppButton label="Cancel response" variant="quiet" onPress={cancelResponse} /> : null}
+            <AppButton label="Clear saved chat" variant="quiet" disabled={initializing || loading || !conversationId} onPress={() => setConfirmClear(true)} />
+          </View>
+          {Object.values(failedSaves).map(({ message }) => <View key={message.id} style={{ paddingHorizontal: 16, paddingVertical: 5 }}><AppButton label={`Retry saving ${message.role === 'user' ? 'question' : 'answer'}`} variant="secondary" disabled={loading} onPress={() => void retrySave(message.id)} /></View>)}
           {/* Chat Messages */}
           <FlatList
             ref={flatListRef}
             data={messages}
             keyExtractor={(msg) => msg.id}
             contentContainerStyle={styles.messageList}
-            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            onContentSizeChange={() => { if (autoScroll.current) flatListRef.current?.scrollToEnd({ animated: true }); }}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            ListHeaderComponent={hasMore ? <AppButton label={loadingHistory ? "Loading older messages" : "Load older messages"} disabled={loadingHistory} variant="secondary" onPress={() => void loadOlder()} /> : null}
             style={styles.scrollArea}
             ListFooterComponent={
               loading ? (
@@ -383,7 +455,7 @@ export function BariChatModal({
           />
 
           {/* Suggested Prompts */}
-          {messages.length <= 2 && !loading ? (
+          {messages.length <= 2 && !loading && !initializing && evidence.length > 0 ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -407,7 +479,7 @@ export function BariChatModal({
           <View style={styles.inputContainer}>
             <TextInput
               accessibilityLabel="Message Bari"
-              editable={!loading}
+              editable={!loading && !initializing}
               multiline
               onChangeText={setInput}
               placeholder="Ask about this concept or mechanism…"
@@ -418,8 +490,8 @@ export function BariChatModal({
             <Pressable
               accessibilityLabel="Send message"
               accessibilityRole="button"
-              accessibilityState={{ disabled: !input.trim() || loading }}
-              disabled={!input.trim() || loading}
+              accessibilityState={{ disabled: !input.trim() || loading || initializing }}
+              disabled={!input.trim() || loading || initializing}
               onPress={() => void handleSend()}
               style={[
                 styles.sendButton,
@@ -433,8 +505,11 @@ export function BariChatModal({
               />
             </Pressable>
           </View>
+          <Text style={styles.groundedFooter}>Grounded in your saved notes — study aid, not medical advice.</Text>
         </View>
       </KeyboardAvoidingView>
+      <ConfirmDialog visible={confirmClear} eyebrow="LOCAL CHAT DATA" title="Clear this saved chat?" body="Messages in this conversation will be deleted from this device. Requests already sent to a provider cannot be retracted here." confirmLabel="Clear saved chat" busy={loading} onCancel={() => setConfirmClear(false)} onConfirm={() => void clearChat()} />
+      <ConfirmDialog visible={confirmClose} eyebrow="UNSAVED MESSAGES" title="Close with unsaved messages?" body="Some messages could not be saved. Retry saving to keep them after closing Bari. Closing discards those unsaved copies." confirmLabel="Close without saving" onCancel={() => setConfirmClose(false)} onConfirm={() => { setConfirmClose(false); onClose(); }} />
     </Modal>
   );
 }
@@ -711,5 +786,30 @@ const styles = StyleSheet.create({
   },
   sendButtonDisabled: {
     backgroundColor: colors.surfaceMuted,
+  },
+  readinessBanner: {
+    backgroundColor: colors.warningSurface,
+    borderColor: '#efd59f',
+    borderRadius: radii.md,
+    borderWidth: 1,
+    gap: 8,
+    marginHorizontal: 16,
+    marginVertical: 6,
+    maxWidth: '100%',
+    padding: 10,
+  },
+  readinessBannerText: {
+    color: '#9a5b09',
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  groundedFooter: {
+    color: colors.muted,
+    fontFamily: fonts.regular,
+    fontSize: 10,
+    paddingBottom: 8,
+    paddingHorizontal: 14,
+    textAlign: 'center',
   },
 });

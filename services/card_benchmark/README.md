@@ -2,6 +2,23 @@
 
 Versioned source-fidelity, concept-coverage, source-constrained semantic matching, and structured expert comparative evaluation pipeline for Barion cards. Quizlet remains an input baseline, never ground truth.
 
+## Offline training-readiness report
+
+Provider-free readiness checker audits JSON/JSONL records against dataset
+governance and emits a content-free report. It never promotes AI-provisional,
+behavioral, or unreviewed records into training truth and never authorizes a
+provider training run.
+
+```powershell
+python -m services.card_benchmark.training_readiness `
+  --input C:\absolute\path\records.jsonl `
+  --output C:\absolute\path\training-readiness.json
+```
+
+`decision` remains blocked until record-level review, provenance, rights,
+privacy, consent, and split requirements are satisfied. Safe to run
+continuously while human review is unavailable.
+
 ## Safety and invariants
 
 - Default paths live under git-ignored `tmp/card-benchmark/`.
@@ -108,6 +125,51 @@ python -m services.card_benchmark.authorized_pack_preflight `
   --registry datasets/bari-cardgen/registries/barion-quizlet-benchmark-v1.json `
   --output tmp/barion_quizlet_benchmark_v1/preflight-v1.json
 
+# Freeze one native-default first pass per source. Hidden gold is not read here.
+# Existing complete/failed source outcomes resume without another provider request.
+python -m services.card_benchmark.authorized_pack_baseline generate `
+  --pack tmp/barion_quizlet_benchmark_v1 `
+  --registry datasets/bari-cardgen/registries/barion-quizlet-benchmark-v1.json `
+  --output-root tmp/barion_quizlet_benchmark_v1/runs/native-default-v1 `
+  --allow-remote
+
+# Score only after every first-pass response is terminal and hash-frozen.
+python -m services.card_benchmark.authorized_pack_baseline score `
+  --run tmp/barion_quizlet_benchmark_v1/runs/native-default-v1/<run-id> `
+  --pack tmp/barion_quizlet_benchmark_v1 `
+  --output tmp/barion_quizlet_benchmark_v1/runs/native-default-v1/<run-id>/score-v1.1.json
+
+# Select a deterministic blinded sample. Every P02/T02 numeric-table candidate
+# is included before disposition/reason/source round-robin fills the case limit.
+python -m services.card_benchmark.authorized_pack_review prepare `
+  --run tmp/barion_quizlet_benchmark_v1/runs/native-default-v1/<run-id> `
+  --pack tmp/barion_quizlet_benchmark_v1 `
+  --registry datasets/bari-cardgen/registries/barion-quizlet-benchmark-v1.json `
+  --fixture-output tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.fixture.json `
+  --packet-output tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.packet.json `
+  --max-cases 30
+
+# Give separate packet copies to one medical student and one clinical/education authority.
+# After independent completion and any explicit adjudication, lock consensus.
+python -m services.card_benchmark.evaluator_label_review lock `
+  --fixtures tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.fixture.json `
+  --review tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.medical-student-review.json `
+  --review tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.clinical-review.json `
+  --output tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.reviewed.json
+
+# Measure only after complete locked consensus. Rates are sample diagnostics,
+# not population estimates, because selection deliberately oversamples priority strata.
+python -m services.card_benchmark.authorized_pack_review measure `
+  --reviewed-fixture tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.reviewed.json `
+  --output tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.measurement.json
+
+# Development-only AI expert provisional measurement. This path is explicitly
+# separate from human consensus and cannot unlock human-only promotion gates.
+python -m services.card_benchmark.provisional_expert_review measure `
+  --fixture tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.fixture.json `
+  --provisional-review tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.ai-expert-provisional-review.json `
+  --output tmp/barion_quizlet_benchmark_v1/review/native-default-stratified-v1.ai-provisional-measurement.json
+
 # Create immutable Phase 3 expert-evaluation child run from existing generation run
 python -m services.card_benchmark.phase3_run --parent C:\\absolute\\path\\generation-run --output C:\\absolute\\path\\evaluation-runs
 
@@ -171,3 +233,11 @@ Real model outputs enter review only through `evaluator_artifact_fixture`. It ve
 Current owner-authorized evidence includes ten sources in `tmp/barion_quizlet_benchmark_v1` and the psychiatric-nursing source used by run `2989a802173cfc05e313a135`. Content-free registries live under `datasets/bari-cardgen/registries/`; raw sources, hidden gold files, unlabeled fixtures, and reviewer packets remain ignored local artifacts. The current 50-card fixture and blinded packet are prepared, but labels remain absent until independent medical-student and clinical/education review reaches complete consensus.
 
 The authorized pack preflight verifies registry hashes before extraction, never reads `evaluation/`, and emits no source text. Current result: 10/10 sources generation-ready with zero blockers. PDF table and multi-column warnings remain explicit diagnostic inputs for later per-source generation scoring.
+
+`authorized_pack_baseline generate` reproduces Barion's current no-explicit-concept-target source-aware sizing with an 18-candidate cap. It makes at most one logical request per source, uses existing bounded provider retries, writes each response before continuing, and treats failed outcomes as terminal for that first pass. `score` refuses to load hidden gold until every source is terminal and verifies each response hash before evaluation.
+
+Current run `6e17f4b90614210b8f325a80` completed 10/10 Gemini 3.8 Flash requests and froze 86 candidates. P50/P95 provider-plus-validation latency was 4.954/11.031 seconds with 21,086 input and 13,427 output tokens. Trust gates produced 31 `PUBLISH`, 34 `REVIEW`, and 21 `REJECT`. Deterministic semantic matching found 37/126 gold concepts (`0.2937` diagnostic recall); this matcher is not calibrated as a medical-quality score and human rubric review remains required.
+
+`authorized_pack_review prepare` verifies frozen response and registry hashes, includes all P02/T02 candidates, and deterministically balances remaining cases across dispositions, primary reason codes, and sources. System dispositions and reason codes remain only in the fixture; reviewer packets expose source evidence, candidate content, mutually exclusive label definitions, blank labels, and no hidden gold. Measurement requires locked independent cross-role consensus and reports denominators explicitly. Stratified-sample rates must not be extrapolated to the complete 86-candidate population without weighting.
+
+`provisional_expert_review measure` accepts only artifacts declaring `reviewerType: AI_EXPERT_PROVISIONAL` and `reviewMethod: SOURCE_BOUNDED_EXPERT_EVALUATION`. It rejects human reviewer roles, verifies exact fixture coverage and hash identity, labels every output `PROVISIONAL_AI_REFERENCE`, and always records human-consensus authorization as ineligible. Provisional labels remain `inference-only`; they cannot become training truth or satisfy the independent human-review gate. Blank human reviewer templates remain the canonical future validation path.

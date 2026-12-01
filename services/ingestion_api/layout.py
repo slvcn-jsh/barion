@@ -97,6 +97,15 @@ def structure_pdf_text(items: list[PositionedItem]) -> str:
         )
         if reconstructed:
             return reconstructed
+    columns = detect_text_columns(items, body_size)
+    if columns:
+        parts = []
+        for col_items in columns:
+            col_lines = group_into_lines(col_items, body_size)
+            rendered = reconstruct_reading_order(col_lines, body_size)
+            if rendered:
+                parts.append(rendered)
+        return '\n\n'.join(parts).strip()
     return reconstruct_reading_order(lines, body_size)
 
 
@@ -361,3 +370,48 @@ def is_page_noise(value: str) -> bool:
     return bool(
         re.match(r"^page\s+\d+(?:\s+of\s+\d+)?$", text, re.IGNORECASE) or re.match(r"^\d+$", text)
     )
+
+
+def detect_text_columns(items: list[PositionedItem], body_size: float) -> list[list[PositionedItem]] | None:
+    if len(items) < 8:
+        return None
+    min_x = min(it.x for it in items)
+    max_x = max(it.x + it.width for it in items)
+    if max_x - min_x < body_size * 22:
+        return None
+
+    midpoint = (min_x + max_x) / 2
+    gutter_margin = body_size * 1.2
+    left_items = [it for it in items if (it.x + it.width) <= midpoint + gutter_margin]
+    right_items = [it for it in items if it.x >= midpoint - gutter_margin]
+    if len(left_items) < 4 or len(right_items) < 4:
+        return None
+
+    left_min_y, left_max_y = min(it.y for it in left_items), max(it.y for it in left_items)
+    right_min_y, right_max_y = min(it.y for it in right_items), max(it.y for it in right_items)
+    overlap_min_y = max(left_min_y, right_min_y)
+    overlap_max_y = min(left_max_y, right_max_y)
+    if overlap_max_y - overlap_min_y < body_size * 4:
+        return None
+
+    left_in_band = [it for it in left_items if overlap_min_y <= it.y <= overlap_max_y]
+    right_in_band = [it for it in right_items if overlap_min_y <= it.y <= overlap_max_y]
+    if len(left_in_band) < 3 or len(right_in_band) < 3:
+        return None
+
+    header_threshold = overlap_max_y + body_size * 1.5
+    footer_threshold = overlap_min_y - body_size * 1.5
+    header_items = [it for it in items if it.y > header_threshold and it not in left_items and it not in right_items]
+    footer_items = [it for it in items if it.y < footer_threshold and it not in left_items and it not in right_items]
+    col_left = [it for it in left_items if it not in header_items and it not in footer_items]
+    col_right = [it for it in right_items if it not in header_items and it not in footer_items]
+    res = []
+    if header_items:
+        res.append(header_items)
+    if col_left:
+        res.append(col_left)
+    if col_right:
+        res.append(col_right)
+    if footer_items:
+        res.append(footer_items)
+    return res

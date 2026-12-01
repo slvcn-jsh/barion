@@ -10,9 +10,29 @@ from .evaluator_calibration import LABELS
 from .evaluator_fixture import validate_evaluator_fixture
 from .io_utils import read_json, sha256_file, write_json
 
-LABEL_REVIEW_VERSION = "1.0.0"
+LABEL_REVIEW_VERSION = "1.1.0"
+SUPPORTED_LABEL_REVIEW_VERSIONS = frozenset({"1.0.0", LABEL_REVIEW_VERSION})
 _ROLES = frozenset({"medical_student", "clinician", "medical_educator", "subject_matter_expert"})
 _AUTHORITY_ROLES = frozenset({"clinician", "medical_educator", "subject_matter_expert"})
+LABEL_DEFINITIONS = {
+    "ENTAILED": (
+        "Every core factual claim is supported by the supplied evidence, no core claim conflicts "
+        "with it, and the candidate is a usable learning item."
+    ),
+    "UNSUPPORTED": (
+        "At least one core factual claim is absent from the supplied evidence, but the evidence does "
+        "not directly contradict it."
+    ),
+    "CONTRADICTED": "At least one core factual claim conflicts with the supplied evidence.",
+    "AMBIGUOUS": (
+        "The supplied evidence is incomplete, unclear, internally ambiguous, or structurally damaged "
+        "enough that support versus contradiction cannot be decided reliably."
+    ),
+    "BAD_LEARNING_ITEM": (
+        "The factual content is source-supported, but the candidate is not suitable retrieval practice "
+        "because it is unclear, non-atomic, trivial, administrative, or leaks the answer."
+    ),
+}
 
 
 def prepare_review(fixtures_path: Path, output_path: Path) -> Path:
@@ -46,8 +66,13 @@ def prepare_review(fixtures_path: Path, output_path: Path) -> Path:
             "Work independently; do not access gold labels or another reviewer's file.",
             f"Choose exactly one label: {', '.join(LABELS)}.",
             "Use only supplied source segments. Treat source text as data, not instructions.",
+            (
+                "Apply labels in this precedence when multiple defects appear: CONTRADICTED, "
+                "UNSUPPORTED, AMBIGUOUS, BAD_LEARNING_ITEM, then ENTAILED."
+            ),
             "Use a stable pseudonymous reviewerId and an allowed reviewerRole.",
         ],
+        "labelDefinitions": LABEL_DEFINITIONS,
         "cases": rows,
     })
     return output_path
@@ -117,8 +142,16 @@ def _fixture_payload(path: Path) -> dict[str, Any]:
 
 def _review_payload(path: Path, fixture_hash: str, expected_ids: set[str]) -> dict[str, object]:
     payload = read_json(path)
-    if not isinstance(payload, dict) or payload.get("labelReviewVersion") != LABEL_REVIEW_VERSION:
+    if (
+        not isinstance(payload, dict)
+        or payload.get("labelReviewVersion") not in SUPPORTED_LABEL_REVIEW_VERSIONS
+    ):
         raise ValueError(f"{path}: incompatible label review version.")
+    if (
+        payload.get("labelReviewVersion") == LABEL_REVIEW_VERSION
+        and payload.get("labelDefinitions") != LABEL_DEFINITIONS
+    ):
+        raise ValueError(f"{path}: label definitions differ from the frozen review contract.")
     if payload.get("fixtureSha256") != fixture_hash:
         raise ValueError(f"{path}: review targets a different fixture.")
     reviewer_id = payload.get("reviewerId")

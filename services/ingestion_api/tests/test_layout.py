@@ -169,7 +169,7 @@ def test_extract_page_structured_text_with_mupdf():
 
 
 def test_fastapi_extract_endpoint_with_table_pdf():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     doc = pymupdf.open()
     page = doc.new_page(width=800, height=600)
     page.insert_text((50, 50), "METHOD", fontsize=11)
@@ -199,3 +199,26 @@ def test_fastapi_extract_endpoint_with_table_pdf():
     assert "# Contraceptive Patch" in page1
     assert "# Depo-Provera" in page1
     assert "Hormonal transdermal patch." in page1
+
+
+def test_structure_pdf_text_two_column_reading_order():
+    # Left column items at x in [40, 260], right column items at x in [320, 560]
+    # Spanning vertical coordinates from y=700 down to y=400
+    items = [
+        make_item("CASE A - soft tissue infection", 40, 700, bold=True, size=14.0),
+        make_item("ED note, 08:10.", 40, 650, size=10.0),
+        make_item("Adult patient with rapidly increasing pain.", 40, 600, size=10.0),
+        make_item("Visible erythema is modest compared with pain.", 40, 550, size=10.0),
+        make_item("Risk-note fragment: complement pathway.", 320, 700, size=10.0),
+        make_item("Certain exposures increase risk.", 320, 650, size=10.0),
+        make_item("CASE C - tuberculosis distinction.", 320, 600, bold=True, size=14.0),
+        make_item("Clinic note. TB is caused by Mycobacterium.", 320, 550, size=10.0),
+    ]
+
+    text = structure_pdf_text(items)
+    # Left column content must appear in full before right column content
+    assert text.index("Visible erythema") < text.index("Risk-note fragment")
+    assert "ED note, 08:10." in text
+    assert "Adult patient with rapidly increasing pain." in text
+    assert "Risk-note fragment: complement pathway." in text
+    assert "Certain exposures increase risk." in text

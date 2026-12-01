@@ -228,35 +228,42 @@ import httpx
 
 
 @pytest.mark.asyncio
-async def test_gemini_embedding_provider_caching_and_fallback():
-    provider = GeminiEmbeddingProvider(
-        api_key="test-key",
-        model="text-embedding-004",
-        dimension=64,
-        fallback_provider=MockEmbeddingProvider(dimension=64),
-    )
-
-    texts = ["metformin pharmacology", "beta blocker mechanism", "metformin pharmacology"]
-    embeddings = await provider.embed_texts(texts)
-
-    assert len(embeddings) == 3
-    assert len(embeddings[0]) == 64
-    assert embeddings[0] == embeddings[2]  # Cache hit returns identical vector
-    assert "metformin pharmacology" in provider._cache
+async def test_gemini_embedding_provider_caches_valid_vectors_without_source_text():
+    import json
+    requests = []
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        return httpx.Response(200, json={"embeddings": [{"values": [1, 2, 3]} for _ in payload["requests"]]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiEmbeddingProvider(api_key="test-key", dimension=3, client=client)
+        texts = ["metformin pharmacology", "beta blocker mechanism", "metformin pharmacology"]
+        embeddings = await provider.embed_texts(texts)
+        assert len(embeddings) == 3
+        assert embeddings[0] == embeddings[2]
+        assert len(requests[0]["requests"]) == 2
+        assert requests[0]["requests"][0]["outputDimensionality"] == 3
+        assert requests[0]["requests"][0]["taskType"] == "RETRIEVAL_DOCUMENT"
+        assert "embedContentConfig" not in requests[0]["requests"][0]
+        assert await provider.embed_texts(texts) == embeddings
+        assert len(requests) == 1
+        assert "metformin pharmacology" not in repr(provider._cache)
+        assert provider.diagnostics()["status"] == "ready"
 
 
 @pytest.mark.asyncio
-async def test_gemini_embedding_provider_batching():
-    provider = GeminiEmbeddingProvider(
-        api_key="test-key",
-        max_batch_size=2,
-        dimension=32,
-        fallback_provider=MockEmbeddingProvider(dimension=32),
-    )
-    texts = [f"segment text number {i}" for i in range(5)]
-    embeddings = await provider.embed_texts(texts)
-    assert len(embeddings) == 5
-    assert all(len(vec) == 32 for vec in embeddings)
+async def test_gemini_embedding_provider_batches_without_real_network():
+    import json
+    sizes = []
+    def respond(request):
+        payload = json.loads(request.content)
+        sizes.append(len(payload["requests"]))
+        return httpx.Response(200, json={"embeddings": [{"values": [1, 0]} for _ in payload["requests"]]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiEmbeddingProvider(api_key="test-key", max_batch_size=2, dimension=2, client=client)
+        embeddings = await provider.embed_texts([f"segment {i}" for i in range(5)])
+        assert len(embeddings) == 5
+        assert sizes == [2, 2, 1]
 
 
 @pytest.mark.asyncio
@@ -264,9 +271,9 @@ async def test_retrieval_quality_benchmark():
     corpus = [
         SourceSegment(segmentId="s1", locator="p. 10", sectionPath="Cardio", text="ACE inhibitors such as lisinopril cause dry cough in ~10% of patients due to bradykinin accumulation."),
         SourceSegment(segmentId="s2", locator="p. 15", sectionPath="Endo", text="Normal fasting plasma glucose is 70-99 mg/dL; HbA1c < 5.7% is normal."),
-        SourceSegment(segmentId="s3", locator="p. 20", sectionPath="Renal", text="Acute kidney injury (AKI) is defined by an increase in serum creatinine by ≥ 0.3 mg/dL within 48 hours."),
+        SourceSegment(segmentId="s3", locator="p. 20", sectionPath="Renal", text="Acute kidney injury (AKI) is defined by an increase in serum creatinine by â‰¥ 0.3 mg/dL within 48 hours."),
         SourceSegment(segmentId="s4", locator="p. 25", sectionPath="Micro", text="Pseudomonas aeruginosa is an oxidase-positive, gram-negative rod producing pyocyanin."),
-        SourceSegment(segmentId="s5", locator="p. 30", sectionPath="Pharm", text="β1-blockers like atenolol decrease chronotropy and inotropy in the myocardium."),
+        SourceSegment(segmentId="s5", locator="p. 30", sectionPath="Pharm", text="Î²1-blockers like atenolol decrease chronotropy and inotropy in the myocardium."),
     ]
     retriever = HybridRetriever(embedding_provider=MockEmbeddingProvider(dimension=64))
     await retriever.index_segments(corpus)
@@ -276,7 +283,7 @@ async def test_retrieval_quality_benchmark():
         ("What is the normal fasting plasma glucose and HbA1c?", "s2"),
         ("AKI diagnostic criteria serum creatinine cutoff", "s3"),
         ("Oxidase positive gram negative rod pyocyanin", "s4"),
-        ("β1-blocker atenolol cardiac effect", "s5"),
+        ("Î²1-blocker atenolol cardiac effect", "s5"),
     ]
 
     top1_hits = 0

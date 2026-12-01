@@ -65,6 +65,8 @@ def test_provider_settings_load_gateway_dotenv_without_auth_token(tmp_path, monk
     assert settings.provider == "gemini"
     assert settings.model == "test-model"
     assert settings.timeout_seconds == 45
+    assert "BARION_AI_PROVIDER_TIMEOUT_SECONDS" not in __import__("os").environ
+    assert "GEMINI_API_KEY" not in __import__("os").environ
     assert settings.max_attempts == 3
     assert settings.retry_base_delay_seconds == 1
     assert settings.retry_max_delay_seconds == 16

@@ -5,6 +5,7 @@ import {
   isCompletionCriteria,
   buildGapBatch,
   runBatchedGeneration,
+  type BatchResult,
 } from '@/ai/batchGeneration';
 import type { ConceptTarget } from '@/ingestion/concepts';
 import type { ParsedSegment } from '@/ingestion/types';
@@ -335,3 +336,81 @@ function remoteResult(requestId: string, candidates: GroundedCardCandidate[]) {
     },
   };
 }
+
+
+describe('paid batch recovery', () => {
+  test('completed primary response is reused after a repair interruption', async () => {
+    const concepts = [makeConcept('Alpha'), makeConcept('Beta')];
+    const segments = [makeSegment('s1', 'Alpha source. Beta source.')];
+    const provider: CardGenerationProvider = { id: 'remote-test', model: 'remote-model', generate: jest.fn() };
+    const saved: Record<string, Awaited<ReturnType<typeof generateGroundedCards>>> = {};
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => {
+      if (input.requestId.endsWith('smart-repair')) throw new Error('connection interrupted');
+      return remoteResult(input.requestId, [candidateForCoverage({ targetId: concepts[0].id, question: 'Alpha' })]);
+    });
+    await expect(runBatchedGeneration(provider, 'paid', 's', 'Source', concepts, segments, {
+      completedRequests: saved,
+      onRequestComplete: async (id, result) => { saved[id] = result; },
+    })).rejects.toThrow('interrupted');
+    expect(saved['paid-b0'].candidates).toHaveLength(1);
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => remoteResult(input.requestId, [
+      candidateForCoverage({ targetId: concepts[1].id, question: 'Beta' }),
+    ]));
+    const result = await runBatchedGeneration(provider, 'paid', 's', 'Source', concepts, segments, { completedRequests: saved });
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(1);
+    expect(mockedGenerateGroundedCards.mock.calls[0][1].requestId).toBe('paid-b0-smart-repair');
+    expect(result.allCandidates).toHaveLength(2);
+  });
+
+  test('checkpoint failure stops before a repair can spend another request', async () => {
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockResolvedValue(remoteResult('disk-b0', [candidateForCoverage({ targetId: 'c-Alpha' })]));
+    await expect(runBatchedGeneration({ id: 'p', model: 'm', generate: jest.fn() }, 'disk', 's', 'Source',
+      [makeConcept('Alpha'), makeConcept('Beta')], [makeSegment('s1', 'Alpha Beta')], {
+        onRequestComplete: async () => { throw new Error('disk full'); },
+      })).rejects.toThrow('disk full');
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(1);
+  });
+
+  test('reuses saved resumeBatches without re-requesting completed batches', async () => {
+    const concepts = Array.from({ length: 12 }, (_, index) => makeConcept(`Concept${index + 1}`));
+    const segments = [makeSegment('s1', concepts.map((c) => `${c.term} clinical fact.`).join(' '))];
+    const provider: CardGenerationProvider = { id: 'remote-test', model: 'remote-model', generate: jest.fn() };
+    const plan = planConceptBatches(concepts, 6, 10);
+    expect(plan.batches).toHaveLength(2);
+
+    const batch0Candidates = plan.batches[0].concepts.map((concept) =>
+      candidateForCoverage({ targetId: concept.id, question: `What is ${concept.term}?` }),
+    );
+    const savedBatches: BatchResult[] = [{
+      batchIndex: 0,
+      candidates: batch0Candidates,
+      generationResult: remoteResult('resume-b0', batch0Candidates),
+      conceptsAttempted: plan.batches[0].concepts.map((concept) => concept.term),
+      conceptsCovered: plan.batches[0].concepts.map((concept) => concept.id),
+    }];
+
+    const checkpointed: number[] = [];
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => {
+      const targetBatch = plan.batches[1];
+      return remoteResult(input.requestId, targetBatch.concepts.map((concept) =>
+        candidateForCoverage({ targetId: concept.id, question: `What is ${concept.term}?` }),
+      ));
+    });
+
+    const result = await runBatchedGeneration(provider, 'resume', 's1', 'Source', concepts, segments, {
+      batchSize: 6,
+      resumeBatches: savedBatches,
+      onBatchComplete: async (batch) => { checkpointed.push(batch.batchIndex); },
+    });
+
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(1);
+    expect(mockedGenerateGroundedCards.mock.calls[0][1].requestId).toBe('resume-b1');
+    expect(checkpointed).toEqual([1]);
+    expect(result.allCandidates).toHaveLength(12);
+    expect(result.coverage.coveredTargetIds).toEqual(new Set(concepts.map((c) => c.id)));
+  });
+});

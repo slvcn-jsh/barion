@@ -1,0 +1,117 @@
+{
+  "format": "barion-learning-backup",
+  "formatVersion": 2,
+  "checksum": {
+    "algorithm": "SHA-256",
+    "value": "770f52d725bb7ad50235f8e5dc2c10e80dae9db802517041a3c5757434e427f6"
+  },
+  "payload": {
+    "app": "barion",
+    "schemaVersion": 9,
+    "exportedAt": "2026-02-10T08:00:00.000Z",
+    "includesSourceFiles": false,
+    "tables": {
+      "courses": [],
+      "decks": [
+        {
+          "id": "v2-deck",
+          "title": "Historical v2 Deck",
+          "description": "Fixture",
+          "color": "#1f4e78",
+          "icon": "book",
+          "created_at": "2026-02-10T08:00:00.000Z",
+          "updated_at": "2026-02-10T08:00:00.000Z"
+        }
+      ],
+      "course_modules": [],
+      "module_decks": [],
+      "sources": [
+        {
+          "id": "v2-src",
+          "title": "Historical v2 Source",
+          "filename": "v2.txt",
+          "mime_type": "text/plain",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "local_uri": "backup://source/v2-src",
+          "size_bytes": 64,
+          "status": "ready",
+          "default_deck_id": "v2-deck",
+          "created_at": "2026-02-10T08:00:00.000Z"
+        }
+      ],
+      "source_segments": [],
+      "notes": [
+        {
+          "id": "v2-note",
+          "deck_id": "v2-deck",
+          "title": "Note",
+          "body": "Fact",
+          "source_id": "v2-src",
+          "created_at": "2026-02-10T08:00:00.000Z",
+          "updated_at": "2026-02-10T08:00:00.000Z"
+        }
+      ],
+      "cards": [
+        {
+          "id": "v2-card",
+          "deck_id": "v2-deck",
+          "note_id": "v2-note",
+          "card_type": "basic",
+          "prompt": "Question v2",
+          "answer": "Answer v2",
+          "status": "verified",
+          "is_starred": 0,
+          "created_at": "2026-02-10T08:00:00.000Z",
+          "updated_at": "2026-02-10T08:00:00.000Z"
+        }
+      ],
+      "card_evidence": [],
+      "memory_states": [
+        {
+          "card_id": "v2-card",
+          "initial_fsrs_card_json": "{\"due\":\"2026-01-01T08:00:00.000Z\",\"stability\":0,\"difficulty\":0,\"elapsed_days\":0,\"scheduled_days\":0,\"learning_steps\":0,\"reps\":0,\"lapses\":0,\"state\":0}",
+          "fsrs_card_json": "{\"due\":\"2026-01-01T08:00:00.000Z\",\"stability\":0,\"difficulty\":0,\"elapsed_days\":0,\"scheduled_days\":0,\"learning_steps\":0,\"reps\":0,\"lapses\":0,\"state\":0}",
+          "due_at": "2026-02-10T08:00:00.000Z",
+          "scheduler_version": "ts-fsrs-5"
+        }
+      ],
+      "card_learning_state": [],
+      "card_mode_mastery": [
+        {
+          "card_id": "v2-card",
+          "familiarity": 1,
+          "short_due_at": null,
+          "learning_count": 0,
+          "known_count": 1,
+          "last_outcome": "known",
+          "updated_at": "2026-02-10T08:00:00.000Z"
+        }
+      ],
+      "card_quality": [],
+      "generation_jobs": [],
+      "generated_candidates": [],
+      "study_profiles": [],
+      "study_sessions": [],
+      "study_session_items": [],
+      "study_activity_events": [],
+      "study_blocks": [],
+      "game_sessions": [],
+      "game_events": [],
+      "review_events": [
+        {
+          "id": "v2-rev",
+          "card_id": "v2-card",
+          "deck_id": "v2-deck",
+          "reviewed_at": "2026-02-10T08:00:00.000Z",
+          "rating": "good",
+          "response_time_ms": 400,
+          "study_mode": "scheduled",
+          "scheduler_version": "ts-fsrs-5"
+        }
+      ],
+      "test_sessions": [],
+      "test_responses": [],
+      "library_trash": []
+    }
+  }
+}

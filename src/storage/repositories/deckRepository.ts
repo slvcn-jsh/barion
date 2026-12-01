@@ -9,7 +9,6 @@ import type {
   CreateDeckInput,
   CreateManualCardInput,
   DeckSummary,
-  EvidenceSnippet,
   StudyCard,
 } from '@/domain/types';
 import { createInitialFsrsCard, schedulerVersion } from '@/scheduler/fsrs';
@@ -24,7 +23,6 @@ import {
   upsertCardQuality,
   upsertSearchIndex,
   type ImportedCardResult,
-  type WritableDatabase,
 } from './shared';
 
 export async function getDeck(deckId: string) {

@@ -1,7 +1,30 @@
-import type { BatchGenerationSummary, CoverageState } from '@/ai/batchGeneration';
-import type { CardGenerationProvenance, GroundedCardCandidate } from '@/ai/types';
+import type { BatchGenerationSummary, BatchResult, CoverageState } from '@/ai/batchGeneration';
+import type { CardGenerationProvenance, GroundedCardCandidate, GroundedCardGenerationResult } from '@/ai/types';
 
 export const GENERATION_CHECKPOINT_VERSION = 1;
+
+export type BatchProgress = { batches: BatchResult[]; requests: Record<string, GroundedCardGenerationResult> };
+
+/** Persist each validated request, including a primary response before repair. */
+export function serializeBatchProgress(progress: BatchProgress): string {
+  return JSON.stringify({ checkpointVersion: 2, kind: 'batch-progress', ...progress });
+}
+
+export function restoreBatchProgress(serialized: string): BatchProgress | null {
+  const value: unknown = JSON.parse(serialized);
+  if (isRecord(value) && value.checkpointVersion === 1) return null;
+  if (!isRecord(value) || value.checkpointVersion !== 2 || value.kind !== 'batch-progress'
+      || !Array.isArray(value.batches) || value.batches.length > 32 || !value.batches.every(isBatchResult)
+      || !isRecord(value.requests) || Object.keys(value.requests).length > 32) throw new Error('Saved batch progress is invalid.');
+  const batches = value.batches as BatchResult[];
+  if (new Set(batches.map((batch) => batch.batchIndex)).size !== batches.length) throw new Error('Duplicate saved batch.');
+  for (const [id, result] of Object.entries(value.requests)) {
+    if (!id || !isRecord(result) || !Array.isArray(result.candidates)
+        || result.candidates.length > 512 || !result.candidates.every(isGroundedCardCandidate)
+        || !isCardGenerationProvenance(result.provenance)) throw new Error('Saved request progress is invalid.');
+  }
+  return { batches, requests: value.requests as Record<string, GroundedCardGenerationResult> };
+}
 
 const MAX_CHECKPOINT_CANDIDATES = 512;
 const MAX_CHECKPOINT_BATCHES = 32;

@@ -56,7 +56,7 @@ export type BatchMetadata = {
   repairAttemptedTargetCount: number;
   repairedTargetCount: number;
   missingTargetIds: string[];
-  batchDiagnostics: Array<{
+  batchDiagnostics: {
     batchIndex: number;
     attemptedTargetCount: number;
     coveredTargetCount: number;
@@ -64,7 +64,7 @@ export type BatchMetadata = {
     remoteCandidateCount: number;
     fallbackUsed: boolean;
     fallbackReason?: string;
-  }>;
+  }[];
   stoppedReason: 'all_concepts_covered' | 'max_batches_reached' | 'no_concepts' | 'generation_failed';
   selection?: {
     rawCandidateCount: number;
@@ -192,12 +192,22 @@ export async function runBatchedGeneration(
     batchSize?: number;
     maxBatches?: number;
     onBatchComplete?: (result: BatchResult) => Promise<void>;
+    resumeBatches?: BatchResult[];
+    completedRequests?: Record<string, GroundedCardGenerationResult>;
+    onRequestComplete?: (id: string, result: GroundedCardGenerationResult) => Promise<void>;
   } = {},
 ): Promise<BatchGenerationSummary> {
+  const generate: typeof generateGroundedCards = async (currentProvider, input) => {
+    const cached = options.completedRequests?.[input.requestId];
+    if (cached) return cached;
+    const result = await generateGroundedCards(currentProvider, input);
+    await options.onRequestComplete?.(input.requestId, result);
+    return result;
+  };
   const batchSize = options.batchSize ?? BATCH_SIZE;
   const maxBatches = options.maxBatches ?? MAX_BATCHES;
   if (!concepts.length) {
-    const smartResult = await generateGroundedCards(
+    const smartResult = await generate(
       provider,
       { requestId, sourceId, sourceTitle, maxCandidates: 18, segments: allSegments.map((s) => ({ segmentId: s.id, locator: s.locator, sectionPath: s.sectionPath, text: s.text })) },
     );
@@ -216,9 +226,17 @@ export async function runBatchedGeneration(
   }
   const plan = planConceptBatches(concepts, batchSize, maxBatches);
   const coverage: CoverageState = { coveredTargetIds: new Set(), batchesCompleted: 0, totalCandidates: 0, remoteCandidateCount: 0, fallbackCandidateCount: 0, remoteAIUsed: false, anyFallback: false };
-  const allBatchResults: BatchResult[] = [];
-  const allCandidates: GroundedCardCandidate[] = [];
+  const allBatchResults: BatchResult[] = [...(options.resumeBatches ?? [])];
+  const allCandidates: GroundedCardCandidate[] = allBatchResults.flatMap((batch) => batch.candidates);
+  for (const result of allBatchResults) {
+    for (const id of result.conceptsCovered) coverage.coveredTargetIds.add(id);
+    coverage.remoteCandidateCount += result.generationResult.provenance.remoteCandidateCount;
+  }
+  coverage.batchesCompleted = allBatchResults.length;
+  coverage.totalCandidates = allCandidates.length;
+  coverage.remoteAIUsed = allBatchResults.length > 0;
   for (const batch of plan.batches) {
+    if (allBatchResults.some((saved) => saved.batchIndex === batch.batchIndex)) continue;
     if (isCompletionCriteria(coverage, plan, maxBatches)) break;
     const batchSegments = selectBatchSegments(batch, allSegments);
     if (!batchSegments.length) { coverage.batchesCompleted++; continue; }
@@ -230,6 +248,7 @@ export async function runBatchedGeneration(
       batchSegments,
       batch.concepts,
       batchMaxCandidates,
+      generate,
     );
     coverage.remoteAIUsed = true;
     coverage.remoteCandidateCount += genResult.provenance.remoteCandidateCount;
@@ -261,6 +280,7 @@ export async function runBatchedGeneration(
           gapSegments,
           gapBatch.concepts,
           Math.min(gapBatch.concepts.length, 18),
+          generate,
         );
         coverage.remoteAIUsed = true;
         coverage.remoteCandidateCount += gapResult.provenance.remoteCandidateCount;
@@ -310,6 +330,7 @@ async function generateCompleteBatch(
   segments: ParsedSegment[],
   concepts: ConceptTarget[],
   maxCandidates: number,
+  generate: typeof generateGroundedCards = generateGroundedCards,
 ): Promise<GroundedCardGenerationResult> {
   const sourceSegments = segments.map((segment) => ({
     segmentId: segment.id,
@@ -317,7 +338,7 @@ async function generateCompleteBatch(
     sectionPath: segment.sectionPath,
     text: segment.text,
   }));
-  const primary = await generateGroundedCards(
+  const primary = await generate(
     provider,
     { ...identity, maxCandidates, segments: sourceSegments, conceptTargets: concepts },
   );
@@ -328,7 +349,7 @@ async function generateCompleteBatch(
   const missing = concepts.filter((concept) => !covered.has(concept.id));
   if (!missing.length) return primary;
 
-  const repair = await generateGroundedCards(
+  const repair = await generate(
     provider,
     {
       ...identity,

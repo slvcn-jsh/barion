@@ -22,6 +22,7 @@ export function SourceProvenance({ evidence, initialExpanded = false }: Props) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Toggle source provenance"
+        accessibilityState={{ expanded }}
         onPress={() => setExpanded((v) => !v)}
         style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}
       >

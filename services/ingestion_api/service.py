@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from services.ai_gateway.errors import GatewayError
+from services.ai_gateway.security import InMemoryRateLimiter, SupabaseJWTAuthenticator
+from .worker import MAX_PDF_BYTES, MAX_PDF_PAGES
+
+MAX_BODY_BYTES = MAX_PDF_BYTES + 1024 * 1024
+
+
+def _bound(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError as error:
+        raise ValueError(f"{name} must be an integer.") from error
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} is outside its supported bounds.")
+    return value
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Barion Ingestion API", version="1.0.0",
+                  description="Stateless bounded PDF extraction for Barion mobile imports.")
+    app.state.slots = asyncio.Semaphore(_bound("BARION_INGESTION_MAX_CONCURRENT", 2, 1, 8))
+    app.state.timeout_seconds = _bound("BARION_INGESTION_TIMEOUT_SECONDS", 45, 1, 120)
+    app.state.rate_limiter = InMemoryRateLimiter(limit=15)
+    app.state.auth_mode = os.getenv("BARION_INGESTION_AUTH_MODE", "local").strip().lower()
+    app.state.production = os.getenv("BARION_ENV", "development").strip().lower() in {"production", "prod"}
+    app.state.authenticator = None
+    if app.state.auth_mode == "supabase":
+        url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+        from services.ai_gateway.config import _valid_supabase_url
+        if not _valid_supabase_url(url):
+            raise ValueError("Valid HTTPS SUPABASE_URL is required for ingestion authentication.")
+        app.state.authenticator = SupabaseJWTAuthenticator(
+            f"{url}/auth/v1", os.getenv("BARION_AI_JWT_AUDIENCE", "authenticated"),
+            f"{url}/auth/v1/.well-known/jwks.json",
+            _bound("BARION_AI_MAX_ACCESS_TOKEN_LIFETIME_SECONDS", 3600, 300, 3600),
+        )
+    if app.state.auth_mode not in {"local", "supabase"}:
+        raise ValueError("BARION_INGESTION_AUTH_MODE must be local or supabase.")
+
+    @app.middleware("http")
+    async def protect_extraction(request: Request, call_next):
+        if request.url.path != "/v1/extract" or request.method != "POST":
+            response = await call_next(request)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("Cache-Control", "no-store")
+            return response
+        try:
+            origin = request.headers.get("origin")
+            if origin and origin not in app.state.allowed_origins:
+                raise HTTPException(403, "This web origin is not allowed.")
+            subject = await _authenticate(request)
+            app.state.rate_limiter.check(subject)
+            if app.state.slots.locked():
+                raise HTTPException(503, "Extraction is busy. Try again shortly.")
+            async with app.state.slots:
+                length = request.headers.get("content-length")
+                if length is not None:
+                    try:
+                        parsed_length = int(length)
+                    except ValueError:
+                        raise HTTPException(400, "Invalid Content-Length.") from None
+                    if parsed_length < 0 or parsed_length > MAX_BODY_BYTES:
+                        raise HTTPException(413, "PDF upload is larger than the request limit.")
+                async with asyncio.timeout(10):
+                    chunks: list[bytes] = []
+                    size = 0
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > MAX_BODY_BYTES:
+                            raise HTTPException(413, "PDF upload is larger than the request limit.")
+                        chunks.append(chunk)
+                    request._body = b"".join(chunks)
+                response = await call_next(request)
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("Cache-Control", "no-store")
+                return response
+        except TimeoutError:
+            return JSONResponse(
+                {"detail": "PDF upload timed out."},
+                status_code=408,
+                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+            )
+        except HTTPException as error:
+            return JSONResponse(
+                {"detail": error.detail},
+                status_code=error.status_code,
+                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+            )
+        except GatewayError as error:
+            return JSONResponse(
+                {"detail": error.message},
+                status_code=error.status_code,
+                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+            )
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        configured = not (app.state.production and app.state.auth_mode == "local")
+        return {"status": "ok" if configured else "misconfigured", "authMode": app.state.auth_mode}
+
+    @app.post("/v1/extract")
+    async def extract_pdf(file: UploadFile = File(...)) -> dict[str, object]:
+        filename = file.filename or "source.pdf"
+        try:
+            if file.content_type != "application/pdf" and not filename.lower().endswith(".pdf"):
+                raise HTTPException(415, "Only PDF files are accepted by this endpoint.")
+            chunks: list[bytes] = []
+            size = 0
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PDF_BYTES:
+                    raise HTTPException(413, "This PDF is larger than 30 MB. Split it into smaller chapters.")
+                chunks.append(chunk)
+        finally:
+            await file.close()
+        result = await _run_extractor(b"".join(chunks), app.state.timeout_seconds)
+        return {"filename": filename, **result}
+
+    raw_origins = os.getenv("BARION_ALLOWED_ORIGINS")
+    if app.state.production and app.state.auth_mode == "supabase":
+        from services.ai_gateway.config import _valid_https_origin
+        app.state.allowed_origins = [
+            value.strip() for value in (raw_origins or "").split(",") if value.strip()
+        ]
+        if not app.state.allowed_origins or not all(
+            _valid_https_origin(origin) for origin in app.state.allowed_origins
+        ):
+            raise ValueError("Production BARION_ALLOWED_ORIGINS must list explicit HTTPS origins.")
+    else:
+        app.state.allowed_origins = [
+            value.strip()
+            for value in (raw_origins or "http://localhost:8081,http://127.0.0.1:8081").split(",")
+            if value.strip()
+        ]
+    app.add_middleware(
+        CORSMiddleware, allow_origins=app.state.allowed_origins,
+        allow_credentials=False, allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
+    return app
+
+
+async def _authenticate(request: Request) -> str:
+    state = request.app.state
+    if state.auth_mode == "local":
+        if state.production:
+            raise HTTPException(503, "Production extraction requires authenticated service configuration.")
+        try:
+            address = ipaddress.ip_address(request.client.host) if request.client else None
+            mapped = getattr(address, "ipv4_mapped", None)
+            loopback = address is not None and (address.is_loopback or bool(mapped and mapped.is_loopback))
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise HTTPException(401, "Local extraction accepts loopback clients only. Configure authenticated HTTPS extraction.")
+        return "local-development-client"
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "Extraction authentication required.")
+    identity = await asyncio.to_thread(state.authenticator.authenticate, token)
+    return identity.subject
+
+
+async def _run_extractor(content: bytes, timeout_seconds: float) -> dict[str, object]:
+    # PyMuPDF does not support concurrent threads. Separate processes also keep
+    # expensive native parsing off the web event loop and can be terminated.
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "services.ingestion_api.worker",
+        cwd=Path(__file__).resolve().parents[2],
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env={key: value for key, value in os.environ.items() if key.upper() in {
+            "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PYTHONHOME", "PYTHONPATH",
+            "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG",
+        }},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(content), timeout=timeout_seconds)
+    except (TimeoutError, asyncio.CancelledError) as error:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.communicate()
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        raise HTTPException(504, "PDF extraction timed out. Split it into smaller chapters.") from error
+    if process.returncode:
+        raise HTTPException(422, "The PDF could not be processed safely.")
+    try:
+        result = json.loads(output)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise HTTPException(502, "Extraction worker returned an invalid response.") from error
+    if "error" in result:
+        raise HTTPException(result["status"], result["error"])
+    return result

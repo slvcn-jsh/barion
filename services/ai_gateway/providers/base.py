@@ -24,6 +24,8 @@ class BariChatResult:
     provider_id: str | None = None
     model_id: str | None = None
     diagnostics: dict[str, Any] | None = None
+    source_quotes: list[dict[str, str]] | None = None
+    cannot_answer: bool = False
 
 
 class GenerationProvider(Protocol):

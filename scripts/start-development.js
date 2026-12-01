@@ -1,9 +1,10 @@
 const { spawn } = require('node:child_process');
-const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { readEnvValue, resolvePython, metroWorkerCount } = require('./development-env');
 
-const gatewayHealthUrl = process.env.BARION_AI_GATEWAY_HEALTH_URL || 'http://127.0.0.1:8790/v1/health';
+const gatewayPort = Number(process.env.BARION_AI_GATEWAY_PORT || 8790);
+const gatewayHealthUrl = process.env.BARION_AI_GATEWAY_HEALTH_URL || `http://127.0.0.1:${gatewayPort}/v1/health`;
 const gatewayAuthCheckUrl = new URL('/v1/auth-check', gatewayHealthUrl).toString();
 const gatewayServerEnvPath = path.join(process.cwd(), 'services', 'ai_gateway', '.env');
 const expectedGatewayModel = readEnvValue(gatewayServerEnvPath, 'PRIMARY_GENERATION_MODEL');
@@ -21,8 +22,11 @@ let expo;
 let closing = false;
 
 async function main() {
-  const existingHealth = await readGatewayHealth();
-  if (existingHealth) {
+  const offlineTest = process.env.BARION_E2E_OFFLINE === '1';
+  const existingHealth = offlineTest ? null : await readGatewayHealth();
+  if (offlineTest) {
+    console.log('[Barion] Offline acceptance: provider service is disabled.');
+  } else if (existingHealth) {
     if (!gatewayMatchesLocalConfig(existingHealth)) {
       throw new Error('Existing AI gateway uses stale model configuration. Stop old gateway process, then start again.');
     }
@@ -30,8 +34,8 @@ async function main() {
     await reportGatewayAuth('Existing AI gateway');
   } else {
     gateway = spawn(
-      'python',
-      ['-m', 'services.ai_gateway.local_server', '--host', '127.0.0.1', '--port', '8790'],
+      resolvePython(),
+      ['-m', 'services.ai_gateway.local_server', '--host', '127.0.0.1', '--port', String(gatewayPort)],
       { cwd: process.cwd(), stdio: 'inherit', windowsHide: true },
     );
     gateway.on('error', (error) => {
@@ -58,7 +62,7 @@ async function main() {
         stdio: 'inherit',
         windowsHide: true,
       })
-    : spawn(process.execPath, [require.resolve('expo/bin/cli'), 'start', '--dev-client', ...args], {
+    : spawn(process.execPath, [require.resolve('expo/bin/cli'), 'start', '--dev-client', '--max-workers', metroWorkerCount(), ...args], {
         cwd: process.cwd(),
         stdio: 'inherit',
         windowsHide: true,
@@ -92,17 +96,6 @@ function gatewayAcceptsConfiguredToken() {
     request.on('timeout', () => request.destroy());
     request.on('error', () => resolve(false));
   });
-}
-
-function readEnvValue(filename, name) {
-  try {
-    const line = fs.readFileSync(filename, 'utf8')
-      .split(/\r?\n/)
-      .find((entry) => entry.trimStart().startsWith(`${name}=`));
-    return line?.slice(line.indexOf('=') + 1).trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function readGatewayHealth() {
@@ -159,9 +152,21 @@ function gatewayMatchesLocalConfig(health) {
 function shutdown(exitCode) {
   if (closing) return;
   closing = true;
-  if (expo && !expo.killed) expo.kill('SIGINT');
-  if (gateway && !gateway.killed) gateway.kill('SIGINT');
+  terminateChild(expo, 'SIGINT');
+  terminateChild(gateway, 'SIGINT');
   setTimeout(() => process.exit(exitCode), 100).unref();
+}
+
+function terminateChild(child, signal) {
+  if (!child || child.killed || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
+  }
+  child.kill(signal);
 }
 
 process.on('SIGINT', () => shutdown(0));

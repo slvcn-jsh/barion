@@ -9,7 +9,8 @@ import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View }
 import type { BackupSummary } from '@/backup/format';
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
-import { LoadingState } from '@/components/ScreenState';
+import { ModalFocusScope } from '@/components/ModalFocusScope';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import {
   createBarionBackup,
   getOfflineDataSummary,
@@ -27,13 +28,15 @@ type SelectedBackup = {
 };
 
 export default function DataAndOfflineScreen() {
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [summary, setSummary] = useState<OfflineDataSummary | null>(null);
   const [selected, setSelected] = useState<SelectedBackup | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState<'backup' | 'choose' | 'restore' | null>(null);
 
   const refresh = useCallback(async () => {
-    setSummary(await getOfflineDataSummary());
+    try { setSummary(await getOfflineDataSummary()); setLoadError(null); }
+    catch { setLoadError('Offline data details could not be loaded.'); }
   }, []);
 
   useFocusEffect(
@@ -118,7 +121,7 @@ export default function DataAndOfflineScreen() {
       await refresh();
       Alert.alert(
         'Backup merged safely',
-        `${result.insertedCount.toLocaleString()} missing records were restored. ${result.skippedCount.toLocaleString()} records already on this device were left unchanged.`,
+        `${result.insertedCount.toLocaleString()} missing records were restored. ${result.skippedCount.toLocaleString()} records already on this device were left unchanged.${result.warnings?.length ? '\n\n' + result.warnings.join('\n') : ''}`,
       );
     } catch (error) {
       setConfirming(false);
@@ -128,11 +131,13 @@ export default function DataAndOfflineScreen() {
     }
   }
 
+  if (!summary && loadError) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
   if (!summary) return <LoadingState label="Checking offline data" />;
 
   return (
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
+        <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
         <View style={styles.hero}>
           <View style={styles.heroIcon}><Ionicons name="shield-checkmark-outline" size={30} color={colors.blue} /></View>
           <View style={styles.heroCopy}>
@@ -236,7 +241,8 @@ export default function DataAndOfflineScreen() {
       <Modal animationType="fade" onRequestClose={() => setConfirming(false)} transparent visible={confirming}>
         <View style={styles.backdrop}>
           <Pressable accessibilityLabel="Close restore confirmation" onPress={() => setConfirming(false)} style={StyleSheet.absoluteFill} />
-          <View accessibilityRole="alert" style={styles.dialog}>
+          <View nativeID="restore-confirm-dialog" accessibilityLabel="Add this backup to this device?" accessibilityRole="alert" accessibilityViewIsModal style={styles.dialog}>
+            <ModalFocusScope nativeID="restore-confirm-dialog" visible={confirming} onClose={() => setConfirming(false)} />
             <View style={styles.dialogIcon}><Ionicons name="git-merge-outline" size={25} color={colors.blue} /></View>
             <View style={styles.dialogCopy}>
               <Text style={styles.eyebrow}>SAFE MERGE RESTORE</Text>
@@ -309,7 +315,7 @@ const styles = StyleSheet.create({
   previewStats: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   previewValue: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 17 },
   section: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 15, padding: 19 },
-  sectionCopy: { flex: 1, gap: 5, minWidth: 210 },
+  sectionCopy: { flexBasis: 200, flexGrow: 1, gap: 5, maxWidth: '100%', minWidth: 0 },
   sectionHeading: { alignItems: 'flex-start', flexDirection: 'row', gap: 12 },
   sectionIcon: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: 13, height: 46, justifyContent: 'center', width: 46 },
   sectionTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 18, lineHeight: 24 },

@@ -1,11 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
-import { LoadingState } from '@/components/ScreenState';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
+import { ModalFocusScope } from '@/components/ModalFocusScope';
 import { SourceStatusPill } from '@/components/SourceStatusPill';
 import type { SourceItem } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
@@ -20,6 +21,11 @@ const preparationStages = [
 ];
 
 export default function SourcesScreen() {
+  const actionLock = useRef(false);
+  const focused = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(30);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -30,30 +36,34 @@ export default function SourcesScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      focused.current = true;
 
       async function refresh() {
         setLoading(true);
         await initializeDatabase();
         const nextSources = await getSources();
         if (active) {
+          setLoadError(null);
           setSources(nextSources);
           setLoading(false);
         }
       }
 
-      void refresh();
+      void refresh().catch(() => { if (active) { setLoadError('Your sources could not be loaded.'); setLoading(false); } });
       return () => {
-        active = false;
+        active = false; focused.current = false;
       };
-    }, []),
+    }, [reload]),
   );
 
   async function handleImportFile(type?: 'pdf' | 'text') {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setImporting(true);
     try {
       const allowed = type ? [type] : undefined;
       const sourceId = await importSourceFromPicker(allowed);
-      if (sourceId) {
+      if (sourceId && focused.current) {
         router.push({
           pathname: '/source/[id]',
           params: { id: sourceId.sourceId, existing: sourceId.duplicate ? '1' : undefined },
@@ -62,6 +72,7 @@ export default function SourcesScreen() {
     } catch (error) {
       Alert.alert('Import did not finish', error instanceof Error ? error.message : 'Unable to import this file.');
     } finally {
+      actionLock.current = false;
       setImporting(false);
     }
   }
@@ -72,13 +83,15 @@ export default function SourcesScreen() {
       return;
     }
 
+    if (actionLock.current) return;
+    actionLock.current = true;
     setImporting(true);
     try {
       const sourceId = await importSourceFromText(pasteTitle, pasteText);
       setShowPasteModal(false);
       setPasteTitle('');
       setPasteText('');
-      if (sourceId) {
+      if (sourceId && focused.current) {
         router.push({
           pathname: '/source/[id]',
           params: { id: sourceId.sourceId, existing: sourceId.duplicate ? '1' : undefined },
@@ -87,17 +100,21 @@ export default function SourcesScreen() {
     } catch (error) {
       Alert.alert('Import did not finish', error instanceof Error ? error.message : 'Unable to process pasted notes.');
     } finally {
+      actionLock.current = false;
       setImporting(false);
     }
   }
 
-  if (loading) {
+  if (loadError && !sources.length) return <ErrorState message={loadError} onRetry={() => setReload((value) => value + 1)} />;
+  if (loading && !sources.length) {
     return <LoadingState label="Opening your study materials" />;
   }
 
   return (
     <AppShell active="add">
       <ScrollView contentContainerStyle={styles.container}>
+        <LoadErrorNotice message={loadError} onRetry={() => setReload((value) => value + 1)} />
+        {importing ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>Preparing your source. Import continues if you leave this screen.</Text> : null}
         {/* Header */}
         <View style={styles.intro}>
           <View style={styles.introIcon}>
@@ -186,7 +203,7 @@ export default function SourcesScreen() {
             </View>
           ) : (
             <View style={styles.sourcesList}>
-              {sources.map((source) => (
+              {sources.slice(0, visibleCount).map((source) => (
                 <Pressable
                   key={source.id}
                   accessibilityRole="button"
@@ -214,6 +231,7 @@ export default function SourcesScreen() {
             </View>
           )}
         </View>
+        {sources.length > visibleCount ? <AppButton label="Show more sources" variant="secondary" onPress={() => setVisibleCount((count) => count + 30)} /> : null}
       </ScrollView>
 
       {/* Paste Text Modal */}
@@ -224,7 +242,8 @@ export default function SourcesScreen() {
         onRequestClose={() => setShowPasteModal(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalContent}>
+          <View nativeID="paste-notes-dialog" accessibilityViewIsModal role="dialog" accessibilityLabel="Paste study notes" style={styles.modalContent}>
+            <ModalFocusScope nativeID="paste-notes-dialog" visible={showPasteModal} onClose={() => setShowPasteModal(false)} />
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Paste study notes</Text>
               <Pressable
@@ -239,6 +258,8 @@ export default function SourcesScreen() {
 
             <Text style={styles.inputLabel}>Title (optional)</Text>
             <TextInput
+              accessibilityLabel="Source title (optional)"
+              editable={!importing}
               onChangeText={setPasteTitle}
               placeholder="e.g., Pharmacology Lecture 3"
               placeholderTextColor={colors.slate}
@@ -249,6 +270,8 @@ export default function SourcesScreen() {
             <Text style={styles.inputLabel}>Notes</Text>
             <TextInput
               multiline
+              accessibilityLabel="Study notes"
+              editable={!importing}
               onChangeText={setPasteText}
               placeholder="Paste your study notes or lecture material here..."
               placeholderTextColor={colors.slate}
@@ -259,7 +282,7 @@ export default function SourcesScreen() {
 
             <View style={styles.modalActions}>
               <AppButton
-                label="Cancel"
+                label={importing ? "Close (import continues)" : "Cancel"}
                 variant="secondary"
                 onPress={() => setShowPasteModal(false)}
               />

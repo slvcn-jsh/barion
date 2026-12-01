@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+import math
 import random
 import re
 from time import monotonic
@@ -16,8 +17,9 @@ import httpx
 from pydantic import ValidationError
 
 from ..errors import GatewayError
-from ..models import BariChatRequest, CardGenerationRequest, GeneratedCardOutput, ProviderUsage
+from ..models import BariChatRequest, BariGroundedAnswer, CardGenerationRequest, GeneratedCardOutput, ProviderUsage
 from ..prompts import BARI_CHAT_SYSTEM_PROMPT, CARD_GENERATION_SYSTEM_PROMPT
+from ..request_context import logical_request_id, remaining_seconds
 from .base import BariChatResult, ProviderResult
 
 CARD_GENERATION_MAX_OUTPUT_TOKENS = 32_768
@@ -85,7 +87,12 @@ class GeminiGenerationProvider:
         thinking_level: str = CARD_GENERATION_THINKING_LEVEL,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         random_value: Callable[[], float] = random.random,
+        max_output_tokens: int | None = None,
     ) -> None:
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("Provider attempt timeout must be positive and finite.")
+        if max_output_tokens is not None and not 128 <= max_output_tokens <= 32_768:
+            raise ValueError("Output token cap must be between 128 and 32768.")
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive.")
         if retry_base_delay_seconds < 0 or retry_max_delay_seconds < 0:
@@ -97,6 +104,8 @@ class GeminiGenerationProvider:
         if not thinking_level:
             raise ValueError("thinking_level must be non-empty.")
         self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.max_output_tokens = max_output_tokens
         self._api_key = api_key
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
@@ -122,18 +131,29 @@ class GeminiGenerationProvider:
     ) -> tuple[httpx.Response, int, list[dict[str, Any]]]:
         retry_history: list[dict[str, Any]] = []
         for attempt in range(1, self._max_attempts + 1):
+            remaining = remaining_seconds()
+            if remaining is not None and remaining <= .001:
+                raise GatewayError("provider_timeout", timeout_message, 504, True, self.id,
+                    {"requestId": logical_request_id(), "model": self.model, "timeoutPhase": "provider-budget"})
+            timeout = min(self.timeout_seconds, remaining) if remaining is not None else self.timeout_seconds
             try:
-                response = await self._client.post(
+                response = await asyncio.wait_for(self._client.post(
                     url,
                     headers={
                         "Content-Type": "application/json",
                         "x-goog-api-key": self._api_key,
                     },
                     json=body,
-                )
-            except httpx.TimeoutException as error:
+                    timeout=timeout,
+                ), timeout=timeout)
+            except (httpx.TimeoutException, TimeoutError) as error:
                 if attempt < self._max_attempts:
                     delay = self._retry_delay(attempt)
+                    remaining = remaining_seconds()
+                    if remaining is not None and delay + .001 >= remaining:
+                        raise GatewayError("provider_timeout", timeout_message, 504, True, self.id,
+                            {**_transport_diagnostics(error, started, attempt), "model": self.model,
+                             "requestId": logical_request_id(), "retryDeferred": True}) from error
                     retry_history.append(_transport_retry_record(error, attempt, delay))
                     await self._sleep(delay)
                     continue
@@ -145,6 +165,11 @@ class GeminiGenerationProvider:
             except httpx.TransportError as error:
                 if attempt < self._max_attempts:
                     delay = self._retry_delay(attempt)
+                    remaining = remaining_seconds()
+                    if remaining is not None and delay + .001 >= remaining:
+                        raise GatewayError("provider_unavailable", unavailable_message, 503, True, self.id,
+                            {**_transport_diagnostics(error, started, attempt), "model": self.model,
+                             "requestId": logical_request_id(), "retryDeferred": True}) from error
                     retry_history.append(_transport_retry_record(error, attempt, delay))
                     await self._sleep(delay)
                     continue
@@ -155,7 +180,15 @@ class GeminiGenerationProvider:
                 ) from error
 
             if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_attempts:
+                normalized = _provider_http_error(response, started, attempt)
+                if not normalized.recoverable:
+                    return response, attempt, retry_history
                 delay = self._retry_delay(attempt, response)
+                remaining = remaining_seconds()
+                if delay > self._retry_max_delay_seconds or (remaining is not None and delay + .001 >= remaining):
+                    normalized.diagnostics.update({"retryDeferred": True, "retryAfterSeconds": math.ceil(delay)})
+                    _add_retry_diagnostics(normalized.diagnostics, self._max_attempts, retry_history, False)
+                    raise normalized
                 retry_history.append(_response_retry_record(response, attempt, delay))
                 await self._sleep(delay)
                 continue
@@ -166,7 +199,9 @@ class GeminiGenerationProvider:
     def _retry_delay(self, attempt: int, response: httpx.Response | None = None) -> float:
         server_delay = _server_retry_delay(response) if response is not None else None
         if server_delay is not None:
-            return min(server_delay, self._retry_max_delay_seconds)
+            # Do not retry earlier than an explicit provider instruction. If this
+            # wait cannot fit, the retry loop returns a deferred failure instead.
+            return server_delay
         ceiling = min(
             self._retry_max_delay_seconds,
             self._retry_base_delay_seconds * (2 ** (attempt - 1)),
@@ -186,7 +221,7 @@ class GeminiGenerationProvider:
                 "contents": [{"role": "user", "parts": [{"text": request.userPrompt}]}],
                 "generationConfig": {
                     "temperature": self._temperature,
-                    "maxOutputTokens": CARD_GENERATION_MAX_OUTPUT_TOKENS,
+                    "maxOutputTokens": self.max_output_tokens or CARD_GENERATION_MAX_OUTPUT_TOKENS,
                     "thinkingConfig": {"thinkingLevel": self._thinking_level},
                     "responseMimeType": "application/json",
                     "responseJsonSchema": _card_schema(request),
@@ -214,6 +249,7 @@ class GeminiGenerationProvider:
             if not isinstance(decoded_payload, dict):
                 raise TypeError("Provider payload must be an object.")
             payload = decoded_payload
+            _raise_for_generation_stop(payload, response, started, attempt)
             text = _response_text(payload)
             raw_output = json.loads(text)
             output = GeneratedCardOutput.model_validate(raw_output)
@@ -229,7 +265,7 @@ class GeminiGenerationProvider:
 
         usage = _provider_usage(payload)
         return ProviderResult(
-            request_id=response.headers.get("x-request-id") or request.requestId,
+            request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or request.requestId,
             output=output,
             usage=usage,
             provider_id=self.id,
@@ -270,17 +306,42 @@ class GeminiGenerationProvider:
             contents.append({"role": msg["role"], "parts": [{"text": msg["content"]}]})
         contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
+        generation_config = {
+            "temperature": self._temperature,
+            "thinkingConfig": {"thinkingLevel": self._thinking_level},
+            "maxOutputTokens": self.max_output_tokens or 2048,
+        }
+        system_prompt = BARI_CHAT_SYSTEM_PROMPT
+        if request.mode == "source-strict":
+            # The gateway can prove exact source excerpts, not free-form medical
+            # entailment. Keep all answer text in verifiable quotes until there is
+            # a separately validated claim-level semantic verifier.
+            system_prompt += (
+                " In source-strict mode return only the structured quote response."
+                " Select up to five relevant verbatim complete sentences or full table rows and copy their segmentId exactly."
+                " Preserve complete negations, conditions, and qualifications; never select a fragment within a sentence."
+                " Never paraphrase, add advice, or combine words into a new claim."
+                " If excerpts cannot answer the question, set cannotAnswer true and quotes empty."
+            )
+            generation_config.update({
+                "responseMimeType": "application/json",
+                "responseJsonSchema": BariGroundedAnswer.model_json_schema(),
+            })
+            user_prompt_segments = "\n\n".join(
+                f"segmentId: {segment.segmentId}\nlocator: {segment.locator}\n"
+                f"SOURCE_CONTENT_BEGIN\n{segment.text}\nSOURCE_CONTENT_END"
+                for segment in request.evidence
+            )
+            contents[-1] = {"role": "user", "parts": [{"text":
+                f"{user_prompt_segments}\n\nQuestion: {request.message}"}]}
+
         started = monotonic()
         response, attempt, retry_history = await self._post_with_retry(
             url,
             {
-                "systemInstruction": {"parts": [{"text": BARI_CHAT_SYSTEM_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
-                "generationConfig": {
-                    "temperature": self._temperature,
-                    "thinkingConfig": {"thinkingLevel": self._thinking_level},
-                    "maxOutputTokens": 2048,
-                },
+                "generationConfig": generation_config,
             },
             started,
             "Chat provider timed out.",
@@ -299,7 +360,9 @@ class GeminiGenerationProvider:
 
         try:
             payload = response.json()
+            _raise_for_generation_stop(payload, response, started, attempt)
             message_text = _response_text(payload)
+            grounded = BariGroundedAnswer.model_validate_json(message_text) if request.mode == "source-strict" else None
         except (ValueError, KeyError, TypeError) as error:
             raise GatewayError(
                 "invalid_provider_response",
@@ -311,7 +374,7 @@ class GeminiGenerationProvider:
 
         usage = payload.get("usageMetadata") or {}
         return BariChatResult(
-            request_id=response.headers.get("x-request-id") or f"bari-{uuid4()}",
+            request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or f"bari-{uuid4()}",
             message=message_text,
             usage=ProviderUsage(
                 inputTokens=_non_negative_int(usage.get("promptTokenCount")),
@@ -319,6 +382,8 @@ class GeminiGenerationProvider:
             ),
             provider_id=self.id,
             model_id=self.model,
+            source_quotes=[item.model_dump() for item in grounded.quotes] if grounded else None,
+            cannot_answer=grounded.cannotAnswer if grounded else False,
             diagnostics=_success_retry_diagnostics(
                 attempt,
                 self._max_attempts,
@@ -370,6 +435,15 @@ def _generation_response_diagnostics(
 def _provider_http_error(response: httpx.Response, started: float, attempt: int) -> GatewayError:
     status = response.status_code
     diagnostics = _response_diagnostics(response, started, attempt)
+    raw = _raw_error(response)
+    rpc_status = str(raw.get("status", raw.get("code", ""))).upper()
+    message = str(raw.get("message", "")).lower()
+    reasons = _error_reasons(raw)
+    if (status == 402 or rpc_status == "PAYMENT_REQUIRED"
+            or any("BILLING" in reason or "CREDIT_EXHAUSTED" in reason for reason in reasons)
+            or (rpc_status == "FAILED_PRECONDITION" and any(word in message for word in ("billing", "prepay", "credit balance")))):
+        return GatewayError("provider_billing_required", "Provider billing or credit must be configured before retrying.",
+                            402, False, "gemini", diagnostics)
     if status in (401, 403):
         return GatewayError(
             "provider_authentication_error",
@@ -380,6 +454,11 @@ def _provider_http_error(response: httpx.Response, started: float, attempt: int)
             diagnostics,
         )
     if status == 429:
+        if _hard_quota(raw):
+            diagnostics["quotaCategory"] = "exhausted"
+            return GatewayError("provider_quota_exhausted", "Provider quota is exhausted. Wait for reset or review account limits.",
+                                429, False, "gemini", diagnostics)
+        diagnostics["quotaCategory"] = "rate-or-unknown"
         return GatewayError(
             "provider_rate_limited",
             "Generation provider rate limit reached.",
@@ -405,6 +484,60 @@ def _provider_http_error(response: httpx.Response, started: float, attempt: int)
         "gemini",
         diagnostics,
     )
+
+
+def _raw_error(response: httpx.Response) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError:
+        return {}
+    return payload["error"] if isinstance(payload, dict) and isinstance(payload.get("error"), dict) else {}
+
+
+def _error_reasons(error: dict[str, Any]) -> list[str]:
+    return [str(item.get("reason", "")).upper() for item in error.get("details", []) if isinstance(item, dict)] if isinstance(error.get("details"), list) else []
+
+
+def _hard_quota(error: dict[str, Any]) -> bool:
+    if str(error.get("status", "")).upper() == "QUOTA_EXCEEDED":
+        return True
+    for detail in error.get("details", []) if isinstance(error.get("details"), list) else []:
+        if not isinstance(detail, dict):
+            continue
+        for violation in detail.get("violations", []) if isinstance(detail.get("violations"), list) else []:
+            if not isinstance(violation, dict):
+                continue
+            identity = " ".join(str(violation.get(key, "")) for key in ("quotaId", "quotaMetric", "description"))
+            if re.search(r"daily|per[_ -]?day|\bRPD\b", identity, re.I):
+                return True
+            if any(str(violation.get(key, "")).strip() == "0" for key in ("quotaValue", "quota_value", "limit")):
+                return True
+    return False
+
+
+def _raise_for_generation_stop(payload: object, response: httpx.Response, started: float, attempt: int) -> None:
+    if not isinstance(payload, dict):
+        raise TypeError("Provider payload must be an object.")
+    feedback = payload.get("promptFeedback")
+    block = feedback.get("blockReason") if isinstance(feedback, dict) else None
+    candidates = payload.get("candidates")
+    first = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
+    finish = first.get("finishReason")
+    diagnostics = _response_diagnostics(response, started, attempt)
+    if isinstance(finish, str):
+        diagnostics["finishReason"] = finish[:80]
+    if isinstance(block, str):
+        diagnostics["blockReason"] = block[:80]
+    if finish in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS"}:
+        raise GatewayError("provider_output_truncated", "Provider output reached its token limit. Reduce the batch or review the output budget.",
+                            502, False, "gemini", diagnostics)
+    safety = {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT"}
+    if finish in safety or (block and block != "BLOCK_REASON_UNSPECIFIED"):
+        raise GatewayError("provider_safety_refusal", "Provider declined this content. Review the source and request.",
+                            422, False, "gemini", diagnostics)
+    if finish and finish not in {"STOP", "FINISH_REASON_UNSPECIFIED"}:
+        raise GatewayError("invalid_provider_response", "Provider stopped without a complete supported answer.",
+                            502, False, "gemini", diagnostics)
 
 
 def _add_retry_diagnostics(
@@ -481,7 +614,8 @@ def _parse_retry_after(value: object) -> float | None:
     if not isinstance(value, str):
         return None
     try:
-        return max(0.0, float(value.strip()))
+        seconds = float(value.strip())
+        return max(0.0, seconds) if math.isfinite(seconds) and seconds <= 604_800 else None
     except ValueError:
         try:
             retry_at = parsedate_to_datetime(value)
@@ -496,17 +630,26 @@ def _parse_duration_seconds(value: object) -> float | None:
     if not isinstance(value, str):
         return None
     match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)s\s*", value)
-    return float(match.group(1)) if match else None
+    seconds = float(match.group(1)) if match else None
+    return seconds if seconds is not None and math.isfinite(seconds) and seconds <= 604_800 else None
 
 
 def _response_diagnostics(response: httpx.Response, started: float, attempt: int) -> dict[str, Any]:
-    error = _safe_error_payload(response)
+    error = _safe_error_payload(response) if response.status_code >= 400 else None
     headers = response.headers
     diagnostics: dict[str, Any] = {
         "attempt": attempt,
         "elapsedMs": round((monotonic() - started) * 1_000),
         "providerStatus": response.status_code,
+        "requestId": logical_request_id(),
     }
+    raw = _raw_error(response)
+    status = raw.get("status")
+    if isinstance(status, str) and re.fullmatch(r"[A-Za-z_]{1,80}", status):
+        diagnostics["providerErrorStatus"] = status
+    retry_seconds = _server_retry_delay(response)
+    if retry_seconds is not None and math.isfinite(retry_seconds):
+        diagnostics["retryAfterSeconds"] = math.ceil(min(retry_seconds, 604_800))
     request_id = _first_header(headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid")
     if request_id:
         diagnostics["providerRequestId"] = request_id[:256]
@@ -586,11 +729,12 @@ def _safe_error_detail(detail: object) -> dict[str, Any] | None:
     return safe or None
 
 
-def _transport_diagnostics(error: httpx.HTTPError, started: float, attempt: int) -> dict[str, Any]:
+def _transport_diagnostics(error: Exception, started: float, attempt: int) -> dict[str, Any]:
     diagnostics: dict[str, Any] = {
         "attempt": attempt,
         "elapsedMs": round((monotonic() - started) * 1_000),
         "transportError": type(error).__name__,
+        "requestId": logical_request_id(),
     }
     phase = _timeout_phase(error)
     if phase:
@@ -598,7 +742,9 @@ def _transport_diagnostics(error: httpx.HTTPError, started: float, attempt: int)
     return diagnostics
 
 
-def _timeout_phase(error: httpx.HTTPError) -> str | None:
+def _timeout_phase(error: Exception) -> str | None:
+    if isinstance(error, TimeoutError):
+        return "wall-clock"
     for error_type, phase in (
         (httpx.ConnectTimeout, "connect"),
         (httpx.ReadTimeout, "read"),

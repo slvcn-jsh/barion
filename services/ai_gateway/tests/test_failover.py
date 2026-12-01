@@ -14,7 +14,7 @@ class MockProvider:
         self.id = provider_id
         self.model = model
         self.should_fail = should_fail
-        self.error = error or GatewayError("provider_unavailable", "Unavailable", 503)
+        self.error = error or GatewayError("provider_unavailable", "Unavailable", 503, True)
         self.call_count = 0
         self.closed = False
 
@@ -75,7 +75,7 @@ async def test_failover_switches_to_secondary_on_recoverable_error() -> None:
         "gemini-primary",
         "gemini-2.0-flash",
         should_fail=True,
-        error=GatewayError("provider_rate_limited", "Quota exceeded", 429),
+        error=GatewayError("provider_rate_limited", "Rate limited", 429, True),
     )
     p2 = MockProvider("groq-backup", "llama-3.3-70b-versatile")
     failover = FailoverGenerationProvider([p1, p2])
@@ -102,7 +102,7 @@ async def test_failover_chat_switches_to_secondary_on_503() -> None:
         "gemini-primary",
         "gemini-2.0-flash",
         should_fail=True,
-        error=GatewayError("provider_unavailable", "High demand", 503),
+        error=GatewayError("provider_unavailable", "High demand", 503, True),
     )
     p2 = MockProvider("groq-backup", "llama-3.3-70b-versatile")
     failover = FailoverGenerationProvider([p1, p2])
@@ -127,7 +127,7 @@ async def test_orchestrator_reports_fallback_chat_provenance() -> None:
     fallback = MockProvider("gemini", "gemini-fallback")
     orchestrator = GenerationOrchestrator(FailoverGenerationProvider([primary, fallback]))
 
-    response = await orchestrator.bari_chat(BariChatRequest(message="Explain this."), "user-1")
+    response = await orchestrator.bari_chat(BariChatRequest(message="Explain this.", mode="explain"), "user-1")
 
     assert response.generation.provider == "gemini"
     assert response.generation.model == "gemini-fallback"

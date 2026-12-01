@@ -75,4 +75,23 @@ Evaluator calibration remains release-critical: 10 frozen project-authored cases
 
 Semantic-verifier diagnostic: one 10-case Gemini 3.8 Flash structured batch took 3.187 seconds with 1,007 input and 560 output tokens. Raw semantic accuracy remained 0.9 because fixing one paraphrase introduced one ambiguity false acceptance. Reusing that response through progressive hybrid logic produced 1.0 diagnostic accuracy without another paid call. Sample size and review provenance are insufficient for latency, quality, or production-promotion claims.
 
-Persisted 50-card Gemini benchmark output was inspected as a possible larger calibration source. Its source/deck/segment lineage is hash-verifiable and Phase 4 resolved all 50 evidence spans exactly, but source metadata contains no title/author/license/consent/evaluation authorization. No content was promoted into a fixture. New tooling can perform deterministic conversion after an owner supplies explicit non-sensitive, rights-approved, inference-only evaluation governance.
+Persisted 50-card Gemini benchmark output is now an authorized, hash-verified unlabeled fixture and blinded packet. It remains inference-only pending independent cross-role labels.
+
+## Ten-source native-default baseline
+
+Run `6e17f4b90614210b8f325a80` froze one first-pass Gemini 3.8 Flash response for each authorized PDF, Markdown, TXT, and paste source before hidden-gold scoring.
+
+| Metric | Result |
+| --- | --- |
+| Successful logical requests | 10/10 |
+| Provider/model | Gemini / `gemini-3.8-flash` |
+| Generated candidates | 86 |
+| P50 latency | 4.954 seconds |
+| Nearest-rank P95 / max | 11.031 seconds |
+| Input/output tokens | 21,086 / 13,427 |
+| Trust disposition | 31 PUBLISH / 34 REVIEW / 21 REJECT |
+| Automated gold match | 37/126 concepts (`0.2937`, diagnostic only) |
+
+No logical request failed or returned 503. Reliability and latency are encouraging, but first-pass publication yield is only 36.0%. Main reason codes are `CORE_EVIDENCE_UNCERTAIN` (21), `UNSUPPORTED_CLAIM` (13), `CONTRADICTED_CORE_CLAIM` (9), `SOURCE_CONTRADICTION` (9), and `STALE_OR_AMBIGUOUS_SOURCE_SPAN` (7). Do not loosen these gates from aggregate counts: representative held/rejected cards need blinded truth review to distinguish bad generation, evidence-copy defects, parsing ambiguity, and verifier false positives.
+
+Review fixture `native-default-stratified-v1` now freezes 30 candidates: every one of the 12 P02/T02 candidates, 8 publish / 12 review / 10 reject decisions, and at least one case from every source. Two blinded v1.1 reviewer templates contain five explicit label definitions and no system dispositions, reason codes, or gold labels. Performance and gate changes remain blocked until one medical student and one clinical/education authority independently finish all cases, disagreements are adjudicated, and consensus-derived error rates are measured.

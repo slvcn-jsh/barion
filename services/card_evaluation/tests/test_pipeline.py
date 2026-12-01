@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 from services.card_evaluation.adapters.fixture import FixtureAuthorityAdapter
@@ -5,6 +6,7 @@ from services.card_evaluation.claims import classify_claim_type, extract_numeric
 from services.card_evaluation.models import Card, Segment, SourceVerificationContext
 from services.card_evaluation.pipeline import _authority_query, evaluate_once, evaluate_production_candidate
 from services.card_evaluation.policy import decide_publication
+from services.card_evaluation.cache import VerificationCache
 from services.card_evaluation.verification import VerificationCoordinator
 from services.source_span import resolve_source_span
 
@@ -346,7 +348,10 @@ def test_approximate_range_is_supported_by_exact_source_range():
 
 
 def test_cached_verification_rebinds_to_current_claim_identity():
-    verifier = VerificationCoordinator([FixtureAuthorityAdapter(FIXTURES)])
+    # Fixture authority records are intentionally frozen; pin cache time before
+    # their expiry so this identity-rebinding test remains deterministic.
+    cache = VerificationCache(now=lambda: datetime(2026, 9, 21, tzinfo=timezone.utc))
+    verifier = VerificationCoordinator([FixtureAuthorityAdapter(FIXTURES)], cache=cache)
     claim_text = "Patients taking lithium should maintain adequate salt and fluid intake."
     first = extract_text_claims("card-a", "core_answer", claim_text)[0]
     second = extract_text_claims("card-b", "core_answer", claim_text)[0]

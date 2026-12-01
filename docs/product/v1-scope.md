@@ -36,21 +36,28 @@
 - Practice-test answers that update FSRS and automatically form a weak-concept repair queue.
 - Per-card pause and flag controls that preserve scheduling history.
 - A higher automatic publishing threshold with visible card-quality and answer-to-evidence coverage metadata.
+- Optional authenticated Gemini generation with durable jobs, fallback, evidence checks and explicit publication outcomes.
+- Source-strict Bari chat with validated complete source excerpts and refusal when evidence is unavailable.
+- Optional Supabase sign-in and password recovery, subject to provider configuration and live email/redirect verification.
+- Local planning, matching, reminders and learning backup versions 1–5. Original document files remain outside learning backups.
+- Compact layouts, keyboard/error states, reduced motion and focus-aware background work.
+
+## Post-V1 Local Capabilities Added
+
+- **Library tools (`src/storage/repositories/libraryToolsRepository.ts`, `app/card/[id].tsx`, `app/deck/[id].tsx`, `app/library.tsx`):** Card tags & tag browser, transactional move-to-deck preserving scheduling/evidence/review history, duplicate card inspector with trash quarantine, append-only review-history UI, and immutable approved-card revision history with non-destructive restore (`DATABASE_VERSION = 29`, `BARION_BACKUP_VERSION = 5`).
+- **Mastery analytics & FSRS workload forecasting (`src/analytics/mastery.ts`, `src/storage/repositories/analyticsRepository.ts`, `app/analytics.tsx`):** Pure mastery bucketing (`new`, `learning`, `review`, `mastered`, `leech`, `suspended`), 30-day recall retention summary, 7/14-day FSRS due-load forecasting vs Study Profile daily limits, deck mastery breakdown, and weak-concept hotspots.
+- **Advisory short-answer comparison & structured source-grounded test items (`src/testing/shortAnswerGrading.ts`, `src/testing/questions.ts`, `app/test.tsx`, `app/study.tsx`):** Local concept-coverage comparison with safety/negation and numeric qualifier alerts (advisory only — never auto-grades free-text medical wording) plus source-grounded `select-all`, `sequencing`, and `matching` test items persisted through active test sessions.
 
 ## Not Yet In Scope
 
 - OCR for scanned/image-only PDFs.
-- Generative AI card writing or semantic AI verification.
-- Revision history for approved cards.
-- Account sign-in.
+- Production medical validation of generated output and promotion of an independently calibrated semantic verifier.
 - Cross-device sync.
 - Faculty/shared decks.
 - Audio transcription.
 - Local LLM execution.
-- Semantic short-answer grading.
-- Generated clinical vignettes, matching, sequencing, and select-all test items.
-- Full tag browser, move-to-deck, duplicate inspector, and review-history UI.
-- Cross-source concept mastery analytics and workload forecasting.
+- LLM-based autonomous semantic short-answer grading.
+- Generated clinical vignettes.
 
 ## Definition Of Done For The Kernel
 

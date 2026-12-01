@@ -17,7 +17,6 @@ import {
   normalizeLimit,
   runWriteTransaction,
   writeReviewState,
-  type WritableDatabase,
 } from './shared';
 
 export async function getTestCards({
@@ -374,7 +373,20 @@ function parseQuestionSnapshot(value: string): TestQuestion[] {
           (
             candidate.type === 'multiple-choice' ||
             candidate.type === 'written-recall' ||
-            candidate.type === 'true-false'
+            candidate.type === 'true-false' ||
+            (candidate.type === 'select-all' &&
+              Array.isArray(candidate.correctOptionIds) &&
+              candidate.correctOptionIds.length > 0) ||
+            (candidate.type === 'sequencing' &&
+              Array.isArray(candidate.sequenceItems) &&
+              candidate.sequenceItems.length > 0 &&
+              Array.isArray(candidate.correctSequenceIds) &&
+              candidate.correctSequenceIds.length === candidate.sequenceItems.length) ||
+            (candidate.type === 'matching' &&
+              Array.isArray(candidate.matchingPairs) &&
+              candidate.matchingPairs.length > 0 &&
+              Array.isArray(candidate.matchingChoices) &&
+              candidate.matchingChoices.length === candidate.matchingPairs.length)
           ),
       );
     });

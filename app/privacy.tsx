@@ -1,0 +1,104 @@
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+
+import { useAuth } from '@/auth';
+import { AppButton } from '@/components/AppButton';
+import { AppShell } from '@/components/AppShell';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
+import { clearLocalLearningData } from '@/privacy/dataControls';
+import { getCloudPreferences, updateCloudPreferences } from '@/privacy/preferences';
+import { colors, fonts, radii } from '@/theme/colors';
+
+type Preferences = Awaited<ReturnType<typeof getCloudPreferences>>;
+type CloudChoice = 'aiEnabled' | 'nativeExtractionEnabled' | 'reauthorize';
+
+export default function PrivacyScreen() {
+  const { session, sessionReady } = useAuth();
+  const subject = session?.user.id ?? null;
+  const [preferences, setPreferences] = useState<Preferences | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [choice, setChoice] = useState<CloudChoice | null>(null);
+  const [eraseText, setEraseText] = useState('');
+  const [confirmErase, setConfirmErase] = useState(false);
+  const lock = useRef(false);
+  const authorizationSubject = useRef<string | null>(subject);
+  const requestChoice = (next: CloudChoice) => { authorizationSubject.current = subject; setChoice(next); };
+  const focused = useRef(false);
+  const reload = useCallback(async () => {
+    try { const value = await getCloudPreferences(); if (focused.current) { setPreferences(value); setError(null); } }
+    catch { if (focused.current) setError('Privacy settings could not be loaded. Cloud access remains blocked until settings are available.'); }
+  }, []);
+  useFocusEffect(useCallback(() => { focused.current = true; void reload(); return () => { focused.current = false; }; }, [reload]));
+
+  async function save(patch: Partial<Preferences>) {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError(null);
+    try { setPreferences(await updateCloudPreferences(patch)); setChoice(null); }
+    catch { setError('Privacy setting was not saved. Please try again.'); }
+    finally { lock.current = false; setBusy(false); }
+  }
+  function authorize() {
+    if (authorizationSubject.current !== subject) { setChoice(null); setError('Your account changed. Review cloud authorization again.'); return; }
+    void save({ ...(choice === 'aiEnabled' ? { aiEnabled: true } : {}), ...(choice === 'nativeExtractionEnabled' ? { nativeExtractionEnabled: true } : {}), authorizedSubject: subject });
+  }
+  async function erase() {
+    if (lock.current || eraseText !== 'ERASE') return;
+    lock.current = true; setBusy(true); setError(null);
+    try { await clearLocalLearningData(); setConfirmErase(false); setEraseText(''); router.replace('/'); }
+    catch { setError('Device erasure did not finish. Keep any existing backup and try again.'); setConfirmErase(false); }
+    finally { lock.current = false; setBusy(false); }
+  }
+
+  if (!preferences && error) return <ErrorState message={error} onRetry={() => void reload()} />;
+  if (!preferences) return <LoadingState label="Loading privacy settings" />;
+  const accountChanged = preferences.authorizedSubject !== subject && (preferences.aiEnabled || preferences.nativeExtractionEnabled);
+  return <AppShell active="more"><ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <Text accessibilityRole="header" style={styles.title}>Privacy and data</Text>
+    <LoadErrorNotice message={error} onRetry={() => void reload()} />
+    <View style={styles.card}>
+      <Text style={styles.heading}>This device owns the local library</Text>
+      <Text style={styles.body}>Signing in does not create a private library or sync study progress. Anyone using this Barion installation can access its cards and saved conversations. Signing out keeps the local library.</Text>
+      <Text style={styles.body}>Current account: {session?.user.email ?? 'not signed in'}. Review cloud permissions before sending material from a shared device.</Text>
+      {accountChanged ? <>
+        <Text accessibilityRole="alert" style={styles.warning}>Cloud permissions belong to a different account context. Transmission is paused. Review who owns the material before authorizing this account.</Text>
+        <AppButton label="Review cloud authorization for this account" disabled={busy} onPress={() => requestChoice('reauthorize')} />
+      </> : null}
+    </View>
+    <View style={styles.card}>
+      <Text style={styles.heading}>Choose what leaves this device</Text>
+      <Text style={styles.body}>Cloud options start off. Local study and text extraction stay available. Do not upload identifiable patient information or material you are not authorized to share.</Text>
+      <View style={styles.toggle}><Text style={styles.toggleLabel}>Cloud AI generation and Bari chat</Text><Switch accessibilityLabel="Cloud AI generation and Bari chat" disabled={busy || !sessionReady} value={preferences.aiEnabled} onValueChange={(enabled) => enabled ? requestChoice('aiEnabled') : void save({ aiEnabled: false })} /></View>
+      <Text style={styles.body}>When enabled, selected source text, questions and recent chat history may be sent to the configured AI gateway and its model provider. Generated answers are study aids, not clinical verification.</Text>
+      <View style={styles.toggle}><Text style={styles.toggleLabel}>Mobile PDF extraction service</Text><Switch accessibilityLabel="Mobile PDF extraction service" disabled={busy || !sessionReady} value={preferences.nativeExtractionEnabled} onValueChange={(enabled) => enabled ? requestChoice('nativeExtractionEnabled') : void save({ nativeExtractionEnabled: false })} /></View>
+      <Text style={styles.body}>Mobile PDF extraction sends the selected PDF to the configured extraction service. Web PDF extraction runs locally. Disabling a cloud option blocks new work; a request already received by a server may finish.</Text>
+    </View>
+    <View style={styles.card}>
+      <Text style={styles.heading}>Backups and saved conversations</Text>
+      <Text style={styles.body}>Learning backups contain readable study text, answers, progress and saved chat. Keep exported files private. Original documents and copies saved outside Barion are not removed by device erasure.</Text>
+      <AppButton variant="secondary" label="Open data and backup" onPress={() => router.push('/data')} />
+      <Text style={styles.body}>Use Clear chat inside Bari to delete that saved conversation from this device. This does not retract requests already sent to a provider.</Text>
+    </View>
+    <View style={styles.card}>
+      <Text style={styles.heading}>Erase this device&apos;s study library</Text>
+      <Text style={styles.body}>Create and verify a backup first. Device erasure permanently removes local study data and saved conversations. It does not delete your cloud account or exported copies.</Text>
+      <TextInput accessibilityLabel="Type ERASE to enable local data erasure" value={eraseText} onChangeText={setEraseText} autoCapitalize="characters" autoCorrect={false} editable={!busy} placeholder="Type ERASE" style={styles.input} />
+      <AppButton variant="danger" label="Erase local study data" disabled={busy || eraseText !== 'ERASE'} onPress={() => setConfirmErase(true)} />
+    </View>
+    <ConfirmDialog visible={choice !== null} title="Allow cloud transmission?" eyebrow="CLOUD PRIVACY" icon="cloud-upload-outline" confirmIcon="checkmark" confirmLabel="Allow selected cloud option" body="Only continue if you are authorized to send this device's study material. Cloud AI can receive source text and chat; mobile extraction receives PDF files. This permission binds to the current account context. Signing in does not isolate the local library." busy={busy} busyLabel="Saving permission" onCancel={() => { if (!busy) setChoice(null); }} onConfirm={authorize} />
+    <ConfirmDialog visible={confirmErase} title="Permanently erase local study data?" confirmLabel="Erase this device's data" body="Local cards, notes, progress and saved conversations will be erased. This cannot be undone without your own backup. Cloud accounts and exported copies remain." busy={busy} busyLabel="Erasing local data" onCancel={() => { if (!busy) setConfirmErase(false); }} onConfirm={() => void erase()} />
+  </ScrollView></AppShell>;
+}
+const styles = StyleSheet.create({
+  container: { padding: 18, paddingBottom: 48, gap: 18, maxWidth: 860, width: '100%', marginHorizontal: 'auto', minWidth: 0 },
+  title: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 26 },
+  heading: { color: colors.ink, fontFamily: fonts.bold, fontSize: 18 },
+  card: { padding: 18, gap: 14, backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.line, minWidth: 0, width: '100%' },
+  body: { color: colors.muted, fontFamily: fonts.regular, fontSize: 14, lineHeight: 22 },
+  warning: { color: colors.red, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 22 },
+  toggle: { flexDirection: 'row', alignItems: 'center', gap: 14, minWidth: 0 },
+  toggleLabel: { flex: 1, minWidth: 0, color: colors.ink, fontFamily: fonts.bold, fontSize: 14 },
+  input: { minHeight: 48, minWidth: 0, width: '100%', padding: 14, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.line, color: colors.ink },
+});

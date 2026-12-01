@@ -7,6 +7,11 @@ import {
 import type { PublicGatewayConfig } from '@/ai/config';
 import type { StudyCard } from '@/domain/types';
 
+jest.mock('@/privacy/preferences', () => ({
+  cloudTransmissionAllowed: jest.fn(async () => true),
+  requireCloudTransmission: jest.fn(async () => undefined),
+}));
+
 describe('Bari Chat Client', () => {
   const baseConfig: PublicGatewayConfig = {
     gatewayUrl: 'http://gateway.test',

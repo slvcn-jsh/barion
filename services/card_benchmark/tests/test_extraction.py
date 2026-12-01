@@ -36,3 +36,21 @@ def test_blank_pdf_page_is_returned_as_diagnostic_record(tmp_path):
     assert len(pages) == 1
     assert pages[0].text == ""
     assert "missing_selectable_text" in pages[0].extractionWarnings
+
+
+def test_multi_column_pdf_extracts_in_reading_order(tmp_path):
+    path = tmp_path / "two_col.pdf"
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    # Left column at x in [40, 260]
+    page.insert_textbox(pymupdf.Rect(40, 50, 260, 200), "Left column heading.\nLeft column detail.")
+    # Right column at x in [320, 560]
+    page.insert_textbox(pymupdf.Rect(320, 50, 560, 200), "Right column heading.\nRight column detail.")
+    document.save(path)
+    document.close()
+
+    page_count, pages = extract_source_pages(path)
+    assert page_count == 1
+    assert "multi_column_ambiguity" in pages[0].extractionWarnings
+    text = pages[0].text
+    assert text.index("Left column detail.") < text.index("Right column heading.")

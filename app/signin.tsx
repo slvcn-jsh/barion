@@ -25,7 +25,7 @@ const isAuthConfigured = (): boolean => {
 };
 
 export default function SignInScreen() {
-  const { session, sessionReady } = useAuth();
+  const { session, sessionReady, passwordRecovery } = useAuth();
   const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -39,10 +39,10 @@ export default function SignInScreen() {
 
   // Already signed in — bounce to home
   useEffect(() => {
-    if (sessionReady && session) {
+    if (sessionReady && session && !passwordRecovery) {
       router.replace('/');
     }
-  }, [session, sessionReady]);
+  }, [session, sessionReady, passwordRecovery]);
 
   function switchMode(next: AuthMode) {
     setMode(next);
@@ -54,7 +54,7 @@ export default function SignInScreen() {
     if (!isAuthConfigured()) {
       setError(
         'Authentication is not configured. This feature requires Supabase credentials. ' +
-        'You can still use all offline features including AI card generation.'
+        'Your local library, extractive cards, and study sessions remain available offline.'
       );
       return;
     }
@@ -160,9 +160,9 @@ export default function SignInScreen() {
             </Text>
             <Text style={styles.body}>
               {mode === 'signin'
-                ? 'Access AI card generation and sync your study progress.'
+                ? 'Sign in for authenticated cloud AI when the service is configured. Study data stays on this device.'
                 : mode === 'signup'
-                ? 'Sign up to enable smart grounded AI card generation.'
+                ? 'Create an account for configured cloud services. Cross-device library sync is not available.'
                 : 'Enter your email and we will send a password reset link.'}
             </Text>
           </View>
@@ -282,8 +282,7 @@ export default function SignInScreen() {
           )}
 
           <Text style={styles.hint}>
-            Study data and AI card generation work offline. Sign in is optional
-            and only needed for future cloud sync features.
+            Local study and source-extracted cards work offline. Gemini generation requires a configured online gateway. Signing in does not sync your library.
           </Text>
         </View>
       </ScrollView>

@@ -31,6 +31,11 @@ def run_evaluator_calibration(
     if payload.get("fixtureVersion") != CALIBRATION_VERSION:
         raise ValueError(f"Unsupported evaluator calibration fixture version: {payload.get('fixtureVersion')!r}.")
     cases = validate_evaluator_fixture(payload, require_labels=True)
+    label_review = payload.get("labelReview")
+    if isinstance(label_review, dict) and label_review.get("reviewerType") == "AI_EXPERT_PROVISIONAL":
+        raise ValueError(
+            "AI provisional labels cannot enter human-authorized evaluator calibration."
+        )
     if is_model_generated_fixture(payload):
         authorization = label_review_authorization(payload, cases, allowed_labels=LABELS)
         if not authorization["eligible"]:

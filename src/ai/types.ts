@@ -14,7 +14,7 @@ export type CardGenerationInput = {
   sourceTitle: string;
   segments: SourceContext[];
   maxCandidates: number;
-  conceptTargets?: Array<{
+  conceptTargets?: {
     id: string;
     term: string;
     detail: string;
@@ -25,7 +25,7 @@ export type CardGenerationInput = {
     targetType: 'named-concept' | 'section' | 'myth' | 'safety';
     frontStyle: 'term' | 'question';
     primary: true;
-  }>;
+  }[];
 };
 
 export type ProviderGenerationRequest = {
@@ -164,7 +164,7 @@ export type BariChatResponsePayload = {
   message: string;
   citations: BariCitation[];
   evidence: BariChatSourceSegment[];
-  actions?: Array<Record<string, unknown>>;
+  actions?: Record<string, unknown>[];
   warnings?: string[];
   generation: BariGenerationInfo;
 };

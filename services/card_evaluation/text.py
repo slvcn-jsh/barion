@@ -7,9 +7,20 @@ from typing import Any
 
 TOKEN = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)?", re.I)
 STOP = frozenset(
-    "a an and are as at be been by can did do does for from had has have how in into is it its of on or "
-    "that the their this to was were what when where which who why with".split()
+    "a across after all along also an and are as at be been before between both by can did do does "
+    "during each for from had has have how in into involves is it its keep keeps of on or such that "
+    "the their this through to was were what when where which while who why with within".split()
 )
+
+
+def stem_token(token: str) -> str:
+    t = token.lower()
+    if t == "loss":
+        return "los"
+    for suffix in ("ing", "tion", "ment", "es", "ed", "s", "e"):
+        if t.endswith(suffix) and len(t) - len(suffix) >= 3:
+            return t[:-len(suffix)]
+    return t
 
 
 def tokens(text: str) -> list[str]:

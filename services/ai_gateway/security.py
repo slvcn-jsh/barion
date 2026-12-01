@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hmac
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from time import monotonic
 from typing import Protocol
@@ -88,19 +88,81 @@ class SupabaseJWTAuthenticator:
 
 
 class InMemoryRateLimiter:
-    def __init__(self, limit: int = 30, window_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        limit: int = 30,
+        window_seconds: int = 60,
+        max_identities: int = 10_000,
+        daily_limit: int | None = None,
+        daily_window_seconds: int = 86_400,
+    ) -> None:
+        if min(limit, window_seconds, max_identities) < 1:
+            raise ValueError("Rate-limit bounds must be positive.")
+        if daily_limit is not None and min(daily_limit, daily_window_seconds) < 1:
+            raise ValueError("Daily rate-limit bounds must be positive.")
         self.limit = limit
         self.window_seconds = window_seconds
-        self._requests: dict[str, deque[float]] = defaultdict(deque)
+        self.max_identities = max_identities
+        self.daily_limit = daily_limit
+        self.daily_window_seconds = daily_window_seconds
+        self._requests: OrderedDict[str, deque[float]] = OrderedDict()
+        self._daily_requests: OrderedDict[str, deque[float]] = OrderedDict()
 
     def check(self, key: str) -> None:
         now = monotonic()
-        timestamps = self._requests[key]
+        # Last-access ordering lets expired identity buckets leave memory without
+        # dropping live rate limits when an attacker fills the identity capacity.
+        while self._requests:
+            oldest_key, oldest = next(iter(self._requests.items()))
+            if oldest and oldest[-1] > now - self.window_seconds:
+                break
+            del self._requests[oldest_key]
+        timestamps = self._requests.get(key)
+        if timestamps is None:
+            if len(self._requests) >= self.max_identities:
+                raise GatewayError("rate_limited", "Gateway rate-limit capacity reached.", 429, True)
+            timestamps = self._requests[key] = deque()
         while timestamps and timestamps[0] <= now - self.window_seconds:
             timestamps.popleft()
         if len(timestamps) >= self.limit:
-            raise GatewayError("rate_limited", "Gateway request limit reached.", 429, True)
+            retry_after = max(1, int(self.window_seconds - (now - timestamps[0])) + 1)
+            raise GatewayError(
+                "rate_limited",
+                "Gateway request limit reached.",
+                429,
+                True,
+                diagnostics={"retryAfterSeconds": retry_after},
+            )
+
+        daily_timestamps: deque[float] | None = None
+        if self.daily_limit is not None:
+            while self._daily_requests:
+                oldest_key, oldest = next(iter(self._daily_requests.items()))
+                if oldest and oldest[-1] > now - self.daily_window_seconds:
+                    break
+                del self._daily_requests[oldest_key]
+            daily_timestamps = self._daily_requests.get(key)
+            if daily_timestamps is None:
+                if len(self._daily_requests) >= self.max_identities:
+                    raise GatewayError("rate_limited", "Daily rate-limit capacity reached.", 429, True)
+                daily_timestamps = self._daily_requests[key] = deque()
+            while daily_timestamps and daily_timestamps[0] <= now - self.daily_window_seconds:
+                daily_timestamps.popleft()
+            if len(daily_timestamps) >= self.daily_limit:
+                retry_after = max(1, int(self.daily_window_seconds - (now - daily_timestamps[0])) + 1)
+                raise GatewayError(
+                    "rate_limited",
+                    "Daily AI request limit reached.",
+                    429,
+                    True,
+                    diagnostics={"retryAfterSeconds": retry_after},
+                )
+
         timestamps.append(now)
+        self._requests.move_to_end(key)
+        if daily_timestamps is not None:
+            daily_timestamps.append(now)
+            self._daily_requests.move_to_end(key)
 
 
 def require_gateway_identity(authenticator: GatewayAuthenticator):

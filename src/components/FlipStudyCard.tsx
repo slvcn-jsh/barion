@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { EvidenceDisplay, ReviewStyle, StudyCard } from '@/domain/types';
+import { useReducedMotion } from '@/hooks/useScreenActivity';
 import { SourceProvenance } from '@/components/SourceProvenance';
 import { StructuredAnswer } from '@/components/StructuredAnswer';
 import { colors, fonts, radii } from '@/theme/colors';
@@ -15,17 +16,30 @@ type Props = {
   onFlip: () => void;
 };
 
-export function FlipStudyCard({ card, revealed, onFlip }: Props) {
+export function getStudyCardRevealAccessibility(prompt: string, revealed: boolean) {
+  return {
+    accessibilityHint: 'Reveals the answer for this study card',
+    accessibilityLabel: `Reveal answer: ${prompt}`,
+    accessibilityRole: 'button' as const,
+    accessibilityState: { expanded: revealed },
+  };
+}
+
+export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compact' }: Props) {
+  const reducedMotion = useReducedMotion();
   const flip = useRef(new Animated.Value(revealed ? 1 : 0)).current;
 
   useEffect(() => {
-    Animated.spring(flip, {
+    if (reducedMotion) { flip.stopAnimation(); flip.setValue(revealed ? 1 : 0); return; }
+    const animation = Animated.spring(flip, {
       friction: 9,
       tension: 68,
       toValue: revealed ? 1 : 0,
       useNativeDriver: Platform.OS !== 'web',
-    }).start();
-  }, [flip, revealed]);
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [flip, revealed, reducedMotion]);
 
   const frontRotate = flip.interpolate({
     inputRange: [0, 1],
@@ -59,7 +73,11 @@ export function FlipStudyCard({ card, revealed, onFlip }: Props) {
             },
           ]}
         >
-          <Pressable accessibilityRole="button" accessibilityLabel="Flip to reveal answer" onPress={onFlip} style={styles.cardInnerPressable}>
+            <Pressable
+              {...getStudyCardRevealAccessibility(card.prompt, revealed)}
+              onPress={onFlip}
+              style={styles.cardInnerPressable}
+            >
             <View style={styles.faceHeader}>
               <View style={styles.deckChip}>
                 <Ionicons name="albums-outline" size={17} color={colors.tealDark} />
@@ -104,13 +122,14 @@ export function FlipStudyCard({ card, revealed, onFlip }: Props) {
           </View>
 
           <ScrollView
+            accessibilityLabel="Study card answer"
             contentContainerStyle={styles.answerScrollContent}
             nestedScrollEnabled
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.answerContent}>
               <StructuredAnswer answer={card.answer} variant="study" />
-              <SourceProvenance evidence={card.evidence} />
+              <SourceProvenance key={`${card.id}:${evidenceDisplay}`} evidence={card.evidence} initialExpanded={evidenceDisplay === 'expanded'} />
             </View>
           </ScrollView>
         </Animated.View>

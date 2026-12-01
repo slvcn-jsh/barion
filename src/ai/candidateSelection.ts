@@ -12,7 +12,7 @@ export type CandidateDropReason = 'unsafe' | 'low-quality' | 'duplicate' | 'budg
 
 export type CandidateSelection = {
   selected: ScoredStudyCandidate[];
-  dropped: Array<ScoredStudyCandidate & { reason: CandidateDropReason }>;
+  dropped: (ScoredStudyCandidate & { reason: CandidateDropReason })[];
   maxCards: number;
 };
 

@@ -1,3 +1,15 @@
+import { createGatewayCardGenerationProvider } from '@/ai/gatewayProvider';
+import { generateGroundedCardsWithFallback } from '@/ai/generate';
+import type { CardGenerationInput, GroundedCardCandidate } from '@/ai/types';
+import { createSupabaseAccessTokenProvider } from '@/auth/sessionProvider';
+
+jest.mock('@/privacy/preferences', () => ({
+  cloudTransmissionAllowed: jest.fn(async () => true),
+  requireCloudTransmission: jest.fn(async () => undefined),
+}));
+
+jest.mock('expo-linking', () => ({ createURL: (path: string) => `barion://${path}` }));
+
 /**
  * Integration test for AI Card Generation pipeline with Supabase Auth:
  *   - Session restore -> Gateway token provider
@@ -52,11 +64,6 @@ jest.mock('@supabase/supabase-js', () => ({
 jest.mock('@/auth/supabaseClient', () => ({
   getSupabaseClient: () => mockSupabaseClient,
 }));
-
-import { createGatewayCardGenerationProvider } from '@/ai/gatewayProvider';
-import { generateGroundedCardsWithFallback } from '@/ai/generate';
-import type { CardGenerationInput, GroundedCardCandidate } from '@/ai/types';
-import { createSupabaseAccessTokenProvider, restoreSession } from '@/auth/sessionProvider';
 
 describe('AI Card Generation & Auth Integration', () => {
   const gatewayConfig = {

@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, Text, ViewStyle } from 'react-native';
 
 import { colors, fonts, radii } from '@/theme/colors';
@@ -13,6 +14,27 @@ type Props = {
   onPress: () => void;
 };
 
+export function getAppButtonAccessibilityState(disabled: boolean) {
+  return { disabled };
+}
+
+export function getAppButtonStyle(
+  variant: NonNullable<Props['variant']>,
+  disabled: boolean,
+  focused: boolean,
+  pressed: boolean,
+  style?: StyleProp<ViewStyle>,
+) {
+  return [
+    styles.base,
+    styles[variant],
+    disabled && styles.disabled,
+    focused && !disabled && (variant === 'primary' || variant === 'danger' ? styles.focusedOnDark : styles.focusedOnLight),
+    pressed && !disabled && styles.pressed,
+    style,
+  ];
+}
+
 export function AppButton({
   label,
   accessibilityLabel,
@@ -22,19 +44,18 @@ export function AppButton({
   style,
   onPress,
 }: Props) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
+      accessibilityState={getAppButtonAccessibilityState(disabled)}
       disabled={disabled}
+      onBlur={() => setFocused(false)}
+      onFocus={() => setFocused(true)}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.base,
-        styles[variant],
-        disabled && styles.disabled,
-        pressed && !disabled && styles.pressed,
-        style,
-      ]}
+      style={({ pressed }) => getAppButtonStyle(variant, disabled, focused, pressed, style)}
     >
       {icon ? (
         <Ionicons
@@ -68,17 +89,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     justifyContent: 'center',
+    maxWidth: '100%',
     minHeight: 48,
     paddingHorizontal: 18,
   },
   danger: {
-    backgroundColor: colors.coral,
+    backgroundColor: colors.red,
   },
   disabled: {
     opacity: 0.5,
   },
+  focusedOnDark: {
+    borderColor: colors.surface,
+    borderWidth: 2,
+  },
+  focusedOnLight: {
+    borderColor: colors.blueDark,
+    borderWidth: 2,
+  },
   label: {
     color: colors.ink,
+    flexShrink: 1,
     fontFamily: fonts.bold,
     fontSize: 15,
   },
@@ -90,7 +121,7 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.99 }],
   },
   primary: {
-    backgroundColor: colors.blue,
+    backgroundColor: colors.blueDark,
   },
   inverse: {
     backgroundColor: colors.surface,

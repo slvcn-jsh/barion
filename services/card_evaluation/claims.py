@@ -79,7 +79,7 @@ def classify_claim_type(text: str, location: SourceLocation, numbers: list[Numer
     lower = text.lower()
     if location == "question": return "question_presupposition"
     units = {number.unit for number in numbers}
-    if units & {"hour", "minute"} or re.search(r"\b(before|after|wait|timing)\b", lower): return "medication_timing"
+    if units & {"hour", "minute"} or re.search(r"\b(before|after|wait|timing|within)\b.*\b(dose|administer|medication|drug|disulfiram|lithium)\b|\b(dose|administer|medication|drug|disulfiram|lithium)\b.*\b(before|after|wait|timing|within)\b", lower): return "medication_timing"
     if units & {"day", "week", "month", "year"} or "duration" in lower: return "duration"
     if any("daily" in unit or unit == "frequency" for unit in units): return "frequency"
     if units & {"mg", "mg/day", "mcg", "g"}: return "dose"
@@ -127,7 +127,7 @@ def _is_factual(location: SourceLocation, text: str) -> bool:
         # Interrogatives request a fact; they do not assert one. Treating
         # yes/no wording as a claim made valid learner questions fail grounding.
         return False
-    if location == "learning_objective" and re.match(r"^(identify|explain|understand|recognize|recall|compare|contrast|define|differentiate)\b", text, re.I):
+    if location == "learning_objective" and re.match(r"^(identify|explain|understand|recognize|recall|compare|contrast|define|differentiate|describe|state|calculate|distinguish|list|summarize|characterize|determine|relate|interpret|apply|name|classify|demonstrate|discuss|evaluate|assess|analyze|illustrate|outline|review)\b", text, re.I):
         return False
     if location == "core_answer" and _meaningful_single_entity(text):
         return True

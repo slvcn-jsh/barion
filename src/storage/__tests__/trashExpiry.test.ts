@@ -1,7 +1,7 @@
-jest.mock('expo-sqlite', () => ({}));
-
 import { purgeExpiredTrashItems } from '@/storage/repositories/trashRepository';
 import type { WritableDatabase } from '@/storage/repositories/shared';
+
+jest.mock('expo-sqlite', () => ({}));
 
 describe('purgeExpiredTrashItems', () => {
   it('purges items older than 30 days and leaves fresh trash items intact', async () => {

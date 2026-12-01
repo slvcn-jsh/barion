@@ -1,0 +1,106 @@
+# Barion recovery and implementation results
+
+Date: 2026-12-01. Scope: owner-approved M0–M8 in [recovery plan](RECOVERY_AUDIT_AND_COMPLETION_PLAN_2026-12-01.md).
+
+The newer working copy was recovered and the local implementation is validated. Public release remains gated by production infrastructure, provider generation availability, real-device acceptance and independent medical review. This report supersedes the audit's pre-implementation status and historical readiness counts.
+
+## Recovery and reproducibility
+
+- Verified and restored 87 modified/new files from `C:\Users\salva\ansel`, anchored to Git base `7e83b70917ff68b68bb5eaacaa458b2f096795a7`. The original directory remains untouched.
+- Original recovery ZIP and hash manifest reside outside the workspace at `C:\Users\salva\orca\recovery\barion-2026-12-01`. A separate final implementation overlay preserves subsequent fixes. A verified `barion-base.bundle` preserves the required Git base/history for independent reconstruction. The bundle plus overlay reconstruct source; learner data/private configuration remain separate.
+- Restored private client/server configuration separately. Client dotenv contains only public client values. Provider secrets remain server-side and ignored by Git.
+- Private dotenv backup uses Windows DPAPI CurrentUser, with a verified restore helper that refuses overwrites. Recovery requires this Windows user/profile; it is not a portable secret backup. No credentials appear in this report or source archives.
+- Original uploaded documents, learner databases and private benchmark inputs require separate preservation. Application backup excludes uploaded file bytes. No live learner database was modified during verification.
+
+## Delivered changes by milestone
+
+| Milestone | Implemented | Remaining acceptance |
+| --- | --- | --- |
+| M0 Recovery | Reviewed/restored source overlay; separate private configuration; original and final source archives with hashes | Retain independent original-document and learner-data copies |
+| M1 Setup | Tested clean install; canonical setup guide; redacted dependency/config/health/auth preflight; correct service-owned dotenv; public Supabase key alias; safe missing-service states | Configure production Supabase, email redirects, service URLs and real account delivery |
+| M2 Dependencies and gates | Compatible SDK 57 patches; critical shell-quote update; reviewed URI decoder backport; corrected component/test isolation; ingestion, browser and export CI jobs; prototype scheduler tests separated; cleaned import-order and dead-code lint warnings | Review residual advisory metadata and 22 remaining warnings; execute hosted CI after authorized publication |
+| M3 Data correctness | Original-payload checksums for backup v1–4; consistent snapshot export; future-schema guard; transactional migration/undo; deterministic merge/history/memory/learning-state/mode-mastery reconciliation; frozen historical v1–v3 backup fixtures; reminder restore warnings and permission/partial-schedule tests; source-file ownership guard and matching-byte relink; runtime DB cycle removed | Fresh physical-device restoration and interruptions with disposable data |
+| M4 AI trust | Supported embedding model and exact Developer API wire format; explicit 768 dimensions/task types; finite-vector validation; bounded TTL cache and visible keyword fallback; exact complete source excerpts; pre-provider validation; bounded single deadlines/fallback reserves; quota/billing/truncation/safety classification; maintained bounded canary (`scripts/provider_canary.py`); per-batch checkpoint recovery; protected subprocess ingestion | Restore reliable live chat/generation availability across both primary and fallback models; deployed auth/limits/observability |
+| M5 Account and interactions | Account-bound single-use password recovery; duplicate/late callback and account-switch protection; isolated recovery client; fail-closed device-owned cloud consent (`app/privacy.tsx`) and local erasure (`clearLocalLearningData`); chat abort-on-close, save-retry without regenerating, context epochs/send lock; held-candidate review counts (`app/candidates/[id].tsx`); serialized profile/reminders; evidence setting | Real Supabase email/PKCE/redirect tests; physical reminder permission/replacement tests |
+| M6 UX and performance | Compact layout fixes; default/320px browser acceptance with 8-route zero-overflow check; modal focus scopes (`ConfirmDialog`, paste notes, Bari chat, restore dialog); focus/background polling guards; bounded source/library/class pagination; hidden/reduced-motion animation behavior; genuine component rendering tests | Real-device screen readers, large text/tablet/landscape; agreed device measurements and numeric budgets |
+| M7 Release candidate | Fresh Android prebuild; bounded Gradle/Ninja debug and release build commands (`scripts/build-native-release.ps1`); root-context non-root service Dockerfiles; protected production configuration and deployment instructions | Docker build/scan, deployment, production signing, physical devices, hosted SQLite headers and operational monitoring |
+| M8 Evaluation and evidence | Governed preflight; frozen replay; evaluator calibration; current setup/scope/security/data/readiness documentation | Independent learner and clinical/education review, adjudication and owner-selected acceptance thresholds |
+| Post-V1 Library Tools, Analytics & Rich Recall | Card tags/tag browser, transactional move-to-deck, duplicate inspector, review-history & approved-card revision restore (SQLite schema v29, backup v5); pure FSRS mastery analytics & 7/14-day workload forecast (`app/analytics.tsx`); local advisory short-answer concept comparison + `select-all`, `sequencing`, and `matching` Test Mode formats (`app/test.tsx`, `app/study.tsx`) | Real-device learner validation; clinical/educational review of structured item heuristics |
+| Milestone D Public Vercel & Cloud AI Hardening | Added `vercel.json` (COOP/COEP SQLite isolation headers, security headers, SPA fallback), `render.yaml` backend Docker blueprint, `scripts/verify-production-deploy.js` (`npm run deploy:verify`), and `docs/deployment/DEPLOY-VERCEL-PUBLIC.md`; fail-closed production env checks in `ai_gateway` and `ingestion_api` (Supabase JWT required, explicit HTTPS origins only, per-user daily quota + 429 `Retry-After`, `nosniff`/`no-store` headers); `src/ai/cloudReadiness.ts` UX banners in `BariChatModal.tsx` and `app/source/[id].tsx` | Provision live Supabase + hosted Python services + Vercel envs and run `deploy:verify --web-url ... --gateway-url ... --ingestion-url ...` |
+| Milestone E Docker + Vercel Parity & CI Workflows | Hardened `services/ai_gateway/Dockerfile` & `services/ingestion_api/Dockerfile` (`HEALTHCHECK`, `${PORT:-8080}`, UID `10001`), added root `docker-compose.yml`, created `scripts/verify-vercel-dist.js` (`npm run test:vercel-dist`) proving static `dist/` export loads in Chromium with `crossOriginIsolated: true` and HTTP 200 SPA deep links, and added `docker-containers` + `.github/workflows/live-deploy-verify.yml` CI workflows | Run `docker-containers` in GitHub Actions (since host Docker Desktop daemon is offline) and execute `live-deploy-verify.yml` after live hosting is provisioned |
+
+## Correctness and security details
+
+Backup checksums are checked against the original serialized version before normalization. Export reads a single SQLite snapshot. Undo/reconciliation run atomically, reject conflicting history and preserve monotonic reverts. Disposable real SQLite tests cover rollback, duplicate operations and event/memory agreement. The production `ts-fsrs` scheduler remains in place; a narrow replay correction preserves failed-practice timing.
+
+Strict chat only returns validated complete source excerpts with resolved citations. Missing source support is declined before generation. Negation, conditions, decimals and partial fragments have regression coverage. Grounding establishes source support, not clinical truth.
+
+Ingestion restricts unauthenticated development to loopback. Production requires Supabase JWT verification. Body/upload/page/text/concurrency/deadline limits and killable PDF subprocesses bound local processing. In-memory conversation and rate-limit state is bounded; multi-instance quotas and durable infrastructure controls remain deployment work.
+
+Expo-compatible updates remove the critical shell-quote advisory. `npm audit --omit=dev` still reports **3 high and 3 moderate entries**, with **0 critical**. High URI-decoder entries retain their original version metadata while executing a hash-checked upstream MIT fix adapted to CommonJS. Installation fails on unexpected dependency bytes/version. Tests exercise the actual query-string consumer, including bounded adversarial malformed input. See [security maintenance](../development/dependency-security.md). No advisory suppression, forced framework downgrade or container/Python vulnerability-scan pass is claimed.
+
+## Current verification
+
+Local evidence resides under ignored `tmp/implementation-2026-12-01/`. Command output is retained there; source archives exclude those logs and private inputs.
+
+| Check | Actual result | Evidence |
+| --- | --- | --- |
+| Clean `npm ci` with postinstall | Pass; backport applied | `clean-install.txt`, `local-verification.json` |
+| TypeScript | Pass (`tsc --noEmit`: 0 errors) | Local `npm run check` |
+| ESLint | 0 errors, 22 warnings | Local `npm run check` |
+| Node launcher/security/deploy tests | 15 pass | Local `npm run test:scripts` |
+| Setup preflight | Pass (10 pass; optional `supabase-client` warning) | Local `npm run setup:check` |
+| Full Jest | 72 suites, 407 tests pass | Local `npm run check` |
+| Full Python, all four service areas | 352 pass, 2 artifact-dependent skips | Local `npm run test:services` |
+| Default browser acceptance (390×844) | 15/15 pass (incl. 10-route zero-overflow, modal focus, library tools & rich Test Mode) | Local `npm run test:e2e` |
+| 320×700 browser acceptance | 15/15 pass (incl. 10-route zero-overflow) | Local `npm run test:e2e` |
+| Mocked AI fallback/persistence | 4/4 pass (local-only block + 60-candidate persistence) | Local `npm run test:e2e:ai-fallback` |
+| Expo SDK compatibility | Pass | `compatibility-verified.txt` |
+| Production web export, deploy verify & static `dist/` Chromium proof | Pass (`dist/`, `vercel.json`, `render.yaml`, 0 leaked secrets across 8 files; `crossOriginIsolated: true`, 7 direct SPA routes HTTP 200) | Local `npm run export:web && npm run deploy:verify && npm run test:vercel-dist` |
+| Private-value scan of exported web bundle | Provider key absent; gateway token absent (0 hits) | Local export boundary scan |
+| Gateway health and auth-check | Both HTTP 200 with restored local configuration | `gateway-smoke.json` |
+| Workflow syntax/npm references | YAML parsed; referenced scripts exist | Local Node validation |
+| Fresh native prebuild | Pass | `native-prebuild-final.txt` |
+| Native debug build | Pass: fresh prebuild plus arm64 debug assembly, 12m44s | `android-assemble-pooled.txt`, `native-build-result.json` |
+| Bounded release script syntax | Pass (`scripts/build-native-release.ps1` parsed clean; APK assembly requires production signing) | PowerShell AST check |
+| Physical-device preflight | `BLOCKED_NO_DEVICE` | `native-device-final.txt` |
+| Container build/runtime | Unverified: Docker engine pipe unavailable | Docker CLI present; daemon offline |
+
+The debug APK SHA-256 is `52e770f170ad249eb58a789263156638dd44a3d5d9f8b56e46dd395af4c1b40d`. This development-client artifact proves compilation/packaging only. The scoped native CMake pool was verified at depth 1. SDK XML/deprecation warnings remain nonfatal; they are not suppressed.
+
+The two Python skips (`services/card_benchmark/tests/test_phase5_run.py` for unavailable canonical Phase 4 run and `services/card_benchmark/tests/test_verifier_forensics.py` for unavailable frozen local benchmark artifacts) preserve their explicit skip boundaries; assertions were not weakened. Earlier overlapping Gradle/Jest runs exhausted host memory; JavaScript and browser acceptance pipelines ran sequentially and passed unchanged timeouts. Android assembly now additionally caps Ninja compilation/linking in both debug and release scripts, because Gradle workers alone do not constrain CMake subprocesses.
+
+Gitleaks scanned ~6.70 MB across tracked and unignored workspace files with redaction (`tmp/gitleaks-latest.json`): two findings — the existing synthetic provider-key fixture at `services/ai_gateway/tests/test_gateway.py:878` and the skill doc placeholder `mockToken` at `.agents/skills/write-a-test/references/advanced/authentication-flows.md:46`. No real credential finding was identified. Export scanning compares actual private values without printing them.
+
+## Gemini connection: observed results
+
+The restored API key can read the model catalog: **HTTP 200**, 65 listed models. Configured `gemini-3.8-flash`, `gemini-3.5-flash-lite` and `gemini-embedding-001` are visible. Catalog access does not prove billing tier or sustained inference availability.
+
+Two bounded synthetic canary runs via `scripts/provider_canary.py` exhausted the cumulative 8-request proof ledger (`8 / 8` reserved):
+
+1. Run 1 (`--operation all --max-requests 4`, `tmp/provider-canary-report.json`):
+   - **Card generation succeeded:** `gemini-3.8-flash` returned HTTP `200` in `2859 ms` with `1` candidate (`publicationCounts: {"PUBLISH": 1}`, `833` input / `86` output tokens).
+   - **Bari chat:** timed out once and received two HTTP `503` responses on `gemini-3.8-flash`, then stopped at the 4-request per-run cap (`canary_budget_exhausted`, `26032 ms`) when failing over to `gemini-3.5-flash-lite`.
+2. Run 2 (`--operation chat --max-requests 4`, `tmp/provider-canary-chat-report.json`):
+   - **Bari chat failover path exercised end-to-end:** `gemini-3.8-flash` returned HTTP `503 UNAVAILABLE` on all 3 primary attempts, failed over cleanly to `gemini-3.5-flash-lite`, which also returned HTTP `503 UNAVAILABLE` (`errorCategory: provider_unavailable`, `elapsedMs: 10469`, `latencyMs: 23328`).
+
+Live embedding was previously verified after correcting the Developer API batch wire shape to top-level `outputDimensionality` and `taskType` (**768 dimensions, readiness ready, 937 ms**). Only authored synthetic content was sent; no learner documents or broad benchmark inference were submitted. Sustained chat availability and billing tier remain unverified upstream.
+
+## Evaluation limits
+
+- Authorized source preflight: **10/10 ready**, zero blockers.
+- Frozen baseline replay: **37/126 concept matches (0.2937)**. These are historical outputs and an automated matcher, not fresh model generation or clinical accuracy.
+- Frozen project-authored calibration: **10 cases, 0.9 accuracy, zero false acceptances, one false rejection**. This small set has no independent human truth labels.
+- Independent target-learner and clinical/education reviews remain required. Keep provisional labels separate, adjudicate disagreements and select thresholds before scoring a release candidate. No fine-tuning or automatic promotion was performed.
+
+## Remaining release work, in dependency order
+
+1. Complete real Supabase configuration and email callback acceptance; confirm deployed generation/chat quota/access and bounded successful canaries. Preserve server-only secrets and exact origins.
+2. Build/scan the prepared images when Docker is available; review production quotas, timeouts, TLS, JWT settings and transient-state retention. Select monitoring and confirm redaction/alerts. Deployment and paid resources require separate authorization.
+3. Install a fresh candidate on real target devices. Record cold/warm/offline restart, import, interruption, study/undo, backup/restore, reminders, keyboard/safe areas, large text and screen-reader behavior. Derive performance budgets from those same fixtures/devices.
+4. Verify production signing, hosted web isolation headers and HTTPS routes, then exercise staged rollout/rollback with a preserved learner backup. Native debug compilation alone does not satisfy this gate.
+5. Complete independent medical review and adjudication; publish only claims supported by the resulting evidence. Confirm privacy/support/retention wording against the actual chosen infrastructure.
+
+Cloud sync, account-separated local libraries, OCR, shared decks and fine-tuning remain outside this local-first completion scope. No commit, push, deployment, production signing, cloud provisioning or public release occurred.
+
+Start development using [setup instructions](../development/setup.md). Current release decision lives in [production readiness](PRODUCTION_READINESS_REPORT.md).

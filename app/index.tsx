@@ -8,7 +8,7 @@ import { AppShell } from '@/components/AppShell';
 import { BariMascot } from '@/components/BariMascot';
 import { BariChatModal } from '@/components/BariChatModal';
 import { BrandMark } from '@/components/BrandMark';
-import { LoadingState } from '@/components/ScreenState';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import type { DailyPlan, Dashboard, DeckSummary, StudyProfile } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
 import { getDailyPlan, getDashboard, getStudyProfile } from '@/storage/repository';
@@ -19,6 +19,8 @@ export default function HomeScreen() {
   const [dailyPlan, setDailyPlan] = useState<DailyPlan | null>(null);
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const [bariChatOpen, setBariChatOpen] = useState(false);
 
   useFocusEffect(
@@ -34,6 +36,7 @@ export default function HomeScreen() {
           getDailyPlan(),
         ]);
         if (active) {
+          setLoadError(null);
           setDashboard(nextDashboard);
           setProfile(nextProfile);
           setDailyPlan(nextPlan);
@@ -41,14 +44,15 @@ export default function HomeScreen() {
         }
       }
 
-      void refresh();
+      void refresh().catch(() => { if (active) { setLoadError('Your study workspace could not be loaded.'); setLoading(false); } });
       return () => {
         active = false;
       };
-    }, []),
+    }, [reload]),
   );
 
-  if (loading || !dashboard || !dailyPlan || !profile) {
+  if (loadError && !dashboard) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
+  if ((loading && !dashboard) || !dashboard || !dailyPlan || !profile) {
     return <LoadingState label="Preparing your study workspace" />;
   }
 
@@ -60,6 +64,7 @@ export default function HomeScreen() {
   return (
     <AppShell active="today">
       <ScrollView contentContainerStyle={styles.container}>
+        <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
         {/* Study Hero */}
         <View style={styles.hero}>
           <View style={styles.heroHeader}>
@@ -409,10 +414,12 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     borderRadius: radii.md,
     borderWidth: 1,
-    flex: 1,
+    flexBasis: 200,
     flexDirection: 'row',
+    flexGrow: 1,
     gap: 12,
-    minWidth: 240,
+    maxWidth: '100%',
+    minWidth: 0,
     padding: 14,
   },
   quickLinkBody: {

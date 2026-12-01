@@ -1,5 +1,6 @@
 import { SourceActionRequiredError, type ExtractedPage, type SourceAssetInput } from './types';
 import { structurePdfText, type PdfLayoutTextItem } from './pdfLayout';
+import { readPersistedSourceBytes } from '@/storage/files';
 
 const MAX_PDF_BYTES = 30 * 1024 * 1024;
 const MAX_PDF_PAGES = 160;
@@ -26,6 +27,7 @@ export async function readSourceAsset(asset: SourceAssetInput): Promise<Extracte
 
 async function readBytes(asset: SourceAssetInput) {
   try {
+    if (asset.uri.startsWith('browser-source://')) return await readPersistedSourceBytes(asset.uri);
     if (asset.file) {
       return await asset.file.arrayBuffer();
     }

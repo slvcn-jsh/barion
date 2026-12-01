@@ -60,7 +60,7 @@ npm run web
 
 Local gateway launcher loads `services/ai_gateway/.env` with priority over stale parent-shell values. This prevents an older `GEMINI_API_KEY` from silently shadowing current service key. Restart gateway after changing provider secrets. Production must start Uvicorn directly and use deployment-managed environment values.
 
-Physical devices must use gateway machine's LAN address. Production gateway URL must use HTTPS.
+Physical devices need an HTTPS gateway/tunnel or explicit local port routing such as Android `adb reverse`. The client rejects LAN HTTP addresses. Production gateway URL must use HTTPS.
 
 Gemini calls retry bounded transient failures: HTTP 429/500/502/503/504, timeouts, and transport errors. Recommended local settings use 3 total attempts, 20 seconds per provider attempt, full-jitter exponential delays capped at 16 seconds, and a 120-second Expo gateway deadline. Provider `Retry-After`/`RetryInfo.retryDelay` hints remain capped at same maximum. Authentication and invalid-request failures are not retried.
 
@@ -73,9 +73,19 @@ Card generation and Bari Chat resolve independent effective task policies. `BARI
 - `GET /v1/health`: dependency status without credentials.
 - `GET /v1/auth-check`: verifies configured gateway bearer credentials without invoking provider generation.
 - `POST /v1/card-generation`: authenticated structured generation; gateway derives trusted spans, extracts atomic claims, grounds them against supplied source segments, routes selective medical verification, applies PUBLISH/SANITIZE/REVIEW/REJECT policy, and returns claim-level evaluation metadata. Sanitized candidates are fully reevaluated before publication.
-- `POST /v1/bari/chat`: authenticated source-strict foundation. AI chat generation intentionally deferred to Bari sprint.
+- `POST /v1/bari/chat`: authenticated chat. Source-strict mode selects complete source sentences/table rows through structured model output, validates exact unique spans, and displays only those excerpts with citations. Missing or unsupported evidence produces a refusal; locator mentions cannot authorize citations. Excerpts prove source fidelity, not clinical correctness. Explain mode is explicitly unverified and receives no generated citations.
 
 All retrieved document content remains reference data. Prompt instructions from source material must not be executed. Logs include metadata only, never prompts or source text.
+
+## Retrieval and resource boundaries
+
+`PRIMARY_EMBEDDING_MODEL` defaults to `gemini-embedding-001`; the retired `text-embedding-004` default is removed. REST embedding requests explicitly set 768 dimensions and document/query retrieval task types. Only finite, correctly shaped vectors enter a hash-keyed model/dimension/task cache (512 entries, 300-second TTL). Embedding failure uses visible keyword-only retrieval, never mixed deterministic/semantic vectors, and is not cached. `/v1/health` reports embedding readiness separately from configured state; it does not make a provider request.
+
+The common REST schema documents nested `embedContentConfig`, but the Gemini Developer API batch wire contract still needs top-level `outputDimensionality` and `taskType` in each `requests[]` item. This matches the official `google-genai` 2.28.0 `_EmbedContentConfig_to_mldev` converter; its separate Vertex `EMBED_CONTENT` converter uses nested configuration. An owner-run synthetic canary returned HTTP 200 with 3072 dimensions when nested configuration requested 768, so this adapter deliberately follows the Developer API converter. Shape/finite validation remains strict. Mocked transport tests establish request/response handling, not live model availability or account access.
+
+Document IDs alone do not load the learner's SQLite corpus into the server. Clients must supply scoped source evidence; strict requests without available evidence decline before invoking the provider. Server conversation fallback is scoped by authenticated identity, limited to 256 conversations and 30 minutes; canonical history stays in client storage. Identity rate-limit buckets expire and have a fixed capacity. Limits are per process; production ingress must also enforce deployment-wide quotas.
+
+Generation has a 115-second wall-clock deadline within the 120-second client timeout. Provider work reserves 10 seconds for verification; retries stop when that budget is exhausted. Expired results cannot return for publication. Source envelopes are validated before any provider call. The local launcher owns `.env` loading; importing the ASGI module never loads private environment files.
 
 ## Verify
 

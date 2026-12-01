@@ -1,14 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { EmptyState, LoadingState } from '@/components/ScreenState';
+import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { getSourceStatusMeta, SourceStatusPill } from '@/components/SourceStatusPill';
+import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
 import { describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
 import type { SourceDetail, StudyQueueResult } from '@/domain/types';
+import { useScreenActivity } from '@/hooks/useScreenActivity';
 import { initializeDatabase } from '@/storage/database';
 import { detectSourceCurrency } from '@/ingestion/sourceCurrency';
 import {
@@ -36,11 +38,18 @@ export default function SourceDetailScreen() {
   const params = useLocalSearchParams<{ id: string; existing?: string }>();
   const [source, setSource] = useState<SourceDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [segmentLimit, setSegmentLimit] = useState(20);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
+  const inFlight = useRef(0);
+  const screenActive = useScreenActivity();
   const [actionId, setActionId] = useState<string | null>(null);
   const [showSourceDetails, setShowSourceDetails] = useState(false);
   const [showFullGuide, setShowFullGuide] = useState(false);
   const [confirmation, setConfirmation] = useState<'cards' | 'source' | null>(null);
   const [studyAvailability, setStudyAvailability] = useState<StudyQueueResult | null>(null);
+  const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
   const isBusy = source?.status === 'importing'
     || source?.status === 'parsing'
     || source?.status === 'generating';
@@ -48,50 +57,42 @@ export default function SourceDetailScreen() {
     && (source.generationJob?.status === 'running' || source.generationJob?.status === 'publishing');
   const shouldPoll = isBusy || isEnhancing;
 
-  const applyLoadedData = useCallback((detail: SourceDetail | null) => {
-    setSource(detail);
-    setLoading(false);
-  }, []);
-
-  const loadSource = useCallback(async (sourceId: string) => {
-    const detail = await getSourceDetail(sourceId);
-    const availability = detail?.defaultDeckId
-      ? await getStudyQueueResult(detail.defaultDeckId)
-      : null;
-    setStudyAvailability(availability);
-    return detail;
-  }, []);
-
   const refresh = useCallback(async () => {
-    if (!params.id) return;
-    await initializeDatabase();
-    const detail = await loadSource(params.id);
-    applyLoadedData(detail);
-  }, [applyLoadedData, loadSource, params.id]);
+    if (!params.id) { setLoading(false); return; }
+    const version = ++loadVersion.current;
+    inFlight.current += 1;
+    try {
+      await initializeDatabase();
+      const [detail, nextReadiness] = await Promise.all([
+        getSourceDetail(params.id),
+        inspectCloudAiReadiness().catch(() => null),
+      ]);
+      const availability = detail?.defaultDeckId ? await getStudyQueueResult(detail.defaultDeckId) : null;
+      if (focused.current && version === loadVersion.current) {
+        setSource(detail); setStudyAvailability(availability); setCloudReadiness(nextReadiness); setLoadError(null);
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('This source could not be loaded. Your existing library remains available.');
+      }
+    } finally {
+      inFlight.current -= 1;
+      if (focused.current && version === loadVersion.current) setLoading(false);
+    }
+  }, [params.id]);
 
   useEffect(() => {
-    if (!shouldPoll) return;
-    const timer = setInterval(() => {
-      void refresh();
-    }, 2000);
+    if (!shouldPoll || !screenActive) return;
+    const timer = setInterval(() => { if (!inFlight.current) void refresh(); }, 2000);
     return () => clearInterval(timer);
-  }, [refresh, shouldPoll]);
+  }, [refresh, shouldPoll, screenActive]);
 
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      setLoading(true);
-      void (async () => {
-        if (!params.id) return;
-        await initializeDatabase();
-        const detail = await loadSource(params.id);
-        if (active) applyLoadedData(detail);
-      })();
-      return () => {
-        active = false;
-      };
-    }, [applyLoadedData, loadSource, params.id]),
-  );
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    setSegmentLimit(20);
+    void refresh();
+    return () => { focused.current = false; loadVersion.current += 1; };
+  }, [refresh]));
 
   async function runAction(key: string, action: () => Promise<unknown>) {
     setActionId(key);
@@ -164,7 +165,8 @@ export default function SourceDetailScreen() {
     }
   }
 
-  if (loading) return <LoadingState label="Opening this source" />;
+  if (loadError && !source) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
+  if (loading && !source) return <LoadingState label="Opening this source" />;
   if (!source) return <EmptyState title="Source not found" body="This local source is not available." />;
 
   const statusMeta = getSourceStatusMeta(source.status);
@@ -199,6 +201,7 @@ export default function SourceDetailScreen() {
   return (
     <>
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
       {params.existing === '1' ? (
         <View style={styles.duplicateNotice}>
           <Ionicons name="checkmark-circle" size={19} color={colors.green} />
@@ -298,6 +301,14 @@ export default function SourceDetailScreen() {
               <Ionicons name={isWaitingForGeneration ? 'time-outline' : 'information-circle-outline'} size={18} color={colors.blueDark} />
               <Text style={styles.basicModeText}>{generationExperience.notice}</Text>
             </View>
+          ) : null}
+          {cloudReadiness?.actionRoute && cloudReadiness.actionLabel ? (
+            <AppButton
+              icon="cloud-outline"
+              label={cloudReadiness.actionLabel}
+              variant="secondary"
+              onPress={() => router.push(cloudReadiness.actionRoute!)}
+            />
           ) : null}
           {sourceCurrency?.potentiallyStale ? (
             <View style={styles.basicModeNotice}>
@@ -476,6 +487,7 @@ export default function SourceDetailScreen() {
         </View>
       ) : null}
 
+      <AppButton icon="document-text-outline" label="Review held drafts" variant="secondary" onPress={() => router.push({ pathname: '/candidates/[id]', params: { id: source.id } })} />
       <View style={styles.managePanel}>
         <View style={styles.manageHeading}>
           <View style={styles.manageIcon}>
@@ -532,7 +544,7 @@ export default function SourceDetailScreen() {
               </View>
               <Text style={styles.countBadge}>{source.segments.length}</Text>
             </View>
-            {source.segments.length ? source.segments.map((segment) => (
+            {source.segments.length ? source.segments.slice(0, segmentLimit).map((segment) => (
               <View key={segment.id} style={styles.segment}>
                 <View style={styles.segmentTopline}>
                   <Text style={styles.segmentLocator}>{segment.locator}</Text>
@@ -547,6 +559,7 @@ export default function SourceDetailScreen() {
               </View>
             )}
 
+            {source.segments.length > segmentLimit ? <AppButton variant="secondary" label="Show next 20 sections" onPress={() => setSegmentLimit((limit) => limit + 20)} /> : null}
             <View style={styles.fileDetails}>
               <Text style={styles.fileDetailsTitle}>File record</Text>
               <Text style={styles.fileDetail}>Type: {source.mimeType}</Text>
@@ -603,13 +616,6 @@ function Fact({ icon, label, value }: { icon: keyof typeof Ionicons.glyphMap; la
   );
 }
 
-function formatBytes(bytes?: number | null) {
-  if (!bytes) return 'Unknown';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
 const styles = StyleSheet.create({
   bodyText: { color: colors.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
   basicModeNotice: { alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: radii.md, flexBasis: '100%', flexDirection: 'row', gap: 9, padding: 12 },
@@ -650,14 +656,14 @@ const styles = StyleSheet.create({
   guideBlock: { gap: 11 },
   guideBlockHeading: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   guideBlockTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 16 },
-  guideCopy: { flex: 1, gap: 5, minWidth: 220 },
+  guideCopy: { flexBasis: 200, flexGrow: 1, gap: 5, maxWidth: '100%', minWidth: 0 },
   guideCount: { backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, minWidth: 30, overflow: 'hidden', paddingHorizontal: 9, paddingVertical: 5, textAlign: 'center' },
   guideHeader: { alignItems: 'flex-start', flexDirection: 'row', gap: 14 },
   guideIcon: { alignItems: 'center', backgroundColor: colors.indigo, borderRadius: 15, height: 52, justifyContent: 'center', width: 52 },
   guidePanel: { backgroundColor: colors.surface, borderColor: colors.lineStrong, borderRadius: radii.lg, borderWidth: 1, gap: 17, padding: 18 },
   guideTitle: { color: colors.ink, fontFamily: fonts.extraBold, fontSize: 22, lineHeight: 29 },
   hash: { color: colors.muted, fontFamily: fonts.medium, fontSize: 10, lineHeight: 16 },
-  headingCopy: { flex: 1, gap: 4, minWidth: 220 },
+  headingCopy: { flexBasis: 200, flexGrow: 1, gap: 4, maxWidth: '100%', minWidth: 0 },
   hero: { alignItems: 'flex-start', backgroundColor: colors.surfaceMuted, borderRadius: radii.lg, flexDirection: 'row', gap: 15, padding: 20 },
   heroCopy: { flex: 1, gap: 7 },
   issueActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -682,7 +688,7 @@ const styles = StyleSheet.create({
   progressValue: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 14 },
   referenceDetail: { color: colors.muted, fontFamily: fonts.regular, fontSize: 11, lineHeight: 17 },
   referenceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  referenceItem: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.sm, borderWidth: 1, flex: 1, gap: 4, minWidth: 210, padding: 11 },
+  referenceItem: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.sm, borderWidth: 1, flexBasis: 200, flexGrow: 1, gap: 4, maxWidth: '100%', minWidth: 0, padding: 11 },
   referenceTerm: { color: colors.ink, fontFamily: fonts.bold, fontSize: 13, lineHeight: 18 },
   safetyDot: { backgroundColor: colors.coral },
   sectionHeading: { alignItems: 'flex-end', flexDirection: 'row', gap: 12, justifyContent: 'space-between' },

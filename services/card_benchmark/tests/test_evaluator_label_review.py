@@ -34,6 +34,14 @@ def test_prepare_review_blinds_existing_gold_labels(tmp_path):
     assert "goldLabel" not in serialized
     assert "expectedDisposition" not in serialized
     assert "rationale" not in serialized
+    assert packet["labelReviewVersion"] == "1.1.0"
+    assert set(packet["labelDefinitions"]) == {
+        "ENTAILED",
+        "UNSUPPORTED",
+        "CONTRADICTED",
+        "AMBIGUOUS",
+        "BAD_LEARNING_ITEM",
+    }
 
 
 def test_lock_reviews_requires_complete_cross_role_consensus(tmp_path):
@@ -67,6 +75,18 @@ def test_lock_reviews_rejects_disagreement_and_preserves_original(tmp_path):
 
     assert Path(DEFAULT_FIXTURES).read_bytes() == original
     assert not (tmp_path / "reviewed.json").exists()
+
+
+def test_lock_reviews_rejects_modified_label_contract(tmp_path):
+    packet = prepare_review(DEFAULT_FIXTURES, tmp_path / "packet.json")
+    student = _completed_review(packet, tmp_path / "student.json", "student-1", "medical_student")
+    clinician = _completed_review(packet, tmp_path / "clinician.json", "clinician-1", "clinician")
+    student_payload = json.loads(student.read_text(encoding="utf-8"))
+    student_payload["labelDefinitions"]["ENTAILED"] = "Use reviewer judgment."
+    student.write_text(json.dumps(student_payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="label definitions differ"):
+        lock_reviews(DEFAULT_FIXTURES, [student, clinician], tmp_path / "reviewed.json")
 
 
 def test_review_packets_and_locked_outputs_are_immutable(tmp_path):

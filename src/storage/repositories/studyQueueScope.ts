@@ -18,3 +18,7 @@ export function buildStudyQueueScope(deckId?: string, moduleId?: string) {
   }
   return { clause: '', params: [] as string[] };
 }
+
+export function buildDueQueueParams(now: string, scopeParams: readonly string[]) {
+  return [now, now, ...scopeParams];
+}

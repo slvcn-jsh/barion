@@ -1,5 +1,6 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
+import { AppButton } from '@/components/AppButton';
 import { BrandMark } from '@/components/BrandMark';
 import { colors, fonts } from '@/theme/colors';
 
@@ -46,3 +47,19 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <View style={styles.center}>
+    <Text accessibilityRole="alert" style={styles.title}>Something could not be loaded</Text>
+    <Text style={styles.label}>{message}</Text>
+    <AppButton label="Try again" icon="refresh" onPress={onRetry} />
+  </View>;
+}
+
+export function LoadErrorNotice({ message, onRetry }: { message: string | null; onRetry: () => void }) {
+  if (!message) return null;
+  return <View style={{ gap: 10, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.line }}>
+    <Text accessibilityRole="alert" style={styles.label}>{message}</Text>
+    <AppButton variant="secondary" label="Try loading again" onPress={onRetry} />
+  </View>;
+}

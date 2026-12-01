@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
-import { LoadingState } from '@/components/ScreenState';
+import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { StructuredAnswer } from '@/components/StructuredAnswer';
 import type {
   ActiveTestSession,
@@ -16,6 +16,7 @@ import type {
   TestConfidence,
   TestDirection,
   TestFormat,
+  TestOption,
   TestQuestion,
   TestScope,
 } from '@/domain/types';
@@ -32,6 +33,7 @@ import {
   startTestSession,
 } from '@/storage/repository';
 import { buildTestQuestions } from '@/testing/questions';
+import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 import { colors, fonts, radii } from '@/theme/colors';
 
 type Phase = 'setup' | 'testing' | 'results';
@@ -50,6 +52,8 @@ export default function TestScreen() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [profile, setProfile] = useState<StudyProfile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<Phase>('setup');
   const [deckId, setDeckId] = useState(params.deckId || 'all');
   const [moduleId, setModuleId] = useState(params.moduleId || '');
@@ -62,12 +66,20 @@ export default function TestScreen() {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
+  const [selectedOptionIds, setSelectedOptionIds] = useState<string[]>([]);
+  const [sequenceOrder, setSequenceOrder] = useState<TestOption[]>([]);
+  const [matchingAssignments, setMatchingAssignments] = useState<Record<string, string>>({});
+  const [pendingStructuredResult, setPendingStructuredResult] = useState<{ correct: boolean; responseText: string } | null>(null);
   const [writtenResponse, setWrittenResponse] = useState('');
   const [showWrittenAnswer, setShowWrittenAnswer] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [correctCount, setCorrectCount] = useState(0);
   const [missedCards, setMissedCards] = useState<StudyCard[]>([]);
   const [busy, setBusy] = useState(false);
+  const actionLock = useRef(false);
+  const advanceLock = useRef(false);
+  const answeredQuestion = useRef<string | null>(null);
+  const advancedQuestion = useRef<string | null>(null);
   const [questionStartedAt, setQuestionStartedAt] = useState(Date.now());
   const [resumableSession, setResumableSession] = useState<ActiveTestSession | null>(null);
   const [autoStarted, setAutoStarted] = useState(false);
@@ -83,6 +95,7 @@ export default function TestScreen() {
           getCourses(),
         ]);
         if (!active) return;
+        setLoadError(null);
         setDashboard(nextDashboard);
         setCourses(nextCourses);
         setProfile(nextProfile);
@@ -91,22 +104,37 @@ export default function TestScreen() {
         if (!params.format) {
           setFormat(nextProfile.examGoal === 'board-style' || nextProfile.examGoal === 'clinical-recall' ? 'clinical' : 'adaptive');
         }
-      });
+      }).catch(() => { if (active) setLoadError('Test Mode could not load your local library.'); });
       return () => { active = false; };
-    }, []),
+    }, [reload, params.format, params.limit]),
   );
-
-  useEffect(() => {
-    if (!dashboard || !profile || autoStarted || params.autoStart !== '1' || phase !== 'setup') return;
-    setAutoStarted(true);
-    void beginTest();
-  }, [autoStarted, dashboard, params.autoStart, phase, profile]);
 
   const current = questions[questionIndex];
   const progress = questions.length ? questionIndex / questions.length : 0;
 
-  async function beginTest(cardsOverride?: StudyCard[]) {
+  useEffect(() => {
+    if (current?.type === 'sequencing') {
+      setSequenceOrder(current.sequenceItems ?? []);
+    } else {
+      setSequenceOrder([]);
+    }
+  }, [current]);
+
+  const resetQuestionState = useCallback(() => {
+    setSelectedOptionId(null);
+    setSelectedOptionIds([]);
+    setSequenceOrder([]);
+    setMatchingAssignments({});
+    setPendingStructuredResult(null);
+    setWrittenResponse('');
+    setShowWrittenAnswer(false);
+    setFeedback(null);
+  }, []);
+
+  const beginTest = useCallback(async (cardsOverride?: StudyCard[]) => {
     if (!profile) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       const cards = cardsOverride ?? await getTestCards({
@@ -145,9 +173,16 @@ export default function TestScreen() {
     } catch (error) {
       Alert.alert('Test could not start', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
-  }
+  }, [profile, moduleId, deckId, scope, questionLimit, format, direction, resetQuestionState]);
+
+  useEffect(() => {
+    if (!dashboard || !profile || autoStarted || params.autoStart !== '1' || phase !== 'setup') return;
+    setAutoStarted(true);
+    void beginTest();
+  }, [autoStarted, dashboard, params.autoStart, phase, profile, beginTest]);
 
   function resumeTest() {
     if (!resumableSession) return;
@@ -170,6 +205,8 @@ export default function TestScreen() {
 
   async function discardResumableTest() {
     if (!resumableSession || busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await abandonTestSession(resumableSession.id);
@@ -177,12 +214,15 @@ export default function TestScreen() {
     } catch (error) {
       Alert.alert('Test could not be discarded', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function submitAnswer(correct: boolean, confidence: TestConfidence, responseText: string) {
-    if (!current || !sessionId || busy) return;
+    if (!current || !sessionId || busy || answeredQuestion.current === `${sessionId}:${questionIndex}`) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setBusy(true);
     try {
       await recordTestAnswer({
@@ -193,6 +233,7 @@ export default function TestScreen() {
         responseText,
         responseTimeMs: Date.now() - questionStartedAt,
       });
+      answeredQuestion.current = `${sessionId}:${questionIndex}`;
       const nextCorrect = correctCount + (correct ? 1 : 0);
       const nextMissed = correct ? missedCards : [...missedCards, current.card];
       setCorrectCount(nextCorrect);
@@ -206,11 +247,17 @@ export default function TestScreen() {
     } catch (error) {
       Alert.alert('Answer was not saved', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      actionLock.current = false;
       setBusy(false);
     }
   }
 
   async function goNext(nextCorrect = correctCount, nextMissed = missedCards) {
+    const cursor = `${sessionId}:${questionIndex}`;
+    if (advanceLock.current || advancedQuestion.current === cursor) return;
+    advanceLock.current = true;
+    advancedQuestion.current = cursor;
+    try {
     if (questionIndex + 1 >= questions.length) {
       if (sessionId) await completeTestSession(sessionId);
       setCorrectCount(nextCorrect);
@@ -223,15 +270,12 @@ export default function TestScreen() {
     setQuestionIndex((value) => value + 1);
     resetQuestionState();
     setQuestionStartedAt(Date.now());
+    } catch { advancedQuestion.current = null; Alert.alert('Next question was not opened', 'Please try again. Your saved answers remain safe.'); }
+    finally { advanceLock.current = false; }
   }
 
-  function resetQuestionState() {
-    setSelectedOptionId(null);
-    setWrittenResponse('');
-    setShowWrittenAnswer(false);
-    setFeedback(null);
-  }
 
+  if (loadError && (!dashboard || !profile)) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
   if (!dashboard || !profile) {
     return (
       <AppShell active="study">
@@ -249,12 +293,13 @@ export default function TestScreen() {
     return (
       <AppShell active="study">
       <ScrollView contentContainerStyle={styles.container}>
+          <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
         <View style={styles.hero}>
           <View style={styles.heroIcon}><Ionicons name="school" size={27} color={colors.surface} /></View>
           <View style={styles.heroCopy}>
             <Text style={styles.eyebrow}>ACTIVE RECALL · SOURCE GROUNDED</Text>
             <Text style={styles.heroTitle}>{params.autoStart === '1' ? 'Building practice questions' : 'Build a focused test'}</Text>
-            <Text style={styles.heroBody}>Barion mixes written recall, best-answer recognition, and proposed-answer checks, then sends misses back to FSRS automatically.</Text>
+            <Text style={styles.heroBody}>Barion mixes written recall, best-answer recognition, select-all, step ordering, concept matching, and proposed-answer checks, then sends misses back to FSRS automatically.</Text>
           </View>
         </View>
 
@@ -375,8 +420,71 @@ export default function TestScreen() {
       </AppShell>
     );
   }
-  const awaitingConfidence =
-    (current.type === 'multiple-choice' || current.type === 'true-false') && selectedOptionId && !feedback;
+  const awaitingConfidence = Boolean(
+    !feedback &&
+    (
+      ((current.type === 'multiple-choice' || current.type === 'true-false') && selectedOptionId) ||
+      pendingStructuredResult
+    ),
+  );
+  const shortAnswerEvaluation = showWrittenAnswer && !feedback && current.type === 'written-recall'
+    ? evaluateShortAnswer(writtenResponse, current.correctAnswer)
+    : null;
+
+  function toggleSelectAllOption(optionId: string) {
+    if (feedback || pendingStructuredResult || busy) return;
+    setSelectedOptionIds((prev) => (
+      prev.includes(optionId) ? prev.filter((id) => id !== optionId) : [...prev, optionId]
+    ));
+  }
+
+  function moveSequenceStep(index: number, delta: -1 | 1) {
+    if (feedback || pendingStructuredResult || busy) return;
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= sequenceOrder.length) return;
+    setSequenceOrder((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(nextIndex, 0, moved);
+      return next;
+    });
+  }
+
+  function lockInSelectAll() {
+    if (!current.correctOptionIds?.length || !selectedOptionIds.length || pendingStructuredResult) return;
+    const expected = new Set(current.correctOptionIds);
+    const chosen = new Set(selectedOptionIds);
+    const correct = expected.size === chosen.size && [...expected].every((id) => chosen.has(id));
+    const labels = current.options
+      .filter((option) => chosen.has(option.id))
+      .map((option) => option.label);
+    setPendingStructuredResult({ correct, responseText: labels.join('; ') });
+  }
+
+  function lockInSequence() {
+    if (!current.correctSequenceIds?.length || sequenceOrder.length !== current.correctSequenceIds.length || pendingStructuredResult) {
+      return;
+    }
+    const correct = sequenceOrder.every((item, idx) => item.id === current.correctSequenceIds?.[idx]);
+    setPendingStructuredResult({
+      correct,
+      responseText: sequenceOrder.map((item) => item.label).join(' -> '),
+    });
+  }
+
+  function lockInMatching() {
+    const pairs = current.matchingPairs ?? [];
+    const choices = current.matchingChoices ?? [];
+    if (!pairs.length || pairs.some((pair) => !matchingAssignments[pair.id]) || pendingStructuredResult) return;
+    const chosenSummary: string[] = [];
+    const correct = pairs.every((pair) => {
+      const choiceId = matchingAssignments[pair.id];
+      const choice = choices.find((candidate) => candidate.id === choiceId);
+      if (choice) chosenSummary.push(`${pair.left}: ${choice.label}`);
+      return choice?.label === pair.right;
+    });
+    setPendingStructuredResult({ correct, responseText: chosenSummary.join('; ') });
+  }
 
   return (
     <AppShell active="study">
@@ -405,6 +513,137 @@ export default function TestScreen() {
           const correct = option.id === current.correctOptionId;
           return <Pressable disabled={Boolean(feedback) || busy} key={option.id} accessibilityRole="radio" accessibilityState={{ checked: selected }} onPress={() => setSelectedOptionId(option.id)} style={({ pressed }) => [styles.answerOption, selected && styles.answerOptionSelected, showResult && correct && styles.answerOptionCorrect, showResult && selected && !correct && styles.answerOptionWrong, pressed && styles.pressed]}><Text style={[styles.optionLetter, (selected || (showResult && correct)) && styles.optionLetterSelected]}>{current.type === 'true-false' ? (index === 0 ? 'YES' : 'NO') : String.fromCharCode(65 + index)}</Text><Text style={styles.answerOptionText}>{option.label}</Text></Pressable>;
         })}</View>
+      ) : current.type === 'select-all' ? (
+        <View style={styles.writtenPanel}>
+          <Text style={styles.body}>Select every option supported by the card, then lock in your selection.</Text>
+          <View style={styles.optionList}>
+            {current.options.map((option) => {
+              const checked = selectedOptionIds.includes(option.id);
+              const showResult = Boolean(feedback);
+              const isCorrectOption = Boolean(current.correctOptionIds?.includes(option.id));
+              return (
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked }}
+                  disabled={Boolean(feedback) || Boolean(pendingStructuredResult) || busy}
+                  key={option.id}
+                  onPress={() => toggleSelectAllOption(option.id)}
+                  style={({ pressed }) => [
+                    styles.answerOption,
+                    checked && styles.answerOptionSelected,
+                    showResult && isCorrectOption && styles.answerOptionCorrect,
+                    showResult && checked && !isCorrectOption && styles.answerOptionWrong,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Ionicons
+                    color={checked || (showResult && isCorrectOption) ? colors.blueDark : colors.slate}
+                    name={checked ? 'checkbox' : 'square-outline'}
+                    size={22}
+                  />
+                  <Text style={styles.answerOptionText}>{option.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {!pendingStructuredResult && !feedback ? (
+            <AppButton
+              disabled={selectedOptionIds.length === 0 || busy}
+              icon="checkmark-done-outline"
+              label="Lock in selection"
+              onPress={lockInSelectAll}
+            />
+          ) : null}
+        </View>
+      ) : current.type === 'sequencing' ? (
+        <View style={styles.writtenPanel}>
+          <Text style={styles.body}>Arrange the steps in exact source order, then lock in your sequence.</Text>
+          <View style={styles.optionList}>
+            {sequenceOrder.map((step, index) => (
+              <View key={step.id} style={styles.sequenceRow}>
+                <Text style={styles.optionLetter}>{index + 1}</Text>
+                <Text style={styles.sequenceText}>{step.label}</Text>
+                <View style={styles.sequenceButtons}>
+                  <Pressable
+                    accessibilityLabel={`Move step ${index + 1} up`}
+                    accessibilityRole="button"
+                    disabled={index === 0 || Boolean(pendingStructuredResult) || Boolean(feedback) || busy}
+                    onPress={() => moveSequenceStep(index, -1)}
+                    style={[styles.stepMoveButton, index === 0 && styles.stepMoveDisabled]}
+                  >
+                    <Text style={styles.stepMoveText}>Up</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={`Move step ${index + 1} down`}
+                    accessibilityRole="button"
+                    disabled={index === sequenceOrder.length - 1 || Boolean(pendingStructuredResult) || Boolean(feedback) || busy}
+                    onPress={() => moveSequenceStep(index, 1)}
+                    style={[styles.stepMoveButton, index === sequenceOrder.length - 1 && styles.stepMoveDisabled]}
+                  >
+                    <Text style={styles.stepMoveText}>Down</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </View>
+          {!pendingStructuredResult && !feedback ? (
+            <AppButton
+              disabled={sequenceOrder.length === 0 || busy}
+              icon="swap-vertical-outline"
+              label="Lock in order"
+              onPress={lockInSequence}
+            />
+          ) : null}
+        </View>
+      ) : current.type === 'matching' ? (
+        <View style={styles.writtenPanel}>
+          <Text style={styles.body}>Assign the matching detail to each concept, then lock in your matches.</Text>
+          <View style={styles.optionList}>
+            {(current.matchingPairs ?? []).map((pair) => {
+              const selectedChoiceId = matchingAssignments[pair.id];
+              return (
+                <View key={pair.id} style={styles.matchRow}>
+                  <Text style={styles.matchLeft}>{pair.left}</Text>
+                  <View style={styles.matchChoiceWrap}>
+                    {(current.matchingChoices ?? []).map((choice) => {
+                      const active = selectedChoiceId === choice.id;
+                      const showResult = Boolean(feedback);
+                      const isRightMatch = choice.label === pair.right;
+                      return (
+                        <Pressable
+                          accessibilityLabel={`Match ${pair.left} with ${choice.label}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          disabled={Boolean(pendingStructuredResult) || Boolean(feedback) || busy}
+                          key={`${pair.id}-${choice.id}`}
+                          onPress={() => setMatchingAssignments((prev) => ({ ...prev, [pair.id]: choice.id }))}
+                          style={[
+                            styles.matchChoiceChip,
+                            active && styles.matchChoiceChipActive,
+                            showResult && isRightMatch && styles.answerOptionCorrect,
+                            showResult && active && !isRightMatch && styles.answerOptionWrong,
+                          ]}
+                        >
+                          <Text style={[styles.matchChoiceText, active && styles.matchChoiceTextActive]}>
+                            {choice.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+          {!pendingStructuredResult && !feedback ? (
+            <AppButton
+              disabled={(current.matchingPairs ?? []).some((pair) => !matchingAssignments[pair.id]) || busy}
+              icon="git-compare-outline"
+              label="Lock in matches"
+              onPress={lockInMatching}
+            />
+          ) : null}
+        </View>
       ) : (
         <View style={styles.writtenPanel}>
           <TextInput multiline editable={!showWrittenAnswer} value={writtenResponse} onChangeText={setWrittenResponse} placeholder="Recall the answer in your own words…" placeholderTextColor={colors.slate} style={styles.writtenInput} />
@@ -412,16 +651,84 @@ export default function TestScreen() {
         </View>
       )}
 
-      {awaitingConfidence ? <ConfidenceRow disabled={busy} onChoose={(confidence) => void submitAnswer(selectedOptionId === current.correctOptionId, confidence, current.options.find((option) => option.id === selectedOptionId)?.label ?? '')} /> : null}
+      {awaitingConfidence ? (
+        <ConfidenceRow
+          disabled={busy}
+          onChoose={(confidence) => {
+            if (pendingStructuredResult) {
+              void submitAnswer(pendingStructuredResult.correct, confidence, pendingStructuredResult.responseText);
+              return;
+            }
+            void submitAnswer(
+              selectedOptionId === current.correctOptionId,
+              confidence,
+              current.options.find((option) => option.id === selectedOptionId)?.label ?? '',
+            );
+          }}
+        />
+      ) : null}
 
       {showWrittenAnswer && !feedback ? (
         <View style={styles.feedbackCard}>
           <Text style={styles.feedbackTitle}>Compare meaning, not exact wording</Text>
+          {shortAnswerEvaluation ? (
+            <View style={styles.advisoryCard}>
+              <View style={styles.advisoryHeader}>
+                <Text style={styles.proposedLabel}>LOCAL CONCEPT CHECK</Text>
+                <Text
+                  style={[
+                    styles.advisoryPill,
+                    shortAnswerEvaluation.verdict === 'polarity-mismatch'
+                      ? styles.advisoryPillWarn
+                      : shortAnswerEvaluation.verdict === 'strong-match'
+                        ? styles.advisoryPillStrong
+                        : styles.advisoryPillMid,
+                  ]}
+                >
+                  {shortAnswerVerdictLabel(shortAnswerEvaluation.verdict)} · {Math.round(shortAnswerEvaluation.conceptCoverage * 100)}%
+                </Text>
+              </View>
+              <Text style={styles.body}>{shortAnswerEvaluation.summary}</Text>
+              {shortAnswerEvaluation.matchedTerms.length ? (
+                <Text style={styles.advisoryDetail}>
+                  Matched: {shortAnswerEvaluation.matchedTerms.join(', ')}
+                </Text>
+              ) : null}
+              {shortAnswerEvaluation.missingTerms.length ? (
+                <Text style={styles.advisoryDetail}>
+                  Missing key terms: {shortAnswerEvaluation.missingTerms.join(', ')}
+                </Text>
+              ) : null}
+              {shortAnswerEvaluation.qualifierAlerts.map((alertText) => (
+                <View key={alertText} style={styles.advisoryAlertBox}>
+                  <Ionicons name="warning-outline" size={16} color="#9a5b09" />
+                  <Text style={styles.advisoryAlertText}>{alertText}</Text>
+                </View>
+              ))}
+              <Text style={styles.advisoryFootnote}>
+                Advisory comparison only — confirm meaning and rate your own recall below.
+              </Text>
+            </View>
+          ) : null}
           <StructuredAnswer answer={current.correctAnswer} variant="study" />
           <View style={styles.actions}>
-            <AppButton disabled={busy} label="I missed it" variant="danger" onPress={() => void submitAnswer(false, 'unsure', writtenResponse)} />
-            <AppButton disabled={busy} label="Partly recalled" variant="secondary" onPress={() => void submitAnswer(true, 'unsure', writtenResponse)} />
-            <AppButton disabled={busy} label="I knew it" onPress={() => void submitAnswer(true, 'confident', writtenResponse)} />
+            <AppButton
+              disabled={busy}
+              label={shortAnswerEvaluation?.suggestedOutcome === 'missed' ? 'I missed it (suggested)' : 'I missed it'}
+              variant="danger"
+              onPress={() => void submitAnswer(false, 'unsure', writtenResponse)}
+            />
+            <AppButton
+              disabled={busy}
+              label={shortAnswerEvaluation?.suggestedOutcome === 'partly' ? 'Partly recalled (suggested)' : 'Partly recalled'}
+              variant="secondary"
+              onPress={() => void submitAnswer(true, 'unsure', writtenResponse)}
+            />
+            <AppButton
+              disabled={busy}
+              label={shortAnswerEvaluation?.suggestedOutcome === 'knew-it' ? 'I knew it (suggested)' : 'I knew it'}
+              onPress={() => void submitAnswer(true, 'confident', writtenResponse)}
+            />
           </View>
         </View>
       ) : null}
@@ -464,7 +771,17 @@ function parseLimit(value?: string) {
 function questionTypeLabel(type: TestQuestion['type']) {
   if (type === 'multiple-choice') return 'BEST ANSWER';
   if (type === 'true-false') return 'PROPOSED ANSWER';
+  if (type === 'select-all') return 'SELECT ALL';
+  if (type === 'sequencing') return 'ORDER STEPS';
+  if (type === 'matching') return 'MATCH CONCEPTS';
   return 'WRITTEN RECALL';
+}
+
+function shortAnswerVerdictLabel(verdict: ReturnType<typeof evaluateShortAnswer>['verdict']) {
+  if (verdict === 'strong-match') return 'Strong match';
+  if (verdict === 'partial-match') return 'Partial match';
+  if (verdict === 'polarity-mismatch') return 'Check safety / negation';
+  return 'Missing key concepts';
 }
 
 function SetupSection({ title, body, children }: { title: string; body: string; children: React.ReactNode }) {
@@ -480,7 +797,17 @@ function SmallChoice({ selected, label, onPress }: { selected: boolean; label: s
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: '100%' },
+  advisoryAlertBox: { alignItems: 'center', backgroundColor: colors.warningSurface, borderColor: '#efd59f', borderRadius: radii.sm, borderWidth: 1, flexDirection: 'row', gap: 8, maxWidth: '100%', padding: 9 },
+  advisoryAlertText: { color: '#9a5b09', flex: 1, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 17, minWidth: 0 },
+  advisoryCard: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.md, borderWidth: 1, gap: 7, maxWidth: '100%', padding: 12 },
+  advisoryDetail: { color: colors.inkSoft, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 18 },
+  advisoryFootnote: { color: colors.muted, fontFamily: fonts.regular, fontSize: 11, lineHeight: 16 },
+  advisoryHeader: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', maxWidth: '100%' },
+  advisoryPill: { borderRadius: radii.pill, fontFamily: fonts.bold, fontSize: 10, overflow: 'hidden', paddingHorizontal: 8, paddingVertical: 4 },
+  advisoryPillMid: { backgroundColor: colors.surfaceMuted, color: colors.blueDark },
+  advisoryPillStrong: { backgroundColor: '#eaf8f2', color: colors.green },
+  advisoryPillWarn: { backgroundColor: colors.warningSurface, color: '#9a5b09' },
   answerOption: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 12, minHeight: 68, padding: 13 },
   answerOptionCorrect: { backgroundColor: '#eaf8f2', borderColor: colors.green },
   answerOptionSelected: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue, borderWidth: 2 },
@@ -507,7 +834,7 @@ const styles = StyleSheet.create({
   feedbackWrong: { borderColor: '#f0c1c6' },
   hero: { alignItems: 'center', backgroundColor: colors.ink, borderRadius: radii.lg, flexDirection: 'row', flexWrap: 'wrap', gap: 15, padding: 22 },
   heroBody: { color: '#d8e5f7', fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
-  heroCopy: { flex: 1, gap: 6, minWidth: 230 },
+  heroCopy: { flexBasis: 200, flexGrow: 1, gap: 6, maxWidth: '100%', minWidth: 0 },
   heroIcon: { alignItems: 'center', backgroundColor: colors.blue, borderRadius: 16, height: 56, justifyContent: 'center', width: 56 },
   heroTitle: { color: colors.surface, fontFamily: fonts.extraBold, fontSize: 26 },
   objective: { alignItems: 'center', backgroundColor: colors.warningSurface, borderRadius: radii.md, flexDirection: 'row', gap: 8, padding: 11 },
@@ -549,5 +876,18 @@ const styles = StyleSheet.create({
   testTopline: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   typePill: { backgroundColor: colors.surfaceTeal, borderRadius: radii.pill, color: colors.tealDark, fontFamily: fonts.bold, fontSize: 9, overflow: 'hidden', paddingHorizontal: 9, paddingVertical: 6 },
   writtenInput: { backgroundColor: colors.surface, borderColor: colors.lineStrong, borderRadius: radii.md, borderWidth: 1, color: colors.ink, fontFamily: fonts.regular, fontSize: 15, lineHeight: 23, minHeight: 130, padding: 14, textAlignVertical: 'top' },
-  writtenPanel: { gap: 10 },
+  writtenPanel: { gap: 10, maxWidth: '100%' },
+  matchChoiceChip: { backgroundColor: colors.canvas, borderColor: colors.lineStrong, borderRadius: radii.pill, borderWidth: 1, maxWidth: '100%', minWidth: 0, paddingHorizontal: 11, paddingVertical: 8 },
+  matchChoiceChipActive: { backgroundColor: colors.blue, borderColor: colors.blue },
+  matchChoiceText: { color: colors.ink, flexShrink: 1, fontFamily: fonts.semibold, fontSize: 12 },
+  matchChoiceTextActive: { color: colors.surface },
+  matchChoiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, maxWidth: '100%' },
+  matchLeft: { color: colors.ink, fontFamily: fonts.bold, fontSize: 14, lineHeight: 20 },
+  matchRow: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, gap: 9, maxWidth: '100%', padding: 12 },
+  sequenceButtons: { flexDirection: 'row', gap: 6 },
+  sequenceRow: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 10, maxWidth: '100%', padding: 12 },
+  sequenceText: { color: colors.ink, flex: 1, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20, minWidth: 120 },
+  stepMoveButton: { backgroundColor: colors.surfaceMuted, borderColor: colors.lineStrong, borderRadius: radii.sm, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6 },
+  stepMoveDisabled: { opacity: 0.4 },
+  stepMoveText: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 12 },
 });

@@ -18,10 +18,10 @@ import { segmentExtractedPages } from '@/ingestion/segmenter';
 import { createStudyGuide, type GeneratedStudyGuide } from '@/ingestion/studyGuide';
 import { SourceActionRequiredError, type ParsedSegment, type SourceAssetInput } from '@/ingestion/types';
 import { getDatabase } from '@/storage/database';
-import { discardPersistedSource, persistImportedSource } from '@/storage/files';
+import { discardPersistedSource, isPersistedSourceAvailable, persistImportedSource } from '@/storage/files';
 import { colors } from '@/theme/colors';
 import { generateLocalFirstStudySetForSource } from './generationRepository';
-import { runWriteTransaction, type CountRow, type WritableDatabase } from './shared';
+import { runWriteTransaction, type WritableDatabase } from './shared';
 
 export type SourceStudyGuideRow = {
   id: string;
@@ -346,13 +346,6 @@ export async function getSourceDetail(sourceId: string): Promise<SourceDetail | 
   };
 }
 
-type TrashMetadata = {
-  sourceId?: string;
-  deckId?: string;
-  cardIds?: string[];
-  noteIds?: string[];
-};
-
 
 async function importSourceAsset(asset: SourceAssetInput, customTitle?: string) {
   if (asset.size && asset.size > 30 * 1024 * 1024) {
@@ -364,89 +357,69 @@ async function importSourceAsset(asset: SourceAssetInput, customTitle?: string) 
   const deckId = createId('deck');
   const sourceTitle = customTitle || asset.name.replace(/\.[^/.]+$/, '').trim() || 'Imported study set';
   const stored = await persistImportedSource(sourceId, asset);
-
-  const existing = await db.getFirstAsync<{ id: string; localUri: string; status: string }>(
-    `SELECT id, local_uri AS localUri, status
-     FROM sources
-     WHERE sha256 = ? AND deleted_at IS NULL AND archived_at IS NULL
-     ORDER BY created_at ASC
-     LIMIT 1`,
-    stored.sha256,
-  );
-  if (existing) {
-    if (existing.status === 'action-required' || existing.status === 'failed') {
-      await db.runAsync(
-        `UPDATE sources
-         SET local_uri = ?, mime_type = ?, size_bytes = ?, ingestion_error = NULL
-         WHERE id = ?`,
-        stored.localUri,
-        asset.mimeType ?? 'application/octet-stream',
-        stored.sizeBytes,
-        existing.id,
+  let targetId = sourceId;
+  let duplicate = false;
+  let relinked = false;
+  let prepare = true;
+  let retainedNewFile = false;
+  let replacedUri: string | null = null;
+  try {
+    // Duplicate decision and metadata write share ownership, including two
+    // simultaneous imports of the same bytes through different picker URIs.
+    await runWriteTransaction(db, async (txn) => {
+      const existing = await txn.getFirstAsync<{ id: string; localUri: string; status: string }>(
+        `SELECT id, local_uri AS localUri, status FROM sources
+         WHERE sha256 = ? AND deleted_at IS NULL AND archived_at IS NULL
+         ORDER BY created_at ASC LIMIT 1`, stored.sha256,
       );
-      await prepareSource(existing.id, { ...asset, uri: stored.localUri });
-      void generateLocalFirstStudySetForSource(existing.id).catch((err) => {
-        console.warn('Background card generation error:', err);
-      });
-    } else {
-      discardPersistedSource(stored.localUri);
-    }
-    return { sourceId: existing.id, duplicate: true };
+      if (existing) {
+        targetId = existing.id;
+        duplicate = true;
+        prepare = existing.status === 'action-required' || existing.status === 'failed';
+        relinked = prepare || !await isPersistedSourceAvailable(existing.localUri, stored.sha256);
+        if (relinked) {
+          await txn.runAsync(
+            `UPDATE sources SET local_uri = ?, mime_type = ?, size_bytes = ?, ingestion_error = NULL WHERE id = ?`,
+            stored.localUri, asset.mimeType ?? 'application/octet-stream', stored.sizeBytes, existing.id,
+          );
+          retainedNewFile = true;
+          replacedUri = existing.localUri;
+        }
+        return;
+      }
+      await txn.runAsync(
+        `INSERT INTO decks (id, title, description, color, icon, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deckId, sourceTitle, `Automatically created from ${asset.name}.`, colors.blue, 'document-text-outline', now, now,
+      );
+      await txn.runAsync(
+        `INSERT INTO sources
+         (id, title, filename, mime_type, sha256, local_uri, size_bytes, status, default_deck_id, ingestion_error, processed_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sourceId, sourceTitle, asset.name, asset.mimeType ?? 'application/octet-stream', stored.sha256,
+        stored.localUri, stored.sizeBytes, 'importing', deckId, null, null, now,
+      );
+      await txn.runAsync(
+        `INSERT INTO sync_operations (id, entity_type, entity_id, operation, payload_json, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        createId('sync'), 'source', sourceId, 'create', JSON.stringify({ sourceId, filename: asset.name }), 'local-only', now,
+      );
+      retainedNewFile = true;
+    });
+  } catch (cause) {
+    await discardPersistedSource(stored.localUri);
+    throw cause;
   }
-
-  await runWriteTransaction(db, async (txn) => {
-    await txn.runAsync(
-      `INSERT INTO decks (id, title, description, color, icon, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      deckId,
-      sourceTitle,
-      `Automatically created from ${asset.name}.`,
-      colors.blue,
-      'document-text-outline',
-      now,
-      now,
-    );
-    await txn.runAsync(
-      `INSERT INTO sources
-       (id, title, filename, mime_type, sha256, local_uri, size_bytes, status, default_deck_id, ingestion_error, processed_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      sourceId,
-      sourceTitle,
-      asset.name,
-      asset.mimeType ?? 'application/octet-stream',
-      stored.sha256,
-      stored.localUri,
-      stored.sizeBytes,
-      'importing',
-      deckId,
-      null,
-      null,
-      now,
-    );
-
-    await txn.runAsync(
-      `INSERT INTO sync_operations
-       (id, entity_type, entity_id, operation, payload_json, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      createId('sync'),
-      'source',
-      sourceId,
-      'create',
-      JSON.stringify({ sourceId, filename: asset.name }),
-      'local-only',
-      now,
-    );
-  });
-
-  await prepareSource(sourceId, {
-    ...asset,
-    uri: stored.localUri,
-  });
-  void generateLocalFirstStudySetForSource(sourceId).catch((err) => {
-    console.warn('Background card generation error:', err);
-  });
-
-  return { sourceId, duplicate: false };
+  if (!retainedNewFile) await discardPersistedSource(stored.localUri);
+  if (replacedUri && replacedUri !== stored.localUri) await discardPersistedSource(replacedUri);
+  if (prepare) {
+    await prepareSource(targetId, { ...asset, uri: stored.localUri });
+    void generateLocalFirstStudySetForSource(targetId).catch((err) => {
+      console.warn('Background card generation error:', err);
+    });
+  }
+  // Relinking a ready source preserves segments/cards/history and makes no generation request.
+  return { sourceId: targetId, duplicate, relinked };
 }
 
 export async function importSourceFromPicker(allowedTypes?: ('pdf' | 'text')[]) {

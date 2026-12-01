@@ -1,6 +1,6 @@
-jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
-
 import { getSourceStatusMeta } from '@/components/SourceStatusPill';
+
+jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 
 describe('getSourceStatusMeta', () => {
   it('keeps unknown persisted source states from crashing the library', () => {

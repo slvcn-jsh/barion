@@ -1,6 +1,11 @@
 import { createGatewayCardGenerationProvider } from '@/ai/gatewayProvider';
 import { BarionAIError } from '@/ai/errors';
 
+jest.mock('@/privacy/preferences', () => ({
+  cloudTransmissionAllowed: jest.fn(async () => true),
+  requireCloudTransmission: jest.fn(async () => undefined),
+}));
+
 const config = {
   gatewayUrl: 'https://ai.barion.example',
   model: 'medical-cards-v1',
@@ -215,6 +220,7 @@ describe('createGatewayCardGenerationProvider', () => {
     jest.useFakeTimers();
     try {
       const fetchImplementation = jest.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) { reject(new Error('aborted')); return; }
         init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
       })) as unknown as typeof fetch;
       const promise = createGatewayCardGenerationProvider({ ...config, timeoutMs: 1_000 }, fetchImplementation)

@@ -1,0 +1,31 @@
+name: live-deploy-verify
+on:
+  workflow_dispatch:
+    inputs:
+      web_url:
+        description: Deployed Vercel HTTPS URL
+        required: true
+        type: string
+      gateway_url:
+        description: Deployed AI Gateway HTTPS URL
+        required: true
+        type: string
+      ingestion_url:
+        description: Deployed Ingestion API HTTPS URL
+        required: true
+        type: string
+
+jobs:
+  verify-live-deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+      - name: Verify live Vercel headers, CORS, and Supabase auth boundaries
+        run: |
+          node scripts/verify-production-deploy.js \
+            --web-url "${{ inputs.web_url }}" \
+            --gateway-url "${{ inputs.gateway_url }}" \
+            --ingestion-url "${{ inputs.ingestion_url }}"

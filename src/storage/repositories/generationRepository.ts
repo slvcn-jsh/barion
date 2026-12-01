@@ -1,3 +1,4 @@
+import { cloudTransmissionAllowed } from '@/privacy/preferences';
 import {
   describeGatewayCardQuality,
   evaluateGatewayCardQuality,
@@ -13,7 +14,7 @@ import {
   LOCAL_PROVIDER_ID,
 } from '@/ai/generate';
 import { createGatewayCardGenerationProvider } from '@/ai/gatewayProvider';
-import { restoreGenerationCheckpoint, serializeGenerationCheckpoint } from '@/ai/generationCheckpoint';
+import { restoreBatchProgress, serializeBatchProgress, restoreGenerationCheckpoint, serializeGenerationCheckpoint, type BatchProgress } from '@/ai/generationCheckpoint';
 import { createSupabaseAccessTokenProvider } from '@/auth/sessionProvider';
 import { GROUNDED_CARD_PROMPT } from '@/ai/prompts';
 import {
@@ -27,7 +28,7 @@ import { selectCandidatesForAutomaticStudy } from '@/ai/candidateSelection';
 import { coveredTargetIds, resolveCandidateTargetId } from '@/ai/targetCoverage';
 import { generationRetryDelayMs } from '@/ai/retryPolicy';
 import { createId, nowIso } from '@/domain/ids';
-import type { CandidateStatus, GeneratedCandidate, StudyCard } from '@/domain/types';
+import type { CandidateStatus, GeneratedCandidate } from '@/domain/types';
 import {
   AUTO_PUBLISH_QUALITY_SCORE,
   createTargetedExtractiveDrafts,
@@ -55,6 +56,10 @@ let resumeQueuedJobsPromise: Promise<number> | null = null;
 
 const inFlightGeneration = new Map<string, Promise<number>>();
 
+export async function waitForGenerationIdle(): Promise<void> {
+  await Promise.allSettled([...inFlightGeneration.values()]);
+}
+
 type GenerationStrategy = 'local-baseline' | 'smart-enhancement';
 
 export async function generateDraftsForSource(sourceId: string): Promise<number> {
@@ -81,6 +86,7 @@ export async function enhanceDraftsForSource(sourceId: string): Promise<number> 
 }
 
 export async function queueSmartEnhancementForSource(sourceId: string): Promise<boolean> {
+  if (!await cloudTransmissionAllowed()) return false;
   const db = await getDatabase();
   const source = await db.getFirstAsync<{
     sha256: string;
@@ -209,6 +215,7 @@ async function generateDraftsForSourceInternal(
     throw new Error('Extract this source before creating drafts.');
   }
 
+  if (strategy === 'smart-enhancement' && !await cloudTransmissionAllowed()) return Number(source.sourceCardCount ?? 0);
   const studyGuide = createStudyGuide(rows, source.title);
   let requestId = createId('generation-request');
   const conceptTargets = extractConceptTargets(rows);
@@ -424,40 +431,47 @@ async function generateDraftsForSourceInternal(
   let batchGenerationResult: BatchGenerationSummary;
   let checkpointRestoreFailed = false;
   try {
-    batchGenerationResult = candidateCheckpointJson
-      ? (() => {
-          try {
-            return restoreGenerationCheckpoint(candidateCheckpointJson);
-          } catch {
-            checkpointRestoreFailed = true;
-            throw new BarionAIError(
-              'invalid_provider_response',
-              'Saved generation candidates could not be restored safely.',
-              { recoverable: false },
-            );
-          }
-        })()
-      : localBaseline
-      ? await buildLocalBaselineBatch(
-          requestId,
-          sourceId,
-          source.title,
-          rows,
-          conceptTargets,
-        )
-      : await runBatchedGeneration(
-          provider!,
-          requestId,
-          sourceId,
-          source.title,
-          conceptTargets,
-          conceptAwareSegments,
-          {
-            onBatchComplete: async () => {
-              // checkpointing happens in runBatchedGeneration in a non-persistent way for now.
-            },
+    let progress: BatchProgress = { batches: [], requests: {} };
+    let completeCheckpoint: BatchGenerationSummary | null = null;
+    if (candidateCheckpointJson) {
+      try {
+        const partial = restoreBatchProgress(candidateCheckpointJson);
+        if (partial) progress = partial;
+        else completeCheckpoint = restoreGenerationCheckpoint(candidateCheckpointJson);
+      } catch {
+        checkpointRestoreFailed = true;
+        throw new BarionAIError('invalid_provider_response', 'Saved generation candidates could not be restored safely.', { recoverable: false });
+      }
+    }
+    if (!localBaseline && !completeCheckpoint && !provider) throw new BarionAIError('configuration_error', 'Configure the gateway to resume saved batch progress.');
+    const persistProgress = async () => {
+      await runWriteTransaction(db, async (txn) => {
+        await txn.runAsync('UPDATE generation_jobs SET candidate_checkpoint_json = ?, updated_at = ? WHERE id = ?', serializeBatchProgress(progress), nowIso(), jobId);
+      });
+    };
+    const budgetedProvider = provider && {
+      ...provider,
+      generate: async (input: Parameters<typeof provider.generate>[0]) => {
+        if (!await cloudTransmissionAllowed()) throw new BarionAIError('cloud_disabled', 'Cloud sharing was disabled. Completed progress is retained.');
+        await reserveGenerationRequest(db, jobId);
+        const result = await provider!.generate(input);
+        await runWriteTransaction(db, async (txn) => {
+          await txn.runAsync('UPDATE generation_jobs SET observed_token_count = observed_token_count + ? WHERE id = ?', (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0), jobId);
+        });
+        return result;
+      },
+    };
+    batchGenerationResult = completeCheckpoint ?? (localBaseline
+      ? await buildLocalBaselineBatch(requestId, sourceId, source.title, rows, conceptTargets)
+      : await runBatchedGeneration(budgetedProvider!, requestId, sourceId, source.title, conceptTargets, conceptAwareSegments, {
+          resumeBatches: progress.batches,
+          completedRequests: progress.requests,
+          onRequestComplete: async (id, result) => { progress.requests[id] = result; await persistProgress(); },
+          onBatchComplete: async (result) => {
+            progress.batches = [...progress.batches.filter((saved) => saved.batchIndex !== result.batchIndex), result];
+            await persistProgress();
           },
-        );
+        }));
   } catch (error) {
     const failure = asBarionAIError(error);
     const completedAt = nowIso();
@@ -1253,6 +1267,34 @@ function candidateSupportScore(draft: GroundedCardCandidate) {
   return 0;
 }
 
+export async function getSourceCandidates(sourceId: string): Promise<GeneratedCandidate[]> {
+  const db = await getDatabase();
+  return db.getAllAsync<GeneratedCandidate>(
+    `SELECT c.id, c.job_id AS jobId, c.target_id AS targetId, c.segment_id AS segmentId,
+       c.card_type AS cardType, c.learning_objective AS learningObjective, c.quality_score AS qualityScore,
+       c.quality_notes AS qualityNotes, c.question, c.answer, c.evidence_text AS evidenceText, c.locator,
+       c.evidence_span_json AS evidenceSpanJson, c.evaluation_json AS evaluationJson,
+       c.original_candidate_json AS originalCandidateJson, c.publication_disposition AS publicationDisposition,
+       c.evaluation_version AS evaluationVersion, c.policy_version AS policyVersion,
+       c.sanitization_reason AS sanitizationReason, c.verification_status AS verificationStatus,
+       c.support_score AS supportScore, c.status, c.created_at AS createdAt
+     FROM generated_candidates c JOIN generation_jobs j ON j.id = c.job_id
+     JOIN sources s ON s.id = j.source_id
+     WHERE j.source_id = ? AND c.status = 'pending' AND s.deleted_at IS NULL
+     ORDER BY c.created_at ASC LIMIT 200`, sourceId);
+}
+
+async function reserveGenerationRequest(db: WritableDatabase, jobId: string): Promise<void> {
+  await runWriteTransaction(db, async (txn) => {
+    const budget = await txn.getFirstAsync<{ requests: number; tokens: number }>(
+      'SELECT gateway_request_count AS requests, observed_token_count AS tokens FROM generation_jobs WHERE id = ?', jobId);
+    if (!budget || budget.requests >= 18 || budget.tokens >= 100_000) {
+      throw new BarionAIError('quota_exhausted', 'This generation job reached its request or observed-token budget. Completed progress is retained.');
+    }
+    await txn.runAsync('UPDATE generation_jobs SET gateway_request_count = gateway_request_count + 1 WHERE id = ?', jobId);
+  });
+}
+
 export async function approveCandidate(candidateId: string, deckId?: string, automated = false) {
   const db = await getDatabase();
   return approveCandidateUsingDatabase(db, candidateId, deckId, automated);
@@ -1385,6 +1427,19 @@ async function approveCandidateUsingDatabase(
       }
       await upsertCardQuality(txn, resolvedCardId, candidate, now);
       await txn.runAsync(
+        `INSERT INTO card_revisions
+         (id, card_id, prompt, answer, status, quality_notes, change_reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        createId('rev'),
+        resolvedCardId,
+        candidate.question,
+        candidate.answer,
+        approvedCardStatus,
+        candidate.qualityNotes || '',
+        automated ? 'auto-approved' : 'user-approved',
+        now,
+      );
+      await txn.runAsync(
         "UPDATE generated_candidates SET status = 'approved', published_card_id = ? WHERE id = ?",
         resolvedCardId,
         candidateId,
@@ -1406,19 +1461,13 @@ async function approveCandidateUsingDatabase(
        WHERE notes.source_id = ?
          AND card_evidence.segment_id = ?
          AND cards.status = 'source_extracted'
-         AND cards.deleted_at IS NULL
-         AND (
-           cards.card_type = 'source-review'
-           OR cards.prompt LIKE 'What is a key takeaway%'
-           OR cards.prompt LIKE 'What should you remember from%'
-         )
          AND NOT EXISTS (
            SELECT 1
            FROM review_events
            WHERE review_events.card_id = cards.id
              AND review_events.reverted_at IS NULL
          )
-       ORDER BY cards.created_at ASC
+       ORDER BY CASE WHEN cards.deleted_at IS NULL THEN 0 ELSE 1 END, cards.created_at ASC
        LIMIT 1`,
       candidate.sourceId,
       candidate.segmentId,
@@ -1432,6 +1481,7 @@ async function approveCandidateUsingDatabase(
              title = ?,
              body = ?,
              source_id = ?,
+             deleted_at = NULL,
              updated_at = ?
          WHERE id = ?`,
         targetDeckId,
@@ -1448,6 +1498,7 @@ async function approveCandidateUsingDatabase(
              prompt = ?,
              answer = ?,
              status = ?,
+             deleted_at = NULL,
              updated_at = ?
          WHERE id = ?`,
         targetDeckId,
@@ -1470,6 +1521,19 @@ async function approveCandidateUsingDatabase(
         replaceableCard.evidenceId,
       );
       await upsertCardQuality(txn, resolvedCardId, candidate, now);
+      await txn.runAsync(
+        `INSERT INTO card_revisions
+         (id, card_id, prompt, answer, status, quality_notes, change_reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        createId('rev'),
+        resolvedCardId,
+        candidate.question,
+        candidate.answer,
+        approvedCardStatus,
+        candidate.qualityNotes || '',
+        automated ? 'auto-approved' : 'user-approved',
+        now,
+      );
       await txn.runAsync(
         "UPDATE generated_candidates SET status = 'approved', published_card_id = ? WHERE id = ?",
         resolvedCardId,
@@ -1536,6 +1600,19 @@ async function approveCandidateUsingDatabase(
       now,
     );
     await upsertCardQuality(txn, cardId, candidate, now);
+    await txn.runAsync(
+      `INSERT INTO card_revisions
+       (id, card_id, prompt, answer, status, quality_notes, change_reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      createId('rev'),
+      cardId,
+      candidate.question,
+      candidate.answer,
+      approvedCardStatus,
+      candidate.qualityNotes || '',
+      automated ? 'auto-approved' : 'user-approved',
+      now,
+    );
     await txn.runAsync(
       "UPDATE generated_candidates SET status = 'approved', published_card_id = ? WHERE id = ?",
       resolvedCardId,
@@ -1726,7 +1803,7 @@ function buildConceptFirstSegments(
 }
 
 function summarizeBatchProvenance(
-  results: Array<{ generationResult: GroundedCardGenerationResult }>,
+  results: { generationResult: GroundedCardGenerationResult }[],
   initialFallbackReason?: string | null,
 ) {
   const provenances = results.map((result) => result.generationResult.provenance);
@@ -1747,7 +1824,7 @@ function summarizeBatchProvenance(
   };
 }
 
-function sumOptional(values: Array<number | undefined>) {
+function sumOptional(values: (number | undefined)[]) {
   const numbers = values.filter((value): value is number => typeof value === 'number');
   return numbers.length ? numbers.reduce((total, value) => total + value, 0) : null;
 }
@@ -1761,10 +1838,13 @@ async function trashUntouchedAutoCardsForRegeneration(
   if (replacementTargetIds && replacementTargetIds.length === 0) return 0;
   const targetPlaceholders = replacementTargetIds?.map(() => '?').join(',');
   const targetReplacementClause = targetPlaceholders
-    ? `AND EXISTS (
-         SELECT 1 FROM generated_candidates replacement_candidates
-         WHERE replacement_candidates.published_card_id = cards.id
-           AND replacement_candidates.target_id IN (${targetPlaceholders})
+    ? `AND (
+         cards.status = 'source_extracted'
+         OR EXISTS (
+           SELECT 1 FROM generated_candidates replacement_candidates
+           WHERE replacement_candidates.published_card_id = cards.id
+             AND replacement_candidates.target_id IN (${targetPlaceholders})
+         )
        )`
     : '';
   const rows = await db.getAllAsync<{ id: string; noteId: string }>(

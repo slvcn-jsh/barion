@@ -1,4 +1,10 @@
 export type AIErrorCode =
+  | 'cancelled'
+  | 'cloud_disabled'
+  | 'quota_exhausted'
+  | 'billing_required'
+  | 'output_truncated'
+  | 'safety_refusal'
   | 'configuration_error'
   | 'network_error'
   | 'timeout_error'
@@ -12,6 +18,8 @@ export type AIErrorCode =
   | 'internal_error';
 
 export type AIErrorOptions = {
+  requestId?: string;
+  retryAfterSeconds?: number;
   recoverable?: boolean;
   providerId?: string;
   modelId?: string;
@@ -23,6 +31,8 @@ export type AIErrorOptions = {
 };
 
 export class BarionAIError extends Error {
+  readonly requestId?: string;
+  readonly retryAfterSeconds?: number;
   readonly code: AIErrorCode;
   readonly recoverable: boolean;
   readonly providerId?: string;
@@ -36,6 +46,8 @@ export class BarionAIError extends Error {
   constructor(code: AIErrorCode, message: string, options: AIErrorOptions = {}) {
     super(message);
     this.name = 'BarionAIError';
+    this.requestId = options.requestId;
+    this.retryAfterSeconds = options.retryAfterSeconds;
     this.code = code;
     this.recoverable = options.recoverable ?? false;
     this.providerId = options.providerId;
