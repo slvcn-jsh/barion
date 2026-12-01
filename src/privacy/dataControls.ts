@@ -17,7 +17,8 @@ export async function clearLocalLearningData(): Promise<{ warnings: string[] }> 
     files = await txn.getAllAsync<{ localUri: string }>('SELECT local_uri AS localUri FROM sources');
     await txn.execAsync('PRAGMA defer_foreign_keys = ON;');
     for (const table of [...backupTableNames].reverse()) await txn.execAsync(`DELETE FROM ${table};`);
-    await txn.execAsync('DELETE FROM sync_operations; DELETE FROM cards_fts;');
+    await txn.execAsync('DELETE FROM sync_operations;');
+    try { await txn.execAsync('DELETE FROM cards_fts;'); } catch { /* Some SQLite builds omit FTS5. */ }
     await txn.execAsync("DELETE FROM app_metadata WHERE key IN ('last_backup_at','last_restore_at','last_restore_inserted_count');");
     await txn.runAsync(`INSERT INTO study_profiles
       (id, review_style, difficulty, session_length, feedback_timing, evidence_display, daily_new_limit, daily_review_limit, exam_goal, reminder_enabled, updated_at)

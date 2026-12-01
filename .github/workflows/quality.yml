@@ -97,7 +97,7 @@ jobs:
             -e BARION_INGESTION_AUTH_MODE=supabase \
             -e SUPABASE_URL=https://example.supabase.co \
             -e BARION_ALLOWED_ORIGINS=https://barion.vercel.app \
-            barion-ingestion-ci
+            barion-ingestion:ci
           for attempt in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:10000/v1/health >/dev/null && curl -fsS http://127.0.0.1:10001/health >/dev/null; then
               break
