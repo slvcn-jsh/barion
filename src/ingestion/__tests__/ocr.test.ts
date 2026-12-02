@@ -81,4 +81,42 @@ describe('extractTextFromSlideImage', () => {
       },
     )).rejects.toThrow('OCR engine is not available');
   });
+
+  it('falls back to EXPO_PUBLIC_BARION_AI_GATEWAY_URL when EXPO_PUBLIC_BARION_INGESTION_URL is unset', async () => {
+    const prevIng = process.env.EXPO_PUBLIC_BARION_INGESTION_URL;
+    const prevGw = process.env.EXPO_PUBLIC_BARION_AI_GATEWAY_URL;
+    delete process.env.EXPO_PUBLIC_BARION_INGESTION_URL;
+    process.env.EXPO_PUBLIC_BARION_AI_GATEWAY_URL = 'https://barion.onrender.com/';
+    try {
+      const fetchMock = jest.fn().mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          filename: 'slide.png',
+          pageCount: 1,
+          pages: [{ locator: 'Slide 1', text: 'Furosemide inhibits NKCC2 cotransporter.' }],
+        }),
+      });
+
+      const res = await extractTextFromSlideImage(
+        { name: 'slide.png', mimeType: 'image/png', uri: 'file:///slide.png' },
+        {
+          requireConsent: async () => undefined,
+          accessTokenProvider: async () => 'jwt-token',
+          fetchImplementation: fetchMock as unknown as typeof fetch,
+        },
+      );
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://barion.onrender.com/v1/extract-image',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(res.pages[0].locator).toBe('Slide 1');
+    } finally {
+      if (prevIng === undefined) delete process.env.EXPO_PUBLIC_BARION_INGESTION_URL;
+      else process.env.EXPO_PUBLIC_BARION_INGESTION_URL = prevIng;
+      if (prevGw === undefined) delete process.env.EXPO_PUBLIC_BARION_AI_GATEWAY_URL;
+      else process.env.EXPO_PUBLIC_BARION_AI_GATEWAY_URL = prevGw;
+    }
+  });
 });

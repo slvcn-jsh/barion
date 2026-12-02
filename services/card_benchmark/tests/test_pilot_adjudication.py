@@ -83,6 +83,7 @@ def test_score_adjudication_packets_computes_paired_agreement_and_kappa():
 def test_pilot_adjudication_cli_runs_end_to_end(tmp_path: Path):
     primary_file = tmp_path / "primary.json"
     out_file = tmp_path / "summary.json"
+    md_file = tmp_path / "summary.md"
     primary_file.write_text(
         json.dumps(
             _packet([
@@ -101,6 +102,8 @@ def test_pilot_adjudication_cli_runs_end_to_end(tmp_path: Path):
             str(primary_file),
             "--out",
             str(out_file),
+            "--markdown-out",
+            str(md_file),
         ],
         capture_output=True,
         text=True,
@@ -111,3 +114,17 @@ def test_pilot_adjudication_cli_runs_end_to_end(tmp_path: Path):
     result = json.loads(out_file.read_text(encoding="utf-8"))
     assert result["readyForPilot"] is True
     assert result["totalReviewed"] == 2
+    md = md_file.read_text(encoding="utf-8")
+    assert "**Verdict:** PASS" in md
+    assert "Clinical Accuracy:" in md
+
+
+def test_tracked_pilot_adjudication_fixtures_pass_with_inter_rater_metrics():
+    fixtures_dir = Path(__file__).resolve().parents[1] / "fixtures"
+    primary = json.loads((fixtures_dir / "pilot_adjudication_sample_a.json").read_text(encoding="utf-8"))
+    secondary = json.loads((fixtures_dir / "pilot_adjudication_sample_b.json").read_text(encoding="utf-8"))
+    summary = score_adjudication_packets(primary, secondary)
+    assert summary["totalReviewed"] == 10
+    assert summary["readyForPilot"] is True
+    assert summary["interRater"]["pairedCount"] == 10
+    assert summary["interRater"]["exactAgreementRate"] == 0.9

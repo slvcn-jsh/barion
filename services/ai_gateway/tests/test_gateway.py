@@ -1398,3 +1398,43 @@ def test_validate_grounded_output_preserves_specific_question_for_term_concept_t
     assert len(validated.candidates) == 1
     assert validated.candidates[0].targetId == "target-metformin"
     assert validated.candidates[0].question == "At what eGFR threshold is metformin contraindicated?"
+
+
+def test_gateway_extract_image_requires_auth_rejects_bad_magic_and_returns_pages(monkeypatch):
+    from .. import main as gateway_main
+
+    client = TestClient(create_app(settings(), GenerationOrchestrator(FakeProvider())))
+
+    unauth = client.post("/v1/extract-image", files={"file": ("slide.png", b"\x89PNG\r\n\x1a\n1234", "image/png")})
+    assert unauth.status_code == 401
+
+    invalid = client.post(
+        "/v1/extract-image",
+        headers={"Authorization": "Bearer test-token"},
+        files={"file": ("slide.png", b"NOT_AN_IMAGE", "image/png")},
+    )
+    assert invalid.status_code == 415
+    assert invalid.json()["error"]["code"] == "unsupported_media_type"
+
+    monkeypatch.setattr(
+        gateway_main,
+        "extract_image_text",
+        lambda payload, filename: {
+            "filename": filename,
+            "pageCount": 1,
+            "extractionMethod": "ocr",
+            "pages": [{"locator": "Slide 1", "text": "Furosemide inhibits NKCC2."}],
+        },
+    )
+    valid = client.post(
+        "/v1/extract-image",
+        headers={"Authorization": "Bearer test-token"},
+        files={"file": ("slide.png", b"\x89PNG\r\n\x1a\nfake-png-bytes", "image/png")},
+    )
+    assert valid.status_code == 200
+    assert valid.json() == {
+        "filename": "slide.png",
+        "pageCount": 1,
+        "extractionMethod": "ocr",
+        "pages": [{"locator": "Slide 1", "text": "Furosemide inhibits NKCC2."}],
+    }

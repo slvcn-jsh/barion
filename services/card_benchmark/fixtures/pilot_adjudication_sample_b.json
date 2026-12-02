@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0.0",
+  "exportedAt": "2026-12-02T08:40:00.000Z",
+  "anonymizationPolicy": "stripped-identifiers-and-opaque-refs",
+  "items": [
+    { "itemId": "item-001", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-002", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-003", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-004", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-005", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-006", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-007", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-008", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-009", "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" } },
+    { "itemId": "item-010", "reviewerTemplate": { "clinicalAccuracy": "ambiguous", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "Could also mention direct anti-Xa assays." } }
+  ]
+}

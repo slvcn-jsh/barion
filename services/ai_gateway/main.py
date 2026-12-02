@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from services.card_evaluation.adapters.dailymed import DailyMedAdapter
 from services.card_evaluation.verification import VerificationCoordinator
+from services.ingestion_api.ocr import MAX_IMAGE_BYTES, OcrUnavailableError, extract_image_text
 
 from .config import GatewaySettings
 from .errors import GatewayError
@@ -130,7 +132,7 @@ def create_app(
         if (
             resolved_settings.environment in {"production", "prod"}
             and request.method == "POST"
-            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/clinical-vignettes"}
+            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/clinical-vignettes", "/v1/extract-image"}
         ):
             origin = request.headers.get("origin")
             if origin and origin not in resolved_settings.allowed_origins:
@@ -146,7 +148,12 @@ def create_app(
                 response.headers.setdefault("Cache-Control", "no-store")
                 return response
         try:
-            await enforce_body_limit(request, resolved_settings.max_request_bytes)
+            max_body_bytes = (
+                max(resolved_settings.max_request_bytes, MAX_IMAGE_BYTES + 256 * 1024)
+                if request.url.path == "/v1/extract-image"
+                else resolved_settings.max_request_bytes
+            )
+            await enforce_body_limit(request, max_body_bytes)
         except GatewayError as error:
             response = _gateway_error_response(error)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -250,6 +257,30 @@ def create_app(
         if app.state.orchestrator is None:
             raise GatewayError("provider_unavailable", "Clinical vignette provider is not configured.", 503, True)
         return await app.state.orchestrator.generate_clinical_vignettes(request)
+
+    @app.post("/v1/extract-image", dependencies=[Depends(auth)])
+    async def extract_slide_image(file: UploadFile = File(...)) -> dict[str, object]:
+        try:
+            payload = await file.read(MAX_IMAGE_BYTES + 1)
+        finally:
+            await file.close()
+        if not payload:
+            raise GatewayError("invalid_request", "Uploaded image is empty.", 400)
+        if len(payload) > MAX_IMAGE_BYTES:
+            raise GatewayError("request_too_large", "Uploaded image exceeds the 15 MB size limit.", 413)
+        filename = (file.filename or "slide.png").strip() or "slide.png"
+        try:
+            return await asyncio.to_thread(extract_image_text, payload, filename)
+        except OcrUnavailableError as error:
+            raise GatewayError("ocr_unavailable", str(error), 503, True) from error
+        except OverflowError as error:
+            raise GatewayError("request_too_large", str(error), 413) from error
+        except TypeError as error:
+            raise GatewayError("unsupported_media_type", str(error), 415) from error
+        except TimeoutError as error:
+            raise GatewayError("ocr_timeout", str(error), 504, True) from error
+        except ValueError as error:
+            raise GatewayError("invalid_request", str(error), 422) from error
 
     return app
 

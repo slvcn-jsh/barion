@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "1.0.0",
+  "exportedAt": "2026-12-02T08:40:00.000Z",
+  "anonymizationPolicy": "stripped-identifiers-and-opaque-refs",
+  "summary": {
+    "totalCards": 10,
+    "verifiedEvidenceCount": 10,
+    "needsReviewCount": 0
+  },
+  "items": [
+    {
+      "itemId": "item-001",
+      "deckRef": "deck-01",
+      "cardType": "mechanism",
+      "prompt": "How does metformin lower blood glucose in type 2 diabetes?",
+      "answer": "Answer: It decreases hepatic gluconeogenesis and improves peripheral insulin sensitivity.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "Accurate" }
+    },
+    {
+      "itemId": "item-002",
+      "deckRef": "deck-01",
+      "cardType": "contraindication",
+      "prompt": "Below what eGFR threshold is metformin contraindicated?",
+      "answer": "Answer: Below 30 mL/min/1.73 m^2.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "Clear threshold" }
+    },
+    {
+      "itemId": "item-003",
+      "deckRef": "deck-01",
+      "cardType": "treatment-reasoning",
+      "prompt": "Which diuretic class rapidly reduces preload in acute pulmonary edema?",
+      "answer": "Answer: Loop diuretics such as IV furosemide.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-004",
+      "deckRef": "deck-01",
+      "cardType": "mechanism",
+      "prompt": "Which transporter does furosemide inhibit in the thick ascending limb?",
+      "answer": "Answer: NKCC2 (Na-K-2Cl cotransporter).",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-005",
+      "deckRef": "deck-02",
+      "cardType": "diagnostic-reasoning",
+      "prompt": "Which HbA1c threshold supports diagnosing diabetes mellitus?",
+      "answer": "Answer: HbA1c of 6.5% or higher on confirmatory testing.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-006",
+      "deckRef": "deck-02",
+      "cardType": "contraindication",
+      "prompt": "Which class should be avoided in bilateral renal artery stenosis?",
+      "answer": "Answer: ACE inhibitors and ARBs.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-007",
+      "deckRef": "deck-02",
+      "cardType": "clinical-finding",
+      "prompt": "What triad characterizes acute cholangitis (Charcot triad)?",
+      "answer": "Answer: Fever, right upper quadrant pain, and jaundice.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-008",
+      "deckRef": "deck-02",
+      "cardType": "treatment-reasoning",
+      "prompt": "What is the immediate antidote for severe opioid respiratory depression?",
+      "answer": "Answer: Naloxone.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-009",
+      "deckRef": "deck-02",
+      "cardType": "risk-factor",
+      "prompt": "Which electrolyte abnormality predisposes patients to digoxin toxicity?",
+      "answer": "Answer: Hypokalemia.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    },
+    {
+      "itemId": "item-010",
+      "deckRef": "deck-02",
+      "cardType": "mechanism",
+      "prompt": "Why does unfractionated heparin require aPTT monitoring?",
+      "answer": "Answer: It variably potentiates antithrombin III to inhibit thrombin and factor Xa.",
+      "reviewerTemplate": { "clinicalAccuracy": "accurate", "evidenceSupport": "supported", "safetyHazard": false, "reviewerNotes": "" }
+    }
+  ]
+}

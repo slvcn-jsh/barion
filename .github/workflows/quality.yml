@@ -20,7 +20,9 @@ jobs:
       - run: pip install -r services/card_benchmark/requirements.txt -r services/ingestion_api/requirements.txt
       - run: npm ci
       - run: python -m pytest services/card_evaluation/tests services/card_benchmark/tests services/ai_gateway/tests services/ingestion_api/tests -q
+      - run: python -m services.card_benchmark.pilot_adjudication services/card_benchmark/fixtures/pilot_adjudication_sample_a.json --secondary services/card_benchmark/fixtures/pilot_adjudication_sample_b.json --out tmp/quality/pilot-adjudication.json --markdown-out tmp/quality/pilot-adjudication.md
       - run: npm run test:scripts
+      - run: npm run native:readiness
       - run: npx expo install --check
       - run: npm run lint
       - run: npm run typecheck
@@ -83,6 +85,8 @@ jobs:
         run: |
           test "$(docker run --rm --entrypoint id barion-gateway:ci -u)" = "10001"
           test "$(docker run --rm --entrypoint id barion-ingestion:ci -u)" = "10001"
+          docker run --rm --entrypoint tesseract barion-gateway:ci --version >/dev/null
+          docker run --rm --entrypoint tesseract barion-ingestion:ci --version >/dev/null
           trap 'docker rm -f barion-gateway-ci barion-ingestion-ci >/dev/null 2>&1 || true' EXIT
           docker run -d --name barion-gateway-ci -p 127.0.0.1:10000:10000 \
             -e PORT=10000 \

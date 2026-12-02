@@ -57,7 +57,7 @@ The command rejects placeholder values, HTTP or wildcard origins, mismatched `SU
 
 ## 5. Post-Deploy Verification & Rollback Checklist
 
-Run either **GitHub Actions → `live-deploy-verify`** (`.github/workflows/live-deploy-verify.yml`) with your three URLs, or locally:
+[`live-deploy-verify.yml`](../../.github/workflows/live-deploy-verify.yml) runs automatically on a daily schedule (and on demand via **GitHub Actions → `live-deploy-verify`**) with cold-start retries enabled (`--retries 3`). Slide-image OCR (`POST /v1/extract-image` + `tesseract-ocr`) is included directly inside `barion-ai-gateway`, so no separate OCR service is required for Vercel Web. You can also run locally:
 
 ```powershell
 node scripts/verify-production-deploy.js `

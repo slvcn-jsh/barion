@@ -139,11 +139,35 @@ def score_adjudication_packets(
     }
 
 
+def render_adjudication_markdown(summary: dict[str, Any]) -> str:
+    """Format a scored clinical pilot adjudication summary as a Markdown report."""
+    verdict = "PASS" if summary.get("readyForPilot") else "HOLD"
+    accuracy_pct = f"{float(summary.get('clinicalAccuracyRate', 0.0)) * 100:.1f}%"
+    support_pct = f"{float(summary.get('evidenceSupportRate', 0.0)) * 100:.1f}%"
+    lines = [
+        "# Barion Clinical Pilot Adjudication Summary",
+        "",
+        f"- **Verdict:** {verdict}",
+        f"- **Reviewed Items:** {summary.get('totalReviewed', 0)} / {summary.get('totalItems', 0)} (Unreviewed: {summary.get('unreviewedCount', 0)})",
+        f"- **Clinical Accuracy:** {accuracy_pct}",
+        f"- **Evidence Support:** {support_pct}",
+        f"- **Safety Hazards:** {summary.get('safetyHazardCount', 0)}",
+    ]
+    inter_rater = summary.get("interRater")
+    if isinstance(inter_rater, dict):
+        agreement_pct = f"{float(inter_rater.get('exactAgreementRate', 0.0)) * 100:.1f}%"
+        lines.append(
+            f"- **Inter-Rater Agreement ({inter_rater.get('pairedCount', 0)} pairs):** {agreement_pct} (Cohen's kappa = {inter_rater.get('cohensKappa', 0.0)})"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Score clinical review adjudication packets for pilot readiness.")
     parser.add_argument("primary", type=Path, help="Path to primary clinician adjudication packet JSON.")
     parser.add_argument("--secondary", type=Path, default=None, help="Optional second-reviewer packet JSON.")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output path.")
+    parser.add_argument("--markdown-out", type=Path, default=None, help="Optional Markdown summary output path.")
     parser.add_argument("--min-accuracy", type=float, default=0.90)
     parser.add_argument("--min-support", type=float, default=0.90)
     return parser
@@ -165,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(rendered + "\n", encoding="utf-8")
     else:
         print(rendered)
+    if args.markdown_out is not None:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(render_adjudication_markdown(summary), encoding="utf-8")
     return 0
 
 
