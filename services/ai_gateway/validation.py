@@ -44,10 +44,16 @@ def validate_grounded_output(
         if targets:
             matched_id, target = _match_target(candidate, targets)
             if target:
+                existing_question = candidate.question.strip()
+                kept_question = (
+                    existing_question
+                    if len(existing_question) >= 12 or existing_question.endswith("?")
+                    else target["term"]
+                )
                 candidate = candidate.model_copy(update={
                     "targetId": matched_id,
                     "frontStyle": target["frontStyle"],
-                    "question": target["term"] if target["frontStyle"] == "term" else candidate.question,
+                    "question": kept_question,
                 })
         span = resolve_source_span(segment.text, candidate.evidenceText)
         original = EvaluationCard(

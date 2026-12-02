@@ -182,7 +182,7 @@ export async function probeCloudAiConnection(
   }
 
   const fetchImpl = options.fetchImplementation ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const timeoutMs = options.timeoutMs ?? 45_000;
   let gatewayStatus: 'ok' | 'degraded' = 'ok';
   try {
     const healthResponse = await fetchWithTimeout(fetchImpl, `${config.gatewayUrl}/v1/health`, { method: 'GET' }, timeoutMs);

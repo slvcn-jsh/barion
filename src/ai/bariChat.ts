@@ -133,7 +133,11 @@ async function requestGatewayChat(
           segmentId: typeof c.segmentId === 'string' ? c.segmentId : undefined,
           locator: typeof c.locator === 'string' ? c.locator : undefined,
           sectionPath: typeof c.sectionPath === 'string' ? c.sectionPath : undefined,
-          text: typeof c.text === 'string' ? c.text : undefined,
+          text: typeof c.evidenceText === 'string'
+            ? c.evidenceText
+            : typeof c.text === 'string'
+              ? c.text
+              : undefined,
         }))
       : [];
 

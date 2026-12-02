@@ -98,4 +98,16 @@ describe('gateway card quality', () => {
     expect(shouldAutoPublishCandidate(0.81, true, 0.82)).toBe(false);
     expect(shouldAutoPublishCandidate(0.98, false, 0.82)).toBe(true);
   });
+
+  it('penalizes vague filler questions and bare section heading fronts', () => {
+    const filler = { ...strongCard, question: 'What is mentioned about metformin?' };
+    const fillerScore = evaluateGatewayCardQuality(filler);
+    expect(fillerScore).toBeLessThan(0.82);
+    expect(describeGatewayCardQuality(filler, fillerScore)).toContain('question depends on source wording');
+
+    const bareHeading = { ...strongCard, question: 'Pathophysiology' };
+    const headingScore = evaluateGatewayCardQuality(bareHeading);
+    expect(headingScore).toBe(0.25);
+    expect(describeGatewayCardQuality(bareHeading, headingScore)).toContain('merely a section heading');
+  });
 });

@@ -45,7 +45,13 @@ _SOURCE_METADATA_PATTERN = re.compile(
 )
 _URL_PATTERN = re.compile(r"^\s*https?://\S+\s*$|^\s*https?$", re.I)
 _DOCUMENT_ID_PATTERN = re.compile(r"^\s*(?:pdf_input|doc_id|page\s+\d+(?:\s+of\s+\d+)?|document\s+\d+)\s*$", re.I)
-_HEADING_ONLY_PATTERN = re.compile(r"^\s*(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}\s*$")
+_HEADING_ONLY_PATTERN = re.compile(
+    r"^\s*(?:"
+    r"(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}|"
+    r"(?:overview|introduction|background|summary|conclusion|conclusions|objectives|learning objectives|references|discussion|key points|takeaways|pathophysiology|epidemiology|etiology|diagnosis|management|treatment|clinical features|presentation|prognosis|complications|pharmacology|mechanism|mechanism of action|side effects|adverse effects|contraindications|indications|classification|notes)"
+    r")\s*$",
+    re.I,
+)
 _BROKEN_GRAMMAR_PATTERN = re.compile(
     r"(?:"
     r"\bdoes\s+[a-z0-9\s-]+\s+prove\s+that\s+[a-z0-9-]+\s*\?\s*$|"
