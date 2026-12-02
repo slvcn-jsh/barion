@@ -90,13 +90,21 @@ def create_app(
         daily_limit=resolved_settings.daily_request_limit,
     )
     auth = require_gateway_identity(resolved_authenticator)
+    read_only_auth = require_gateway_identity(resolved_authenticator, consume_quota=False)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-        expose_headers=["X-Request-ID", "Retry-After"],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Daily-Limit",
+            "X-RateLimit-Daily-Remaining",
+        ],
     )
 
     @app.exception_handler(GatewayError)
@@ -147,6 +155,13 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Request-ID", request.state.logical_request_id)
+        snapshot = getattr(request.state, "rate_limit_snapshot", None)
+        if snapshot is not None:
+            response.headers["X-RateLimit-Limit"] = str(snapshot.limit)
+            response.headers["X-RateLimit-Remaining"] = str(snapshot.remaining)
+            if snapshot.daily_limit is not None and snapshot.daily_remaining is not None:
+                response.headers["X-RateLimit-Daily-Limit"] = str(snapshot.daily_limit)
+                response.headers["X-RateLimit-Daily-Remaining"] = str(snapshot.daily_remaining)
         return response
 
     @app.get("/v1/health")
@@ -181,6 +196,29 @@ def create_app(
     @app.get("/v1/auth-check", dependencies=[Depends(auth)])
     async def auth_check() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/v1/quota")
+    async def quota_status(
+        request: Request,
+        identity: GatewayIdentity = Depends(read_only_auth),
+    ) -> dict[str, object]:
+        snapshot = getattr(request.state, "rate_limit_snapshot", None) or app.state.rate_limiter.snapshot(identity.subject)
+        return {
+            "status": "ok",
+            "subject": identity.subject,
+            "burst": {
+                "limit": snapshot.limit,
+                "remaining": snapshot.remaining,
+                "windowSeconds": snapshot.window_seconds,
+                "resetAfterSeconds": snapshot.reset_after_seconds,
+            },
+            "daily": {
+                "limit": snapshot.daily_limit,
+                "remaining": snapshot.daily_remaining,
+                "windowSeconds": snapshot.daily_window_seconds,
+                "resetAfterSeconds": snapshot.daily_reset_after_seconds,
+            },
+        }
 
     @app.post(
         "/v1/card-generation",

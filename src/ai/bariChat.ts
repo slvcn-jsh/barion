@@ -183,9 +183,16 @@ async function requestGatewayChat(
   }
 }
 
+function buildFallbackWarnings(baseWarnings: string[], error?: unknown): string[] {
+  if (error instanceof BarionAIError) {
+    return [...baseWarnings, `fallback_reason:${error.code}`];
+  }
+  return baseWarnings;
+}
+
 export function generateLocalBariFallback(
   payload: BariChatRequestPayload,
-  _error?: unknown,
+  error?: unknown,
 ): BariChatResponsePayload {
   const evidence = payload.evidence ?? [];
   const query = payload.message.toLowerCase();
@@ -198,7 +205,7 @@ export function generateLocalBariFallback(
       citations: [],
       evidence: [],
       actions: [],
-      warnings: ['offline_fallback_no_evidence'],
+      warnings: buildFallbackWarnings(['offline_fallback_no_evidence'], error),
       generation: {
         provider: 'local-fallback',
         model: 'deterministic-retrieval',
@@ -224,7 +231,7 @@ export function generateLocalBariFallback(
       citations: [{ segmentId: primary.segmentId, locator: primary.locator, sectionPath: primary.sectionPath }],
       evidence: [primary],
       actions: [],
-      warnings: ['offline_fallback_low_match'],
+      warnings: buildFallbackWarnings(['offline_fallback_low_match'], error),
       generation: {
         provider: 'local-fallback',
         model: 'deterministic-retrieval',
@@ -245,7 +252,7 @@ export function generateLocalBariFallback(
     citations,
     evidence: [matched],
     actions: [],
-    warnings: [],
+    warnings: buildFallbackWarnings([], error),
     generation: {
       provider: 'local-fallback',
       model: 'deterministic-retrieval',

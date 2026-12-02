@@ -22,6 +22,18 @@ class GatewayIdentity:
     role: str
 
 
+@dataclass(frozen=True, slots=True)
+class RateLimitSnapshot:
+    limit: int
+    remaining: int
+    window_seconds: int
+    reset_after_seconds: int
+    daily_limit: int | None
+    daily_remaining: int | None
+    daily_window_seconds: int
+    daily_reset_after_seconds: int | None
+
+
 class GatewayAuthenticator(Protocol):
     def authenticate(self, token: str) -> GatewayIdentity: ...
 
@@ -108,7 +120,7 @@ class InMemoryRateLimiter:
         self._requests: OrderedDict[str, deque[float]] = OrderedDict()
         self._daily_requests: OrderedDict[str, deque[float]] = OrderedDict()
 
-    def check(self, key: str) -> None:
+    def check(self, key: str) -> RateLimitSnapshot:
         now = monotonic()
         # Last-access ordering lets expired identity buckets leave memory without
         # dropping live rate limits when an attacker fills the identity capacity.
@@ -163,15 +175,63 @@ class InMemoryRateLimiter:
         if daily_timestamps is not None:
             daily_timestamps.append(now)
             self._daily_requests.move_to_end(key)
+        return self._build_snapshot(key, now)
+
+    def snapshot(self, key: str) -> RateLimitSnapshot:
+        """Return remaining burst/daily quota for `key` without consuming quota or mutating buckets."""
+        return self._build_snapshot(key, monotonic())
+
+    def _build_snapshot(self, key: str, now: float) -> RateLimitSnapshot:
+        timestamps = self._requests.get(key)
+        if timestamps is not None:
+            while timestamps and timestamps[0] <= now - self.window_seconds:
+                timestamps.popleft()
+        burst_count = len(timestamps) if timestamps is not None else 0
+        burst_remaining = max(0, self.limit - burst_count)
+        burst_reset = (
+            max(1, int(self.window_seconds - (now - timestamps[0])) + 1)
+            if timestamps
+            else 0
+        )
+
+        daily_remaining: int | None = None
+        daily_reset: int | None = None
+        if self.daily_limit is not None:
+            daily_timestamps = self._daily_requests.get(key)
+            if daily_timestamps is not None:
+                while daily_timestamps and daily_timestamps[0] <= now - self.daily_window_seconds:
+                    daily_timestamps.popleft()
+            daily_count = len(daily_timestamps) if daily_timestamps is not None else 0
+            daily_remaining = max(0, self.daily_limit - daily_count)
+            daily_reset = (
+                max(1, int(self.daily_window_seconds - (now - daily_timestamps[0])) + 1)
+                if daily_timestamps
+                else 0
+            )
+
+        return RateLimitSnapshot(
+            limit=self.limit,
+            remaining=burst_remaining,
+            window_seconds=self.window_seconds,
+            reset_after_seconds=burst_reset,
+            daily_limit=self.daily_limit,
+            daily_remaining=daily_remaining,
+            daily_window_seconds=self.daily_window_seconds,
+            daily_reset_after_seconds=daily_reset,
+        )
 
 
-def require_gateway_identity(authenticator: GatewayAuthenticator):
+def require_gateway_identity(authenticator: GatewayAuthenticator, *, consume_quota: bool = True):
     async def dependency(request: Request, authorization: str | None = Header(default=None)) -> GatewayIdentity:
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise _authentication_error()
         identity = authenticator.authenticate(token)
-        request.app.state.rate_limiter.check(identity.subject)
+        request.state.rate_limit_snapshot = (
+            request.app.state.rate_limiter.check(identity.subject)
+            if consume_quota
+            else request.app.state.rate_limiter.snapshot(identity.subject)
+        )
         request.state.gateway_identity = identity
         return identity
 

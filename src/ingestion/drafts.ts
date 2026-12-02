@@ -786,37 +786,6 @@ function formatAnswer(seed: DraftSeed, _locator: string) {
   return trimToSentence(cleanClause(seed.directAnswer), 220);
 }
 
-function answerFocus(seed: DraftSeed) {
-  const focus = cleanClause(seed.focusKey.replace(/:/g, ' -> '));
-  const conciseFocus = trimToWords(focus, 14);
-
-  switch (seed.cardType) {
-    case 'contraindication':
-      return ensureSentence(`Avoidance rule and reason for ${conciseFocus}`);
-    case 'diagnostic-reasoning':
-      return ensureSentence(`Evidence that supports diagnosis of ${conciseFocus.replace(/\s*->\s*diagnosis$/i, '')}`);
-    case 'treatment-reasoning':
-      return ensureSentence(`Management decision point for ${conciseFocus.replace(/\s*->\s*treatment$/i, '')}`);
-    case 'algorithm-step':
-      return ensureSentence(`Correct order of steps for ${conciseFocus.replace(/\s*->\s*sequence$/i, '')}`);
-    case 'comparison':
-      return ensureSentence(`Difference between ${conciseFocus}`);
-    case 'classification':
-      return ensureSentence(`Category relationship: ${conciseFocus}`);
-    case 'mechanism':
-      return ensureSentence(`Cause-and-effect link: ${conciseFocus}`);
-    case 'clinical-finding':
-      return ensureSentence(`Recognition pattern for ${conciseFocus.replace(/\s*->\s*findings$/i, '')}`);
-    case 'risk-factor':
-      return ensureSentence(`Risk link: ${conciseFocus}`);
-    case 'cloze-recall':
-      return ensureSentence(`Exact term retrieval in context`);
-    case 'definition':
-    default:
-      return ensureSentence(`Stable anchor concept: ${conciseFocus}`);
-  }
-}
-
 function focusedEvidence(sentences: string[], index: number) {
   const window = [sentences[index - 1], sentences[index], sentences[index + 1]].filter(Boolean).join(' ');
   return trimToSentence(window || sentences[index] || '', MAX_EVIDENCE_CHARS);
@@ -918,16 +887,6 @@ function focusPhrase(value: string) {
     .replace(/[.!?]+$/g, '')
     .trim();
   return trimToWords(first, 12).toLowerCase();
-}
-
-function comparisonFocus(value: string) {
-  const cleaned = cleanClause(value)
-    .replace(/^(however|therefore|thereby|in contrast|whereas|while|unlike)\s+/i, '')
-    .trim();
-  const words = cleaned.split(/\s+/).filter(Boolean);
-  if (words.length < 1) return null;
-  const focus = trimToWords(words.slice(0, Math.min(words.length, 7)).join(' '), 7);
-  return isUsefulSubject(focus) ? focus : null;
 }
 
 function extractBeforeKeyword(sentence: string, keyword: RegExp) {

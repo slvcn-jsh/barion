@@ -1,12 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
+import { BariChatModal } from '@/components/BariChatModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { getSourceStatusMeta, SourceStatusPill } from '@/components/SourceStatusPill';
+import { buildBariDeckEvidence } from '@/ai/bariChat';
 import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
 import { describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
 import type { SourceDetail, StudyQueueResult } from '@/domain/types';
@@ -48,8 +50,10 @@ export default function SourceDetailScreen() {
   const [showSourceDetails, setShowSourceDetails] = useState(false);
   const [showFullGuide, setShowFullGuide] = useState(false);
   const [confirmation, setConfirmation] = useState<'cards' | 'source' | null>(null);
+  const [showBari, setShowBari] = useState(false);
   const [studyAvailability, setStudyAvailability] = useState<StudyQueueResult | null>(null);
   const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
+  const bariEvidence = useMemo(() => buildBariDeckEvidence(source?.segments ?? [], 12), [source?.segments]);
   const isBusy = source?.status === 'importing'
     || source?.status === 'parsing'
     || source?.status === 'generating';
@@ -339,6 +343,13 @@ export default function SourceDetailScreen() {
             variant="secondary"
             onPress={() => router.push({ pathname: '/test', params: { deckId: source.defaultDeckId!, scope: 'all' } })}
           />
+          <AppButton
+            disabled={!bariEvidence.length}
+            icon="chatbubble-ellipses-outline"
+            label="Ask Bari about this source"
+            variant="secondary"
+            onPress={() => setShowBari(true)}
+          />
         </View>
       ) : null}
 
@@ -583,6 +594,14 @@ export default function SourceDetailScreen() {
       visible={confirmation !== null}
       onCancel={() => setConfirmation(null)}
       onConfirm={() => void confirmRemoval()}
+    />
+    <BariChatModal
+      visible={showBari}
+      onClose={() => setShowBari(false)}
+      contextType="deck"
+      contextId={source.defaultDeckId ?? source.id}
+      contextTitle={source.title}
+      evidence={bariEvidence}
     />
     </>
   );

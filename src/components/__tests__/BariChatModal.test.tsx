@@ -92,3 +92,23 @@ it('shows not-saved state and retries saving an existing answer without regenera
   expect(mockSend).toHaveBeenCalledTimes(1);
   expect(mockSave).toHaveBeenCalledTimes(3);
 });
+
+it('displays offline source excerpt provenance pill and rate-limit notice on quota fallback', async () => {
+  mockSend.mockReset(); mockSave.mockReset(); mockSave.mockResolvedValue(undefined);
+  mockConversation.mockResolvedValue({ id: 'conv-rate-limit', messages: [] });
+  mockSend.mockResolvedValueOnce({
+    message: 'Based on your notes (Page 1): "Source evidence."',
+    citations: [{ segmentId: 'seg-1', locator: 'Page 1', sectionPath: 'Topic' }],
+    evidence,
+    warnings: ['fallback_reason:rate_limited'],
+    generation: { provider: 'local-fallback', model: 'deterministic-retrieval', requestId: 'local-1' },
+  });
+
+  const screen = await render(<BariChatModal visible onClose={() => undefined} contextType="deck" contextId="deck-1" evidence={evidence} />);
+  await waitFor(() => expect(screen.getByLabelText('Message Bari').props.editable).toBe(true));
+  await fireEvent.changeText(screen.getByLabelText('Message Bari'), 'Explain topic');
+  await fireEvent.press(screen.getByLabelText('Send message'));
+
+  await waitFor(() => expect(screen.getByText('Offline source excerpt')).toBeTruthy());
+  expect(screen.getByText('Cloud AI rate limit reached. Showing an offline source excerpt instead.')).toBeTruthy();
+});

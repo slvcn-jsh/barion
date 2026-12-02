@@ -23,19 +23,37 @@ const LAYOUTS: { id: DeckPrintLayout; title: string; detail: string }[] = [
 export default function PrintDeckScreen() {
   const params = useLocalSearchParams<{ deckId?: string }>();
   const actionLock = useRef(false);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
   const [deck, setDeck] = useState<DeckSummary | null | undefined>(undefined);
   const [cards, setCards] = useState<StudyCard[]>([]);
   const [layout, setLayout] = useState<DeckPrintLayout>('source-linked');
   const [busy, setBusy] = useState(false);
 
-  useFocusEffect(useCallback(() => {
+  const loadData = useCallback(async () => {
     if (!params.deckId) { setDeck(null); return; }
-    let active = true;
-    void initializeDatabase().then(() => getDeck(params.deckId!)).then((result) => { if (active) { setDeck(result.deck); setCards(result.cards); setLoadError(null); } }).catch(() => { if (active) setLoadError('Print layouts could not load this deck.'); });
-    return () => { active = false; };
-  }, [params.deckId, reload]));
+    const version = ++loadVersion.current;
+    try {
+      await initializeDatabase();
+      const result = await getDeck(params.deckId);
+      if (focused.current && version === loadVersion.current) {
+        setDeck(result.deck);
+        setCards(result.cards);
+        setLoadError(null);
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('Print layouts could not load this deck.');
+      }
+    }
+  }, [params.deckId]);
+
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    void loadData();
+    return () => { focused.current = false; loadVersion.current += 1; };
+  }, [loadData]));
 
   const html = useMemo(() => deck ? buildDeckPrintHtml(deck, cards, layout) : '', [cards, deck, layout]);
 
@@ -78,14 +96,14 @@ export default function PrintDeckScreen() {
     } finally { actionLock.current = false; setBusy(false); }
   }
 
-  if (deck === undefined && loadError) return <ErrorState message={loadError} onRetry={() => setReload((value) => value + 1)} />;
+  if (deck === undefined && loadError) return <ErrorState message={loadError} onRetry={() => void loadData()} />;
   if (deck === undefined) return <LoadingState label="Preparing print layouts" />;
   if (!deck) return <EmptyState title="Deck not found" body="Open Print from an active deck." />;
 
   const safeCount = cards.filter((card) => card.status !== 'needs_review').length;
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <LoadErrorNotice message={loadError} onRetry={() => setReload((value) => value + 1)} />
+      <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
       <View style={styles.hero}><View style={styles.heroIcon}><Ionicons name="print" size={24} color={colors.surface} /></View><View style={styles.heroCopy}><Text style={styles.eyebrow}>PRINT OR SAVE PDF</Text><Text style={styles.title}>{deck.title}</Text><Text style={styles.heroBody}>{safeCount} safe cards available. Cards waiting for source review are automatically excluded.</Text></View></View>
       <View style={styles.section}><Text style={styles.sectionTitle}>Choose a layout</Text><View style={styles.grid}>{LAYOUTS.map((item) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: layout === item.id }} key={item.id} onPress={() => setLayout(item.id)} style={[styles.choice, layout === item.id && styles.choiceSelected]}><View style={styles.choiceTop}><Text style={styles.choiceTitle}>{item.title}</Text>{layout === item.id ? <Ionicons name="checkmark-circle" size={19} color={colors.blue} /> : null}</View><Text style={styles.body}>{item.detail}</Text></Pressable>)}</View></View>
       <View style={styles.actions}><AppButton disabled={busy || !safeCount} icon="print-outline" label={busy ? 'Preparing…' : 'Print'} onPress={() => void printDeck()} /><AppButton disabled={busy || !safeCount} icon="document-outline" label={Platform.OS === 'web' ? 'Open print dialog' : 'Save or share PDF'} variant="secondary" onPress={() => void sharePdf()} /></View>

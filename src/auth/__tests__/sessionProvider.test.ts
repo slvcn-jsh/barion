@@ -1,3 +1,18 @@
+import {
+  completePasswordRecovery,
+  invalidatePasswordRecovery,
+  getVerifiedPasswordRecoverySession,
+  updateRecoveredPassword,
+  createSupabaseAccessTokenProvider,
+  getCurrentUser,
+  onAuthStateChange,
+  resetPassword,
+  restoreSession,
+  signIn,
+  signOut,
+  signUp,
+} from '@/auth/sessionProvider';
+
 jest.mock('expo-linking', () => ({ createURL: (path: string) => `barion://${path}` }));
 /**
  * Unit tests for src/auth/sessionProvider.ts
@@ -60,21 +75,6 @@ jest.mock('@/auth/supabaseClient', () => ({
   getSupabaseClient: () => mockSupabaseClient,
   createRecoveryAuthClient: () => ({ auth: { setSession: mockPinnedSetSession, updateUser: mockUpdateUser } }),
 }));
-
-import {
-  completePasswordRecovery,
-  invalidatePasswordRecovery,
-  getVerifiedPasswordRecoverySession,
-  updateRecoveredPassword,
-  createSupabaseAccessTokenProvider,
-  getCurrentUser,
-  onAuthStateChange,
-  resetPassword,
-  restoreSession,
-  signIn,
-  signOut,
-  signUp,
-} from '@/auth/sessionProvider';
 
 beforeEach(() => { jest.clearAllMocks(); invalidatePasswordRecovery(); });
 

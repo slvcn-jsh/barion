@@ -23,7 +23,7 @@ jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 jest.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
   digest: jest.fn(async (_alg: string, bytes: ArrayBuffer) => {
-    const { createHash: nodeCreateHash } = require('node:crypto') as typeof import('node:crypto');
+    const { createHash: nodeCreateHash } = jest.requireActual<typeof import('node:crypto')>('node:crypto');
     const hash = nodeCreateHash('sha256').update(Buffer.from(bytes)).digest();
     return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength);
   }),

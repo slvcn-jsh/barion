@@ -2,7 +2,13 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
-import { useAuth } from '@/auth';
+import { useAuth, createSupabaseAccessTokenProvider } from '@/auth';
+import {
+  inspectCloudAiReadiness,
+  probeCloudAiConnection,
+  type CloudAiReadiness,
+  type CloudConnectionDiagnostic,
+} from '@/ai/cloudReadiness';
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -18,6 +24,9 @@ export default function PrivacyScreen() {
   const { session, sessionReady } = useAuth();
   const subject = session?.user.id ?? null;
   const [preferences, setPreferences] = useState<Preferences | null>(null);
+  const [readiness, setReadiness] = useState<CloudAiReadiness | null>(null);
+  const [connectionResult, setConnectionResult] = useState<CloudConnectionDiagnostic | null>(null);
+  const [checkingConnection, setCheckingConnection] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [choice, setChoice] = useState<CloudChoice | null>(null);
@@ -28,7 +37,13 @@ export default function PrivacyScreen() {
   const requestChoice = (next: CloudChoice) => { authorizationSubject.current = subject; setChoice(next); };
   const focused = useRef(false);
   const reload = useCallback(async () => {
-    try { const value = await getCloudPreferences(); if (focused.current) { setPreferences(value); setError(null); } }
+    try {
+      const [value, nextReadiness] = await Promise.all([
+        getCloudPreferences(),
+        inspectCloudAiReadiness().catch(() => null),
+      ]);
+      if (focused.current) { setPreferences(value); setReadiness(nextReadiness); setError(null); }
+    }
     catch { if (focused.current) setError('Privacy settings could not be loaded. Cloud access remains blocked until settings are available.'); }
   }, []);
   useFocusEffect(useCallback(() => { focused.current = true; void reload(); return () => { focused.current = false; }; }, [reload]));
@@ -36,9 +51,28 @@ export default function PrivacyScreen() {
   async function save(patch: Partial<Preferences>) {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(null);
-    try { setPreferences(await updateCloudPreferences(patch)); setChoice(null); }
+    try {
+      const next = await updateCloudPreferences(patch);
+      const nextReadiness = await inspectCloudAiReadiness().catch(() => null);
+      setPreferences(next);
+      setReadiness(nextReadiness);
+      setConnectionResult(null);
+      setChoice(null);
+    }
     catch { setError('Privacy setting was not saved. Please try again.'); }
     finally { lock.current = false; setBusy(false); }
+  }
+  async function checkConnection() {
+    if (lock.current || checkingConnection) return;
+    setCheckingConnection(true);
+    try {
+      const diagnostic = await probeCloudAiConnection({
+        accessTokenProvider: createSupabaseAccessTokenProvider(),
+      });
+      if (focused.current) setConnectionResult(diagnostic);
+    } finally {
+      if (focused.current) setCheckingConnection(false);
+    }
   }
   function authorize() {
     if (authorizationSubject.current !== subject) { setChoice(null); setError('Your account changed. Review cloud authorization again.'); return; }
@@ -74,6 +108,18 @@ export default function PrivacyScreen() {
       <Text style={styles.body}>When enabled, selected source text, questions and recent chat history may be sent to the configured AI gateway and its model provider. Generated answers are study aids, not clinical verification.</Text>
       <View style={styles.toggle}><Text style={styles.toggleLabel}>Mobile PDF extraction service</Text><Switch accessibilityLabel="Mobile PDF extraction service" disabled={busy || !sessionReady} value={preferences.nativeExtractionEnabled} onValueChange={(enabled) => enabled ? requestChoice('nativeExtractionEnabled') : void save({ nativeExtractionEnabled: false })} /></View>
       <Text style={styles.body}>Mobile PDF extraction sends the selected PDF to the configured extraction service. Web PDF extraction runs locally. Disabling a cloud option blocks new work; a request already received by a server may finish.</Text>
+      {readiness ? <Text style={styles.body}>{readiness.summary}</Text> : null}
+      <AppButton
+        variant="secondary"
+        label={checkingConnection ? 'Checking cloud connection…' : 'Check cloud connection'}
+        disabled={busy || checkingConnection || !preferences.aiEnabled || accountChanged}
+        onPress={() => void checkConnection()}
+      />
+      {connectionResult ? (
+        <Text accessibilityLiveRegion="polite" style={connectionResult.authVerified ? styles.statusSuccess : styles.body}>
+          {connectionResult.detail}
+        </Text>
+      ) : null}
     </View>
     <View style={styles.card}>
       <Text style={styles.heading}>Backups and saved conversations</Text>
@@ -98,6 +144,7 @@ const styles = StyleSheet.create({
   card: { padding: 18, gap: 14, backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.line, minWidth: 0, width: '100%' },
   body: { color: colors.muted, fontFamily: fonts.regular, fontSize: 14, lineHeight: 22 },
   warning: { color: colors.red, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 22 },
+  statusSuccess: { color: colors.tealDark, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 22 },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: 14, minWidth: 0 },
   toggleLabel: { flex: 1, minWidth: 0, color: colors.ink, fontFamily: fonts.bold, fontSize: 14 },
   input: { minHeight: 48, minWidth: 0, width: '100%', padding: 14, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.line, color: colors.ink },

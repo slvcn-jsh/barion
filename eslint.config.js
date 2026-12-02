@@ -7,6 +7,13 @@ module.exports = defineConfig([
   { files: ['scripts/**/*.{js,cjs}'], languageOptions: { globals: { __dirname: 'readonly' } } },
   { files: ['jest.setup.js'], languageOptions: { globals: { jest: 'readonly' } } },
   {
+    files: ['src/components/bari3d/**/*.{ts,tsx}'],
+    rules: {
+      // Three.js / React Three Fiber intrinsic element props trigger react/no-unknown-property.
+      'react/no-unknown-property': ['warn', { ignore: ['position', 'rotation', 'dispose', 'object', 'intensity'] }],
+    },
+  },
+  {
     ignores: [
       'dist/**',
       '.expo/**',

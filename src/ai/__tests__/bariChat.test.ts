@@ -185,4 +185,53 @@ describe('Bari Chat Client', () => {
     expect(fallback.citations[0].locator).toBe('Page 1');
     expect(fallback.warnings).toContain('offline_fallback_low_match');
   });
+
+  it('records gateway fallback reason warnings when falling back after rate limit or auth failures', async () => {
+    const sampleEvidence = [
+      {
+        segmentId: 'seg-1',
+        locator: 'Page 1',
+        sectionPath: 'Pharmacology',
+        text: 'Selective beta-1 receptor antagonism lowers heart rate.',
+      },
+    ];
+    const rateLimited = await sendBariChatMessage(
+      { conversationId: 'conv-1', message: 'beta receptor', evidence: sampleEvidence },
+      {
+        config: {
+          gatewayUrl: 'https://gateway.barion.example',
+          model: 'gemini-3.8-flash',
+          timeoutMs: 10000,
+        },
+        accessTokenProvider: async () => 'jwt-token',
+        fetchImplementation: (async () => ({
+          ok: false,
+          status: 429,
+          json: async () => ({ error: { code: 'rate_limited', message: 'Daily quota reached', recoverable: true } }),
+        })) as unknown as typeof fetch,
+      },
+    );
+
+    const authFailed = await sendBariChatMessage(
+      { conversationId: 'conv-1', message: 'beta receptor', evidence: sampleEvidence },
+      {
+        config: {
+          gatewayUrl: 'https://gateway.barion.example',
+          model: 'gemini-3.8-flash',
+          timeoutMs: 10000,
+        },
+        accessTokenProvider: async () => 'jwt-token',
+        fetchImplementation: (async () => ({
+          ok: false,
+          status: 401,
+          json: async () => ({ error: { code: 'authentication_error', message: 'Expired', recoverable: false } }),
+        })) as unknown as typeof fetch,
+      },
+    );
+
+    expect(rateLimited.generation.provider).toBe('local-fallback');
+    expect(rateLimited.warnings).toContain('fallback_reason:rate_limited');
+    expect(authFailed.generation.provider).toBe('local-fallback');
+    expect(authFailed.warnings).toContain('fallback_reason:authentication_error');
+  });
 });

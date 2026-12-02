@@ -16,19 +16,20 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | --- | --- |
 | Clean npm install and Expo SDK 57 compatibility | Pass |
 | TypeScript | Pass |
-| ESLint | 0 errors, 22 warnings |
-| Node tooling/security/deploy tests | 15 pass |
-| Jest | 74 suites / 413 tests pass |
-| Python services | 355 pass; 2 explicit frozen-artifact skips |
-| Browser default / 320×700 / mocked AI fallback | 16/16 / 16/16 / 4/4 pass |
+| ESLint | 0 errors, 0 warnings |
+| Node tooling/security/deploy tests | 16 pass |
+| Jest | 74 suites / 419 tests pass |
+| Python services | 358 pass; 2 explicit frozen-artifact skips |
+| Browser default / 320×700 / mocked AI fallback | 17/17 / 17/17 / 4/4 pass |
 | Production web export, `deploy:verify` & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes) |
+| Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), and PR #2 (`46704425929`): `fast-ci`, `docker-containers` (non-root root-context build + boot smoke), `browser-acceptance` |
 | Local gateway health/auth | Both HTTP 200 |
 | Gemini catalog / embeddings | Catalog HTTP 200; corrected live embedding returns 768 dimensions |
 | Gemini generation / chat | Synthetic `cards` succeeded (HTTP 200, `PUBLISH: 1`, `gemini-3.8-flash`); synthetic `chat` hit HTTP 503 on both `gemini-3.8-flash` and fallback `gemini-3.5-flash-lite` (`8/8` canary budget used) |
 | Fresh Android prebuild | Pass |
 | Android debug assembly | Pass: arm64 APK, fresh prebuild, bounded native compile |
 | Physical device | None attached; acceptance blocked |
-| Docker images | Definitions reviewed; engine offline, build/runtime unverified |
+| Docker images | Hosted CI `docker-containers` build & non-root smoke verified on Linux (`39s` on PR #2); local Windows Docker daemon offline |
 | Production dependency audit | 0 critical, 3 high, 3 moderate metadata entries; reviewed URI backport active |
 
 Dependency disposition: [security maintenance](../development/dependency-security.md). The URI fix is tested through the installed CommonJS consumer and refuses unknown dependency versions. Scanner metadata is intentionally preserved. A clean audit or measured performance improvement is not claimed.
@@ -42,7 +43,7 @@ Dependency disposition: [security maintenance](../development/dependency-securit
 5. **Deployment operations:** build/scan prepared non-root images, validate hosted SQLite isolation headers, select approved monitoring, verify redaction/alerts, signing ownership and staged rollout/rollback. These require environment access and separate deployment authorization.
 6. **Medical evaluation:** collect independent target-learner and clinical/education labels, adjudicate, freeze consensus and select thresholds before release scoring. Ten project-authored calibration cases score 0.9 with one false rejection; they do not establish clinical accuracy.
 
-Two Python tests (`services/card_benchmark/tests/test_phase5_run.py` and `services/card_benchmark/tests/test_verifier_forensics.py`) explicitly skip unavailable canonical/frozen local artifacts; that boundary is documented rather than worked around. Twenty-two lint warnings and remaining dependency advisories have documented visibility; neither is hidden by blanket suppression. Hosted CI has been prepared and locally checked, but no GitHub run is claimed.
+Two Python tests (`services/card_benchmark/tests/test_phase5_run.py` and `services/card_benchmark/tests/test_verifier_forensics.py`) explicitly skip unavailable canonical/frozen local artifacts; that boundary is documented rather than worked around. Remaining dependency advisories remain visible and documented rather than hidden by blanket suppression. Hosted GitHub Actions (`fast-ci`, `docker-containers`, `browser-acceptance`) passed cleanly on PR #1 (`46692764612`), `master` (`46694155652`), and PR #2 (`46704425929`); live public deployment checks run once Supabase/Render/Vercel infrastructure is provisioned.
 
 ## Product and recovery limits
 

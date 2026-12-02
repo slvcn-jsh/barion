@@ -129,14 +129,18 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
     if (health.status !== 200) throw new Error(`Gateway /v1/health returned HTTP ${health.status}`);
     const unauth = await fetchImpl(`${cleanGateway}/v1/auth-check`);
     if (unauth.status !== 401) throw new Error(`Gateway /v1/auth-check must reject unsigned requests with 401 (got ${unauth.status})`);
-    const corsCheck = await fetchImpl(`${cleanGateway}/v1/card-generation`, {
-      method: 'POST',
-      headers: { Origin: 'https://untrusted-origin.example', 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    const allowOrigin = corsCheck.headers.get('access-control-allow-origin');
-    if (allowOrigin === '*' || allowOrigin === 'https://untrusted-origin.example' || corsCheck.status === 200) {
-      throw new Error('Gateway failed untrusted CORS origin rejection.');
+    const quotaUnauth = await fetchImpl(`${cleanGateway}/v1/quota`);
+    if (quotaUnauth.status !== 401) throw new Error(`Gateway /v1/quota must reject unsigned requests with 401 (got ${quotaUnauth.status})`);
+    for (const protectedRoute of ['/v1/card-generation', '/v1/clinical-vignettes']) {
+      const corsCheck = await fetchImpl(`${cleanGateway}${protectedRoute}`, {
+        method: 'POST',
+        headers: { Origin: 'https://untrusted-origin.example', 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const allowOrigin = corsCheck.headers.get('access-control-allow-origin');
+      if (allowOrigin === '*' || allowOrigin === 'https://untrusted-origin.example' || corsCheck.status === 200) {
+        throw new Error(`Gateway failed untrusted CORS origin rejection on ${protectedRoute}.`);
+      }
     }
     checks.push({ check: 'gateway-security', status: 'pass' });
   }

@@ -29,6 +29,7 @@ The newer working copy was recovered and the local implementation is validated. 
 | Milestone D Public Vercel & Cloud AI Hardening | Added `vercel.json` (COOP/COEP SQLite isolation headers, security headers, SPA fallback), `render.yaml` backend Docker blueprint, `scripts/verify-production-deploy.js` (`npm run deploy:verify`), and `docs/deployment/DEPLOY-VERCEL-PUBLIC.md`; fail-closed production env checks in `ai_gateway` and `ingestion_api` (Supabase JWT required, explicit HTTPS origins only, per-user daily quota + 429 `Retry-After`, `nosniff`/`no-store` headers); `src/ai/cloudReadiness.ts` UX banners in `BariChatModal.tsx` and `app/source/[id].tsx` | Provision live Supabase + hosted Python services + Vercel envs and run `deploy:verify --web-url ... --gateway-url ... --ingestion-url ...` |
 | Milestone E Docker + Vercel Parity & CI Workflows | Hardened `services/ai_gateway/Dockerfile` & `services/ingestion_api/Dockerfile` (`HEALTHCHECK`, `${PORT:-8080}`, UID `10001`), added root `docker-compose.yml`, created `scripts/verify-vercel-dist.js` (`npm run test:vercel-dist`) proving static `dist/` export loads in Chromium with `crossOriginIsolated: true` and HTTP 200 SPA deep links, and added `docker-containers` + `.github/workflows/live-deploy-verify.yml` CI workflows | Run `live-deploy-verify.yml` after live hosting is provisioned (`docker-containers`, `fast-ci`, and `browser-acceptance` passed on GitHub Actions PR #1 / `master`) |
 | Milestone F Source-Grounded Clinical Vignettes | Added `POST /v1/clinical-vignettes` with `vignette_grounding.py` (verbatim quote, polarity, zero-hallucinated-number, no answer-leak checks), deterministic local fallback `src/testing/vignettes.ts`, optional client enhancer `src/ai/vignettes.ts`, Test Mode UI rendering in `app/test.tsx`, and SQLite session persistence | Clinical/educational review of generated vignettes; live provider billing/quota tier |
+| Milestone G Cloud AI Quota Visibility, Source-Direct Bari Chat & Lint Cleanup | Added read-only `GET /v1/quota` and `X-RateLimit-*` response headers in `ai_gateway`, privacy-gated `probeCloudAiConnection` in `src/ai/cloudReadiness.ts` & `app/privacy.tsx`, source-direct `"Ask Bari about this source"` + provenance pills & rate-limit/auth fallback notices in `BariChatModal.tsx` & `app/source/[id].tsx`, expanded `verify-production-deploy.js` checks, and eliminated all ESLint warnings (`0 errors, 0 warnings`) | Live cloud endpoint verification with `--web-url`, `--gateway-url`, `--ingestion-url` after hosting setup |
 
 ## Correctness and security details
 
@@ -48,16 +49,17 @@ Local evidence resides under ignored `tmp/implementation-2026-12-01/`. Command o
 | --- | --- | --- |
 | Clean `npm ci` with postinstall | Pass; backport applied | `clean-install.txt`, `local-verification.json` |
 | TypeScript | Pass (`tsc --noEmit`: 0 errors) | Local `npm run check` |
-| ESLint | 0 errors, 22 warnings | Local `npm run check` |
-| Node launcher/security/deploy tests | 15 pass | Local `npm run test:scripts` |
+| ESLint | 0 errors, 0 warnings | Local `npm run check` |
+| Node launcher/security/deploy tests | 16 pass | Local `npm run test:scripts` |
 | Setup preflight | Pass (10 pass; optional `supabase-client` warning) | Local `npm run setup:check` |
-| Full Jest | 74 suites, 413 tests pass | Local `npm run check` |
-| Full Python, all four service areas | 355 pass, 2 artifact-dependent skips | Local `npm run test:services` |
-| Default browser acceptance (390×844) | 16/16 pass (incl. 10-route zero-overflow, modal focus, library tools, rich Test Mode & clinical vignettes) | Local `npm run test:e2e` |
-| 320×700 browser acceptance | 16/16 pass (incl. 10-route zero-overflow) | Local `npm run test:e2e` |
+| Full Jest | 74 suites, 419 tests pass | Local `npm run check` |
+| Full Python, all four service areas | 358 pass, 2 artifact-dependent skips | Local `npm run test:services` |
+| Default browser acceptance (390×844) | 17/17 pass (incl. 10-route zero-overflow, modal focus, library tools, rich Test Mode, clinical vignettes & source-direct Bari chat) | Local `npm run test:e2e` |
+| 320×700 browser acceptance | 17/17 pass (incl. 10-route zero-overflow & modal close) | Local `npm run test:e2e` |
 | Mocked AI fallback/persistence | 4/4 pass (local-only block + 60-candidate persistence) | Local `npm run test:e2e:ai-fallback` |
 | Expo SDK compatibility | Pass | `compatibility-verified.txt` |
 | Production web export, deploy verify & static `dist/` Chromium proof | Pass (`dist/`, `vercel.json`, `render.yaml`, 0 leaked secrets across 8 files; `crossOriginIsolated: true`, 7 direct SPA routes HTTP 200) | Local `npm run export:web && npm run deploy:verify && npm run test:vercel-dist` |
+| Hosted GitHub Actions CI (`PR #1`, `master`, `PR #2`) | Pass (`46692764612`, `46694155652`, `46704425929`: `fast-ci`, `docker-containers`, `browser-acceptance`) | GitHub Actions workflow runs |
 | Private-value scan of exported web bundle | Provider key absent; gateway token absent (0 hits) | Local export boundary scan |
 | Gateway health and auth-check | Both HTTP 200 with restored local configuration | `gateway-smoke.json` |
 | Workflow syntax/npm references | YAML parsed; referenced scripts exist | Local Node validation |

@@ -22,11 +22,11 @@ jest.mock('@/auth', () => ({
 }));
 // Keep this route test focused on auth state; shared button/loading rendering has its own coverage.
 jest.mock('@/components/AppButton', () => {
-  const { Pressable, Text } = require('react-native');
+  const { Pressable, Text } = jest.requireActual<typeof import('react-native')>('react-native');
   return { AppButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} disabled={disabled}><Text>{label}</Text></Pressable> };
 });
 jest.mock('@/components/ScreenState', () => {
-  const { Text } = require('react-native');
+  const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
   return { LoadingState: ({ label }: { label: string }) => <Text>{label}</Text> };
 });
 beforeEach(() => {

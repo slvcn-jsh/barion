@@ -33,6 +33,7 @@ export type ChatMessage = {
   text: string;
   citations?: BariCitation[];
   evidence?: BariChatSourceSegment[];
+  provenanceLabel?: string;
   createdAt: string;
   saveState?: 'saving' | 'failed';
 };
@@ -89,6 +90,13 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
         <View style={styles.bariHeaderRow}>
           <BariMascot size="sm" expression="explaining" showBadge animated={false} />
           <Text style={styles.bariName}>Bari</Text>
+          {msg.provenanceLabel ? (
+            <View style={styles.provenancePill}>
+              <Text numberOfLines={1} style={styles.provenanceText}>
+                {msg.provenanceLabel}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -282,9 +290,27 @@ export function BariChatModal({
         accessTokenProvider: createSupabaseAccessTokenProvider(), signal: controller.signal,
       });
       if (version !== epoch.current || controller.signal.aborted) return;
-      const message: ChatMessage = { id: createId('msg'), role: 'bari', text: response.message, citations: response.citations, evidence: response.evidence, createdAt: new Date().toISOString(), saveState: 'saving' };
+      const isLocalFallback = response.generation.provider === 'local-fallback';
+      const warnings = Array.isArray(response.warnings) ? response.warnings : [];
+      const message: ChatMessage = {
+        id: createId('msg'),
+        role: 'bari',
+        text: response.message,
+        citations: response.citations,
+        evidence: response.evidence,
+        provenanceLabel: isLocalFallback ? 'Offline source excerpt' : 'Cloud AI',
+        createdAt: new Date().toISOString(),
+        saveState: 'saving',
+      };
       autoScroll.current = true; setMessages((previous) => [...previous, message]);
-      setBariState(response.generation.provider === 'local-fallback' ? 'offline' : 'explaining');
+      setBariState(isLocalFallback ? 'offline' : 'explaining');
+      if (isLocalFallback) {
+        if (warnings.includes('fallback_reason:rate_limited')) {
+          setNotice('Cloud AI rate limit reached. Showing an offline source excerpt instead.');
+        } else if (warnings.includes('fallback_reason:authentication_error')) {
+          setNotice('Sign-in expired. Showing an offline source excerpt until you sign in again.');
+        }
+      }
       await persistMessage(message, targetConversation, version);
     } catch {
       if (version !== epoch.current || controller.signal.aborted) return;
@@ -640,6 +666,7 @@ const styles = StyleSheet.create({
   bariHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
     marginBottom: 6,
   },
@@ -647,6 +674,20 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 13,
     color: colors.blueDark,
+  },
+  provenancePill: {
+    backgroundColor: colors.surfaceTeal,
+    borderColor: colors.line,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    flexShrink: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  provenanceText: {
+    color: colors.tealDark,
+    fontFamily: fonts.semibold,
+    fontSize: 10,
   },
   messageText: {
     fontFamily: fonts.regular,
