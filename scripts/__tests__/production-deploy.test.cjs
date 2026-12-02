@@ -8,6 +8,7 @@ const {
   validateVercelConfig,
   validateRenderBlueprint,
   scanDistForLeakedSecrets,
+  verifyLiveEndpoints,
 } = require('../verify-production-deploy');
 const { startVercelDistServer } = require('../verify-vercel-dist');
 
@@ -69,4 +70,51 @@ test('startVercelDistServer applies vercel.json COOP/COEP headers, SPA fallback,
     if (handle) await handle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-vignettes CORS rejection', async () => {
+  const routes = [];
+  const passingFetch = async (url) => {
+    routes.push(url);
+    if (url.endsWith('/v1/health') || url.endsWith('/health')) {
+      return { status: 200, headers: new Headers() };
+    }
+    if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/extract')) {
+      return { status: 401, headers: new Headers() };
+    }
+    if (url.endsWith('/v1/card-generation') || url.endsWith('/v1/clinical-vignettes')) {
+      return { status: 403, headers: new Headers() };
+    }
+    return {
+      status: 200,
+      headers: new Headers({
+        'cross-origin-opener-policy': 'same-origin',
+        'cross-origin-embedder-policy': 'credentialless',
+      }),
+    };
+  };
+
+  const results = await verifyLiveEndpoints(
+    {
+      webUrl: 'https://barion.vercel.app',
+      gatewayUrl: 'https://gw.barion.example',
+      ingestionUrl: 'https://ing.barion.example',
+    },
+    passingFetch,
+  );
+  assert.equal(results.length, 3);
+  assert.ok(routes.includes('https://gw.barion.example/v1/quota'));
+  assert.ok(routes.includes('https://gw.barion.example/v1/clinical-vignettes'));
+
+  await assert.rejects(
+    () =>
+      verifyLiveEndpoints(
+        { gatewayUrl: 'https://gw.barion.example' },
+        async (url) => ({
+          status: url.endsWith('/v1/quota') ? 200 : url.endsWith('/v1/health') ? 200 : url.endsWith('/v1/auth-check') ? 401 : 403,
+          headers: new Headers(),
+        }),
+      ),
+    /\/v1\/quota/,
+  );
 });

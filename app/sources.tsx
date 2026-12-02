@@ -23,8 +23,8 @@ const preparationStages = [
 export default function SourcesScreen() {
   const actionLock = useRef(false);
   const focused = useRef(false);
+  const loadVersion = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
   const [visibleCount, setVisibleCount] = useState(30);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,27 +33,34 @@ export default function SourcesScreen() {
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
 
+  const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setLoading(true);
+    try {
+      await initializeDatabase();
+      const nextSources = await getSources();
+      if (focused.current && version === loadVersion.current) {
+        setLoadError(null);
+        setSources(nextSources);
+        setLoading(false);
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('Your sources could not be loaded.');
+        setLoading(false);
+      }
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      let active = true;
       focused.current = true;
-
-      async function refresh() {
-        setLoading(true);
-        await initializeDatabase();
-        const nextSources = await getSources();
-        if (active) {
-          setLoadError(null);
-          setSources(nextSources);
-          setLoading(false);
-        }
-      }
-
-      void refresh().catch(() => { if (active) { setLoadError('Your sources could not be loaded.'); setLoading(false); } });
+      void loadData();
       return () => {
-        active = false; focused.current = false;
+        focused.current = false;
+        loadVersion.current += 1;
       };
-    }, [reload]),
+    }, [loadData]),
   );
 
   async function handleImportFile(type?: 'pdf' | 'text') {
@@ -105,7 +112,7 @@ export default function SourcesScreen() {
     }
   }
 
-  if (loadError && !sources.length) return <ErrorState message={loadError} onRetry={() => setReload((value) => value + 1)} />;
+  if (loadError && !sources.length) return <ErrorState message={loadError} onRetry={() => void loadData()} />;
   if (loading && !sources.length) {
     return <LoadingState label="Opening your study materials" />;
   }
@@ -113,7 +120,7 @@ export default function SourcesScreen() {
   return (
     <AppShell active="add">
       <ScrollView contentContainerStyle={styles.container}>
-        <LoadErrorNotice message={loadError} onRetry={() => setReload((value) => value + 1)} />
+        <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
         {importing ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>Preparing your source. Import continues if you leave this screen.</Text> : null}
         {/* Header */}
         <View style={styles.intro}>

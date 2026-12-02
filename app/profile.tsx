@@ -25,19 +25,34 @@ export default function ProfileScreen() {
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
   const saveTail = useRef<Promise<unknown>>(Promise.resolve());
   const saveVersion = useRef(0);
 
+  const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    try {
+      await initializeDatabase();
+      const next = await getStudyProfile();
+      if (focused.current && version === loadVersion.current) {
+        setProfile(next);
+        setLoadError(null);
+        void syncStudyReminders(next, false).catch(() => undefined);
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('Your study profile could not be loaded.');
+      }
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      let active = true;
-      void initializeDatabase()
-        .then(getStudyProfile)
-        .then((next) => { if (active) { setProfile(next); setLoadError(null); void syncStudyReminders(next, false).catch(() => undefined); } })
-        .catch(() => { if (active) setLoadError('Your study profile could not be loaded.'); });
-      return () => { active = false; };
-    }, [reload]),
+      focused.current = true;
+      void loadData();
+      return () => { focused.current = false; loadVersion.current += 1; };
+    }, [loadData]),
   );
 
   async function choose(patch: Partial<StudyProfile>) {
@@ -70,13 +85,13 @@ export default function ProfileScreen() {
     } finally { if (version === saveVersion.current) setSaving(false); }
   }
 
-  if (!profile && loadError) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
+  if (!profile && loadError) return <ErrorState message={loadError} onRetry={() => void loadData()} />;
   if (!profile) return <LoadingState label="Loading Study Profile" />;
 
   return (
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
-        <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
+        <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
       <View style={[styles.hero, compact && { flexDirection: 'column', alignItems: 'stretch' }]}>
         <View style={styles.heroIcon}><Ionicons name="options" size={25} color={colors.surface} /></View>
         <View style={styles.heroCopy}>

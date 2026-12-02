@@ -20,6 +20,7 @@ import { BariMascot, type BariExpression } from '@/components/BariMascot';
 import type { Bari3DState, BariModelProps } from './BariModel.types';
 import { animationPlanForState } from './bariAnimation';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- Metro requires static require() for bundled .glb 3D assets.
 const bariAsset = require('../../../assets/3d/bari/bari_animated.glb');
 const MODEL_BASE_Y = -1.9;
 const CLIP_FADE_SECONDS = 0.2;

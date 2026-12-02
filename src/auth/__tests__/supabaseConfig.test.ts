@@ -15,7 +15,10 @@ afterEach(() => {
 });
 function client() {
   let result: unknown;
-  jest.isolateModules(() => { result = require('@/auth/supabaseClient').getSupabaseClient(); });
+  jest.isolateModules(() => {
+    const supabaseClient = jest.requireActual('@/auth/supabaseClient') as typeof import('@/auth/supabaseClient');
+    result = supabaseClient.getSupabaseClient();
+  });
   return result;
 }
 it('accepts template publishable key while preserving legacy anon key compatibility', () => {

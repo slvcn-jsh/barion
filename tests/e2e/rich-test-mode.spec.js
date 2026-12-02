@@ -90,4 +90,32 @@ test.describe('rich test formats and advisory short-answer feedback', () => {
     await expect(page.getByText(/Sample PDF - page/).first()).toBeVisible();
     expect(runtimeErrors).toEqual([]);
   });
+
+  test('opens Bari chat directly from a source detail page with offline source provenance', async ({ page }) => {
+    const runtimeErrors = [];
+    page.on('pageerror', (error) => runtimeErrors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Supabase env vars missing')) {
+        runtimeErrors.push(message.text());
+      }
+    });
+
+    await page.goto('/sources', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Open Barion demo pharmacology notes' }).click();
+    await expect(page.getByRole('button', { name: 'Ask Bari about this source' })).toBeVisible();
+    await page.getByRole('button', { name: 'Ask Bari about this source' }).click();
+
+    await expect(page.getByLabel('Message Bari')).toBeVisible();
+    await page.getByLabel('Message Bari').fill('What is the principal glucose-lowering action of metformin?');
+    await page.getByLabel('Send message').click();
+
+    await expect(page.getByText('Offline source excerpt', { exact: true })).toBeVisible();
+    await expect(page.getByText('SOURCE EVIDENCE', { exact: true })).toBeVisible();
+    const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(hasOverflow).toBe(false);
+
+    await page.getByLabel('Close Bari chat').click();
+    await expect(page.getByLabel('Message Bari')).toBeHidden();
+    expect(runtimeErrors).toEqual([]);
+  });
 });

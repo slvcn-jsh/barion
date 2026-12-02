@@ -55,7 +55,8 @@ export default function TestScreen() {
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
   const [phase, setPhase] = useState<Phase>('setup');
   const [deckId, setDeckId] = useState(params.deckId || 'all');
   const [moduleId, setModuleId] = useState(params.moduleId || '');
@@ -86,29 +87,42 @@ export default function TestScreen() {
   const [resumableSession, setResumableSession] = useState<ActiveTestSession | null>(null);
   const [autoStarted, setAutoStarted] = useState(false);
 
+  const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    try {
+      await initializeDatabase();
+      const [nextDashboard, nextProfile, activeSession, nextCourses] = await Promise.all([
+        getDashboard(),
+        getStudyProfile(),
+        getLatestActiveTestSession(),
+        getCourses(),
+      ]);
+      if (!focused.current || version !== loadVersion.current) return;
+      setLoadError(null);
+      setDashboard(nextDashboard);
+      setCourses(nextCourses);
+      setProfile(nextProfile);
+      setResumableSession(activeSession);
+      if (!params.limit) setQuestionLimit(nextProfile.sessionLength || 20);
+      if (!params.format) {
+        setFormat(nextProfile.examGoal === 'board-style' || nextProfile.examGoal === 'clinical-recall' ? 'clinical' : 'adaptive');
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('Test Mode could not load your local library.');
+      }
+    }
+  }, [params.format, params.limit]);
+
   useFocusEffect(
     useCallback(() => {
-      let active = true;
-      void initializeDatabase().then(async () => {
-        const [nextDashboard, nextProfile, activeSession, nextCourses] = await Promise.all([
-          getDashboard(),
-          getStudyProfile(),
-          getLatestActiveTestSession(),
-          getCourses(),
-        ]);
-        if (!active) return;
-        setLoadError(null);
-        setDashboard(nextDashboard);
-        setCourses(nextCourses);
-        setProfile(nextProfile);
-        setResumableSession(activeSession);
-        if (!params.limit) setQuestionLimit(nextProfile.sessionLength || 20);
-        if (!params.format) {
-          setFormat(nextProfile.examGoal === 'board-style' || nextProfile.examGoal === 'clinical-recall' ? 'clinical' : 'adaptive');
-        }
-      }).catch(() => { if (active) setLoadError('Test Mode could not load your local library.'); });
-      return () => { active = false; };
-    }, [reload, params.format, params.limit]),
+      focused.current = true;
+      void loadData();
+      return () => {
+        focused.current = false;
+        loadVersion.current += 1;
+      };
+    }, [loadData]),
   );
 
   const current = questions[questionIndex];
@@ -282,7 +296,7 @@ export default function TestScreen() {
   }
 
 
-  if (loadError && (!dashboard || !profile)) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
+  if (loadError && (!dashboard || !profile)) return <ErrorState message={loadError} onRetry={() => void loadData()} />;
   if (!dashboard || !profile) {
     return (
       <AppShell active="study">
@@ -300,7 +314,7 @@ export default function TestScreen() {
     return (
       <AppShell active="study">
       <ScrollView contentContainerStyle={styles.container}>
-          <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
+          <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
         <View style={styles.hero}>
           <View style={styles.heroIcon}><Ionicons name="school" size={27} color={colors.surface} /></View>
           <View style={styles.heroCopy}>

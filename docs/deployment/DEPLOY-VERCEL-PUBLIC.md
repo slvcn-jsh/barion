@@ -71,4 +71,4 @@ node scripts/verify-production-deploy.js `
   --ingestion-url https://<your-ingestion-domain>
 ```
 
-Finally, sign in on the live web app, opt in under `/privacy`, and test one Smart Generation upload and one source-grounded Bari Chat question before sharing publicly. Recall that Barion citations establish source support rather than independent medical verification, and learning libraries remain stored locally per browser/device.
+Finally, sign in on the live web app, opt in under `/privacy`, tap **Check cloud connection** (which verifies `/v1/health` and read-only `GET /v1/quota` / `X-RateLimit-*` burst and daily remaining limits without consuming quota), and test one Smart Generation upload and one source-grounded Bari Chat question before sharing publicly. Recall that Barion citations establish source support rather than independent medical verification, and learning libraries remain stored locally per browser/device.

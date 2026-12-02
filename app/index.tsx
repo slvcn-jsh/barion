@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
@@ -20,38 +20,47 @@ export default function HomeScreen() {
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
   const [bariChatOpen, setBariChatOpen] = useState(false);
+  const focused = useRef(false);
+  const loadVersion = useRef(0);
+
+  const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setLoading(true);
+    try {
+      await initializeDatabase();
+      const [nextDashboard, nextProfile, nextPlan] = await Promise.all([
+        getDashboard(),
+        getStudyProfile(),
+        getDailyPlan(),
+      ]);
+      if (focused.current && version === loadVersion.current) {
+        setLoadError(null);
+        setDashboard(nextDashboard);
+        setProfile(nextProfile);
+        setDailyPlan(nextPlan);
+        setLoading(false);
+      }
+    } catch {
+      if (focused.current && version === loadVersion.current) {
+        setLoadError('Your study workspace could not be loaded.');
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      let active = true;
-
-      async function refresh() {
-        setLoading(true);
-        await initializeDatabase();
-        const [nextDashboard, nextProfile, nextPlan] = await Promise.all([
-          getDashboard(),
-          getStudyProfile(),
-          getDailyPlan(),
-        ]);
-        if (active) {
-          setLoadError(null);
-          setDashboard(nextDashboard);
-          setProfile(nextProfile);
-          setDailyPlan(nextPlan);
-          setLoading(false);
-        }
-      }
-
-      void refresh().catch(() => { if (active) { setLoadError('Your study workspace could not be loaded.'); setLoading(false); } });
+      focused.current = true;
+      void loadData();
       return () => {
-        active = false;
+        focused.current = false;
+        loadVersion.current += 1;
       };
-    }, [reload]),
+    }, [loadData]),
   );
 
-  if (loadError && !dashboard) return <ErrorState message={loadError} onRetry={() => setReload((v) => v + 1)} />;
+  if (loadError && !dashboard) return <ErrorState message={loadError} onRetry={() => void loadData()} />;
   if ((loading && !dashboard) || !dashboard || !dailyPlan || !profile) {
     return <LoadingState label="Preparing your study workspace" />;
   }
@@ -64,7 +73,7 @@ export default function HomeScreen() {
   return (
     <AppShell active="today">
       <ScrollView contentContainerStyle={styles.container}>
-        <LoadErrorNotice message={loadError} onRetry={() => setReload((v) => v + 1)} />
+        <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
         {/* Study Hero */}
         <View style={styles.hero}>
           <View style={styles.heroHeader}>
