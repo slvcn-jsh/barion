@@ -10,7 +10,7 @@ const {
   scanDistForLeakedSecrets,
   verifyLiveEndpoints,
 } = require('../verify-production-deploy');
-const { startVercelDistServer } = require('../verify-vercel-dist');
+const { startVercelDistServer, parseWebUrlArg } = require('../verify-vercel-dist');
 
 test('vercel.json satisfies SQLite cross-origin isolation and SPA rewrite requirements', () => {
   const root = path.resolve(__dirname, '../..');
@@ -134,4 +134,16 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
       ),
     /\/v1\/metrics/,
   );
+});
+
+test('verify-vercel-dist parseWebUrlArg extracts normalized live URL and live-deploy-verify workflow runs Chromium check', () => {
+  assert.equal(parseWebUrlArg(['--web-url', 'https://barion-study.vercel.app/']), 'https://barion-study.vercel.app');
+  assert.equal(parseWebUrlArg([]), '');
+
+  const workflow = fs.readFileSync(
+    path.resolve(__dirname, '../../.github/workflows/live-deploy-verify.yml'),
+    'utf8',
+  );
+  assert.match(workflow, /verify-production-deploy\.js/);
+  assert.match(workflow, /verify-vercel-dist\.js --web-url/);
 });

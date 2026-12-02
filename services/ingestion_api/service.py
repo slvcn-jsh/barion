@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from uuid import uuid4
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,7 +35,11 @@ def create_app() -> FastAPI:
                   description="Stateless bounded PDF extraction for Barion mobile imports.")
     app.state.slots = asyncio.Semaphore(_bound("BARION_INGESTION_MAX_CONCURRENT", 2, 1, 8))
     app.state.timeout_seconds = _bound("BARION_INGESTION_TIMEOUT_SECONDS", 45, 1, 120)
-    app.state.rate_limiter = InMemoryRateLimiter(limit=15)
+    app.state.rate_limiter = InMemoryRateLimiter(
+        limit=_bound("BARION_INGESTION_RATE_LIMIT_REQUESTS", 15, 1, 300),
+        window_seconds=_bound("BARION_INGESTION_RATE_LIMIT_WINDOW_SECONDS", 60, 1, 3600),
+        daily_limit=_bound("BARION_INGESTION_DAILY_REQUEST_LIMIT", 100, 1, 5000),
+    )
     app.state.auth_mode = os.getenv("BARION_INGESTION_AUTH_MODE", "local").strip().lower()
     app.state.production = os.getenv("BARION_ENV", "development").strip().lower() in {"production", "prod"}
     app.state.authenticator = None
@@ -53,17 +58,24 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def protect_extraction(request: Request, call_next):
+        supplied_id = request.headers.get("x-request-id", "")
+        request_id = supplied_id if supplied_id and len(supplied_id) <= 200 and all(
+            ch.isalnum() or ch in "-_.:" for ch in supplied_id
+        ) else str(uuid4())
+        request.state.logical_request_id = request_id
+
         if request.url.path != "/v1/extract" or request.method != "POST":
             response = await call_next(request)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("X-Request-ID", request_id)
             return response
         try:
             origin = request.headers.get("origin")
             if origin and origin not in app.state.allowed_origins:
                 raise HTTPException(403, "This web origin is not allowed.")
             subject = await _authenticate(request)
-            app.state.rate_limiter.check(subject)
+            snapshot = app.state.rate_limiter.check(subject)
             if app.state.slots.locked():
                 raise HTTPException(503, "Extraction is busy. Try again shortly.")
             async with app.state.slots:
@@ -87,24 +99,39 @@ def create_app() -> FastAPI:
                 response = await call_next(request)
                 response.headers.setdefault("X-Content-Type-Options", "nosniff")
                 response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("X-Request-ID", request_id)
+                response.headers["X-RateLimit-Limit"] = str(snapshot.limit)
+                response.headers["X-RateLimit-Remaining"] = str(snapshot.remaining)
+                if snapshot.daily_limit is not None and snapshot.daily_remaining is not None:
+                    response.headers["X-RateLimit-Daily-Limit"] = str(snapshot.daily_limit)
+                    response.headers["X-RateLimit-Daily-Remaining"] = str(snapshot.daily_remaining)
                 return response
         except TimeoutError:
             return JSONResponse(
                 {"detail": "PDF upload timed out."},
                 status_code=408,
-                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Request-ID": request_id},
             )
         except HTTPException as error:
+            headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Request-ID": request_id}
+            if error.status_code == 401:
+                headers["WWW-Authenticate"] = "Bearer"
             return JSONResponse(
                 {"detail": error.detail},
                 status_code=error.status_code,
-                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+                headers=headers,
             )
         except GatewayError as error:
+            headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Request-ID": request_id}
+            if error.status_code == 401:
+                headers["WWW-Authenticate"] = "Bearer"
+            retry_after = (error.diagnostics or {}).get("retryAfterSeconds")
+            if isinstance(retry_after, (int, float)):
+                headers["Retry-After"] = str(retry_after)
             return JSONResponse(
                 {"detail": error.message},
                 status_code=error.status_code,
-                headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+                headers=headers,
             )
 
     @app.get("/health")
@@ -149,7 +176,15 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware, allow_origins=app.state.allowed_origins,
         allow_credentials=False, allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Daily-Limit",
+            "X-RateLimit-Daily-Remaining",
+        ],
     )
     return app
 
