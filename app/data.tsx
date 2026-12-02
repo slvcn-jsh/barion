@@ -1,16 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile, Paths } from 'expo-file-system';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { useCallback, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useAuth } from '@/auth';
 import type { BackupSummary } from '@/backup/format';
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
 import { ModalFocusScope } from '@/components/ModalFocusScope';
 import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
+import { cloudTransmissionAllowed } from '@/privacy/preferences';
 import {
   createBarionBackup,
   getOfflineDataSummary,
@@ -18,6 +20,12 @@ import {
   restoreBarionBackup,
   type OfflineDataSummary,
 } from '@/storage/backup';
+import {
+  getCloudSyncMeta,
+  pullAndMergeCloudSyncSnapshot,
+  syncCloudLibrary,
+  type CloudSyncMeta,
+} from '@/sync/cloudSync';
 import { colors, fonts, radii } from '@/theme/colors';
 
 type SelectedBackup = {
@@ -28,14 +36,28 @@ type SelectedBackup = {
 };
 
 export default function DataAndOfflineScreen() {
+  const { session } = useAuth();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [summary, setSummary] = useState<OfflineDataSummary | null>(null);
+  const [syncMeta, setSyncMeta] = useState<CloudSyncMeta>({ lastSyncedAt: null, lastChecksum: null });
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedBackup | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState<'backup' | 'choose' | 'restore' | null>(null);
+  const [busy, setBusy] = useState<'backup' | 'choose' | 'restore' | 'sync' | 'pull' | null>(null);
 
   const refresh = useCallback(async () => {
-    try { setSummary(await getOfflineDataSummary()); setLoadError(null); }
+    try {
+      const [nextSummary, nextMeta, nextSyncAllowed] = await Promise.all([
+        getOfflineDataSummary(),
+        getCloudSyncMeta().catch(() => ({ lastSyncedAt: null, lastChecksum: null })),
+        cloudTransmissionAllowed('cloud-sync').catch(() => false),
+      ]);
+      setSummary(nextSummary);
+      setSyncMeta(nextMeta);
+      setSyncEnabled(nextSyncAllowed);
+      setLoadError(null);
+    }
     catch { setLoadError('Offline data details could not be loaded.'); }
   }, []);
 
@@ -221,11 +243,17 @@ export default function DataAndOfflineScreen() {
 
         <View style={styles.section}>
           <View style={styles.sectionHeading}>
-            <View style={styles.sectionIcon}><Ionicons name="cloud-offline-outline" size={22} color={colors.blueDark} /></View>
+            <View style={styles.sectionIcon}>
+              <Ionicons name={syncEnabled && session ? 'cloud-done-outline' : 'cloud-offline-outline'} size={22} color={colors.blueDark} />
+            </View>
             <View style={styles.sectionCopy}>
-              <Text style={styles.sectionTitle}>Cloud sync is not connected</Text>
+              <Text style={styles.sectionTitle}>
+                {syncEnabled && session ? 'Cross-device cloud sync ready' : 'Cloud sync is off (local-first)'}
+              </Text>
               <Text style={styles.body}>
-                Barion is fully local-first today. {summary.pendingSyncCount.toLocaleString()} local change{summary.pendingSyncCount === 1 ? ' is' : 's are'} recorded for a future account-sync service, but nothing is uploaded silently.
+                {syncEnabled && session
+                  ? `Signed in as ${session.user.email ?? 'account'}. Sync merges non-destructively with Supabase before uploading your updated snapshot.`
+                  : `Barion stays local-first by default. ${summary.pendingSyncCount.toLocaleString()} local change${summary.pendingSyncCount === 1 ? ' is' : 's are'} ready whenever you opt into cloud sync.`}
               </Text>
             </View>
           </View>
@@ -234,6 +262,56 @@ export default function DataAndOfflineScreen() {
             <StatusItem icon="document-text-outline" label={`${summary.recoveredSourceCount} sources recovered from backup`} />
             <StatusItem icon="flask-outline" label={`${summary.testCount} test sessions preserved`} />
           </View>
+          {syncEnabled && session ? (
+            <View style={styles.actions}>
+              <AppButton
+                disabled={Boolean(busy)}
+                icon="sync-outline"
+                label={busy === 'sync' ? 'Syncing…' : 'Sync now (merge & upload)'}
+                onPress={() => {
+                  if (busy) return;
+                  setBusy('sync');
+                  setSyncNotice(null);
+                  void syncCloudLibrary()
+                    .then((res) => {
+                      setSyncNotice(`Synced cleanly (${res.pulledCount} merged from cloud).`);
+                      return refresh();
+                    })
+                    .catch((err) => setSyncNotice(errorMessage(err)))
+                    .finally(() => setBusy(null));
+                }}
+              />
+              <AppButton
+                disabled={Boolean(busy)}
+                icon="cloud-download-outline"
+                label={busy === 'pull' ? 'Merging…' : 'Pull & merge'}
+                variant="secondary"
+                onPress={() => {
+                  if (busy) return;
+                  setBusy('pull');
+                  setSyncNotice(null);
+                  void pullAndMergeCloudSyncSnapshot()
+                    .then((res) => {
+                      setSyncNotice(res.checksum ? `Merged ${res.pulledCount} record(s) from cloud.` : 'No cloud snapshot saved for this account yet.');
+                      return refresh();
+                    })
+                    .catch((err) => setSyncNotice(errorMessage(err)))
+                    .finally(() => setBusy(null));
+                }}
+              />
+            </View>
+          ) : (
+            <View style={styles.actions}>
+              <AppButton
+                icon="shield-checkmark-outline"
+                label="Configure in Privacy"
+                variant="secondary"
+                onPress={() => router.push('/privacy')}
+              />
+            </View>
+          )}
+          {syncNotice ? <Text accessibilityLiveRegion="polite" style={styles.body}>{syncNotice}</Text> : null}
+          {syncMeta.lastSyncedAt ? <Text style={styles.meta}>Last cloud sync {formatDateTime(syncMeta.lastSyncedAt)}</Text> : null}
           {summary.lastRestoreAt ? <Text style={styles.meta}>Last restore {formatDateTime(summary.lastRestoreAt)}</Text> : null}
         </View>
       </ScrollView>

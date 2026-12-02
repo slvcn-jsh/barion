@@ -18,8 +18,9 @@ beforeEach(() => {
 test('a new device or malformed preference never grants transmission', async () => {
   expect(await cloudTransmissionAllowed()).toBe(false);
   stored = '{bad';
-  expect(await getCloudPreferences()).toEqual({ aiEnabled: false, nativeExtractionEnabled: false, authorizedSubject: null });
+  expect(await getCloudPreferences()).toEqual({ aiEnabled: false, nativeExtractionEnabled: false, cloudSyncEnabled: false, authorizedSubject: null });
   expect(await cloudTransmissionAllowed('native-extraction')).toBe(false);
+  expect(await cloudTransmissionAllowed('cloud-sync')).toBe(false);
 });
 
 test('AI and PDF extraction need separate explicit consent', async () => {
@@ -39,6 +40,13 @@ test('another account cannot reuse prior account permission', async () => {
   await updateCloudPreferences({ aiEnabled: true, authorizedSubject: 'B' });
   expect(await cloudTransmissionAllowed()).toBe(true);
   expect(await cloudTransmissionAllowed('native-extraction')).toBe(false);
+});
+
+test('cloud sync needs separate explicit consent bound to current account', async () => {
+  jest.mocked(restoreSession).mockResolvedValue({ user: { id: 'sync-user' } } as never);
+  await updateCloudPreferences({ cloudSyncEnabled: true, authorizedSubject: 'sync-user' });
+  expect(await cloudTransmissionAllowed('cloud-sync')).toBe(true);
+  expect(await cloudTransmissionAllowed('ai')).toBe(false);
 });
 
 test('sign-out does not inherit signed-in consent', async () => {

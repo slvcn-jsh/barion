@@ -183,6 +183,7 @@ export function BariChatModal({
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
+  const [slowWake, setSlowWake] = useState(false);
   const requestController = useRef<AbortController | null>(null);
   const pendingAnswers = useRef(new Map<string, () => Promise<void>>());
   const historyLock = useRef(false);
@@ -194,6 +195,15 @@ export function BariChatModal({
     const timeout = setTimeout(() => setBariState('idle'), BARI_TRANSIENT_STATE_MS);
     return () => clearTimeout(timeout);
   }, [bariState]);
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowWake(false);
+      return;
+    }
+    const timeout = setTimeout(() => setSlowWake(true), 8000);
+    return () => clearTimeout(timeout);
+  }, [loading]);
 
   useEffect(() => {
     const version = ++epoch.current;
@@ -473,7 +483,11 @@ export function BariChatModal({
                 <View style={[styles.messageBubble, styles.bariBubble, styles.loadingBubble]}>
                   <BariMascot size="sm" expression="thinking" />
                   <ActivityIndicator color={colors.teal} size="small" style={styles.loadingSpinner} />
-                  <Text style={styles.loadingText}>Bari is reading your notes…</Text>
+                  <Text style={styles.loadingText}>
+                    {slowWake
+                      ? 'Waking Cloud AI server (free hosting may take 30–50s on first request)…'
+                      : 'Bari is reading your notes…'}
+                  </Text>
                 </View>
               ) : null
             }

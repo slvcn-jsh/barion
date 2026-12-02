@@ -11,8 +11,9 @@ on:
         required: true
         type: string
       ingestion_url:
-        description: Deployed Ingestion API HTTPS URL
-        required: true
+        description: Optional Deployed Ingestion API HTTPS URL (omit for web-only free deploy)
+        required: false
+        default: ''
         type: string
 
 jobs:
@@ -25,10 +26,11 @@ jobs:
           node-version: '22.13.1'
       - name: Verify live Vercel headers, CORS, and Supabase auth boundaries
         run: |
-          node scripts/verify-production-deploy.js \
-            --web-url "${{ inputs.web_url }}" \
-            --gateway-url "${{ inputs.gateway_url }}" \
-            --ingestion-url "${{ inputs.ingestion_url }}"
+          args=(--web-url "${{ inputs.web_url }}" --gateway-url "${{ inputs.gateway_url }}")
+          if [ -n "${{ inputs.ingestion_url }}" ]; then
+            args+=(--ingestion-url "${{ inputs.ingestion_url }}")
+          fi
+          node scripts/verify-production-deploy.js "${args[@]}"
       - name: Install Node dependencies for live Chromium SPA verification
         run: npm ci
       - name: Install Chromium for live SPA verification

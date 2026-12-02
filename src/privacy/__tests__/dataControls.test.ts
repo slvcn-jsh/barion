@@ -119,6 +119,7 @@ describe('clearLocalLearningData', () => {
     expect(await getCloudPreferences()).toEqual({
       aiEnabled: false,
       nativeExtractionEnabled: false,
+      cloudSyncEnabled: false,
       authorizedSubject: null,
     });
 

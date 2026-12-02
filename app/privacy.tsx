@@ -18,7 +18,7 @@ import { getCloudPreferences, updateCloudPreferences } from '@/privacy/preferenc
 import { colors, fonts, radii } from '@/theme/colors';
 
 type Preferences = Awaited<ReturnType<typeof getCloudPreferences>>;
-type CloudChoice = 'aiEnabled' | 'nativeExtractionEnabled' | 'reauthorize';
+type CloudChoice = 'aiEnabled' | 'nativeExtractionEnabled' | 'cloudSyncEnabled' | 'reauthorize';
 
 export default function PrivacyScreen() {
   const { session, sessionReady } = useAuth();
@@ -76,7 +76,12 @@ export default function PrivacyScreen() {
   }
   function authorize() {
     if (authorizationSubject.current !== subject) { setChoice(null); setError('Your account changed. Review cloud authorization again.'); return; }
-    void save({ ...(choice === 'aiEnabled' ? { aiEnabled: true } : {}), ...(choice === 'nativeExtractionEnabled' ? { nativeExtractionEnabled: true } : {}), authorizedSubject: subject });
+    void save({
+      ...(choice === 'aiEnabled' ? { aiEnabled: true } : {}),
+      ...(choice === 'nativeExtractionEnabled' ? { nativeExtractionEnabled: true } : {}),
+      ...(choice === 'cloudSyncEnabled' ? { cloudSyncEnabled: true } : {}),
+      authorizedSubject: subject,
+    });
   }
   async function erase() {
     if (lock.current || eraseText !== 'ERASE') return;
@@ -88,7 +93,7 @@ export default function PrivacyScreen() {
 
   if (!preferences && error) return <ErrorState message={error} onRetry={() => void reload()} />;
   if (!preferences) return <LoadingState label="Loading privacy settings" />;
-  const accountChanged = preferences.authorizedSubject !== subject && (preferences.aiEnabled || preferences.nativeExtractionEnabled);
+  const accountChanged = preferences.authorizedSubject !== subject && (preferences.aiEnabled || preferences.nativeExtractionEnabled || preferences.cloudSyncEnabled);
   return <AppShell active="more"><ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
     <Text accessibilityRole="header" style={styles.title}>Privacy and data</Text>
     <LoadErrorNotice message={error} onRetry={() => void reload()} />
@@ -108,6 +113,8 @@ export default function PrivacyScreen() {
       <Text style={styles.body}>When enabled, selected source text, questions and recent chat history may be sent to the configured AI gateway and its model provider. Generated answers are study aids, not clinical verification.</Text>
       <View style={styles.toggle}><Text style={styles.toggleLabel}>Mobile PDF extraction service</Text><Switch accessibilityLabel="Mobile PDF extraction service" disabled={busy || !sessionReady} value={preferences.nativeExtractionEnabled} onValueChange={(enabled) => enabled ? requestChoice('nativeExtractionEnabled') : void save({ nativeExtractionEnabled: false })} /></View>
       <Text style={styles.body}>Mobile PDF extraction sends the selected PDF to the configured extraction service. Web PDF extraction runs locally. Disabling a cloud option blocks new work; a request already received by a server may finish.</Text>
+      <View style={styles.toggle}><Text style={styles.toggleLabel}>Cross-device cloud sync (optional)</Text><Switch accessibilityLabel="Cross-device cloud sync" disabled={busy || !sessionReady || !subject} value={preferences.cloudSyncEnabled} onValueChange={(enabled) => enabled ? requestChoice('cloudSyncEnabled') : void save({ cloudSyncEnabled: false })} /></View>
+      <Text style={styles.body}>When signed in and enabled, sync merges decks, cards, FSRS review events, tags, and chat history with your private Supabase row. Original document binaries remain local.</Text>
       {readiness ? <Text style={styles.body}>{readiness.summary}</Text> : null}
       <AppButton
         variant="secondary"

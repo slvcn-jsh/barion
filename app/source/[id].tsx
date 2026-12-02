@@ -51,6 +51,7 @@ export default function SourceDetailScreen() {
   const [showFullGuide, setShowFullGuide] = useState(false);
   const [confirmation, setConfirmation] = useState<'cards' | 'source' | null>(null);
   const [showBari, setShowBari] = useState(false);
+  const [slowWake, setSlowWake] = useState(false);
   const [studyAvailability, setStudyAvailability] = useState<StudyQueueResult | null>(null);
   const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
   const bariEvidence = useMemo(() => buildBariDeckEvidence(source?.segments ?? [], 12), [source?.segments]);
@@ -90,6 +91,16 @@ export default function SourceDetailScreen() {
     const timer = setInterval(() => { if (!inFlight.current) void refresh(); }, 2000);
     return () => clearInterval(timer);
   }, [refresh, shouldPoll, screenActive]);
+
+  const waitingCloudWake = isEnhancing || actionId === 'generate';
+  useEffect(() => {
+    if (!waitingCloudWake) {
+      setSlowWake(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowWake(true), 8000);
+    return () => clearTimeout(timer);
+  }, [waitingCloudWake]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -276,6 +287,9 @@ export default function SourceDetailScreen() {
           </View>
         ) : null}
         {isBusy ? <Text style={styles.busyNote}>Keep Barion open until deck preparation finishes.</Text> : null}
+        {slowWake ? (
+          <Text style={styles.busyNote}>Waking Cloud AI server (free hosting may take 30–50s on first request)…</Text>
+        ) : null}
       </View>
 
       {source.defaultDeckId ? (
