@@ -70,7 +70,7 @@ export function selectCandidatesForAutomaticStudy(
 
   for (const item of eligible) {
     if (selectedItems.has(item)) continue;
-    const duplicateFact = selected.some((existing) => factSimilarity(existing.candidate, item.candidate) >= 0.9);
+    const duplicateFact = selected.some((existing) => factSimilarity(existing.candidate, item.candidate) >= 0.88);
 
     if (duplicateFact) {
       dropped.push({ ...item, reason: 'duplicate' });

@@ -748,11 +748,13 @@ async function generateDraftsForSourceInternal(
       }
 
       if (candidateIds.length) {
+        const selectedSegmentIds = [...new Set(selection.selected.map(({ candidate }) => candidate.segmentId))];
         await trashUntouchedAutoCardsForRegeneration(
           txn,
           sourceId,
           source.title,
           localBaseline || !conceptTargets.length ? undefined : [...selectedTargetIds],
+          localBaseline || !conceptTargets.length ? undefined : selectedSegmentIds,
         );
       }
       for (const candidateId of candidateIds) {
@@ -1461,6 +1463,8 @@ async function approveCandidateUsingDatabase(
        WHERE notes.source_id = ?
          AND card_evidence.segment_id = ?
          AND cards.status = 'source_extracted'
+         AND cards.updated_at = cards.created_at
+         AND notes.updated_at = notes.created_at
          AND NOT EXISTS (
            SELECT 1
            FROM review_events
@@ -1834,19 +1838,34 @@ async function trashUntouchedAutoCardsForRegeneration(
   sourceId: string,
   sourceTitle: string,
   replacementTargetIds?: string[],
+  replacementSegmentIds?: string[],
 ) {
   if (replacementTargetIds && replacementTargetIds.length === 0) return 0;
   const targetPlaceholders = replacementTargetIds?.map(() => '?').join(',');
-  const targetReplacementClause = targetPlaceholders
-    ? `AND (
-         cards.status = 'source_extracted'
+  const segmentPlaceholders = replacementSegmentIds?.map(() => '?').join(',');
+  const replacementParams: string[] = [];
+  let targetReplacementClause = '';
+  if (targetPlaceholders) {
+    const sourceExtractedCondition = segmentPlaceholders
+      ? `(cards.status = 'source_extracted' AND EXISTS (
+           SELECT 1 FROM card_evidence replacement_evidence
+           WHERE replacement_evidence.card_id = cards.id
+             AND replacement_evidence.segment_id IN (${segmentPlaceholders})
+         ))`
+      : "cards.status = 'source_extracted'";
+    targetReplacementClause = `AND (
+         ${sourceExtractedCondition}
          OR EXISTS (
            SELECT 1 FROM generated_candidates replacement_candidates
            WHERE replacement_candidates.published_card_id = cards.id
              AND replacement_candidates.target_id IN (${targetPlaceholders})
          )
-       )`
-    : '';
+       )`;
+    if (segmentPlaceholders && replacementSegmentIds) {
+      replacementParams.push(...replacementSegmentIds);
+    }
+    replacementParams.push(...(replacementTargetIds ?? []));
+  }
   const rows = await db.getAllAsync<{ id: string; noteId: string }>(
     `SELECT cards.id, cards.note_id AS noteId
      FROM cards
@@ -1869,7 +1888,7 @@ async function trashUntouchedAutoCardsForRegeneration(
            AND review_events.reverted_at IS NULL
        )`,
     sourceId,
-    ...(replacementTargetIds ?? []),
+    ...replacementParams,
   );
   if (!rows.length) return 0;
 

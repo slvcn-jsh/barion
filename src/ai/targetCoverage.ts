@@ -49,10 +49,28 @@ function coreAnswer(answer: string) {
     .trim();
 }
 
+const CLINICAL_SHORT_TOKENS = new Set([
+  'mi', 'hf', 'pe', 'bp', 'iv', 'im', 'sc', 'po', 'af', 'tb', 'dm', 'ph',
+  'o2', 'ct', 'hr', 'rr', 'na', 'ca', 'fe', 'gi', 'gu', 'ra', 'ed', 'tx',
+  'dx', 'hx', 'rx', 'b1', 'b6',
+]);
+
+function stemTargetToken(token: string) {
+  if (token.length >= 6 && token.endsWith('ations')) return token.slice(0, -6);
+  if (token.length >= 6 && token.endsWith('ation')) return token.slice(0, -5);
+  if (token.length >= 5 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
+  if (token.length >= 5 && token.endsWith('ing')) return token.slice(0, -3);
+  if (token.length >= 5 && token.endsWith('es')) return token.slice(0, -2);
+  if (token.length >= 4 && token.endsWith('ed')) return token.slice(0, -2);
+  if (token.length >= 4 && token.endsWith('s')) return token.slice(0, -1);
+  return token;
+}
+
 function contentTokens(value: string) {
   return normalize(value)
     .split(' ')
-    .filter((token) => token.length > 2 && !IGNORED_TOKENS.has(token));
+    .filter((token) => (token.length > 2 || CLINICAL_SHORT_TOKENS.has(token)) && !IGNORED_TOKENS.has(token))
+    .map((token) => (token.length <= 2 ? token : stemTargetToken(token)));
 }
 
 function normalize(value: string) {

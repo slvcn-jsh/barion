@@ -21,6 +21,10 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bariChatOpen, setBariChatOpen] = useState(false);
+  const resolveLibraryEvidence = useCallback(
+    (query: string) => searchLocalLibraryEvidence(query, 8),
+    [],
+  );
   const focused = useRef(false);
   const loadVersion = useRef(0);
 
@@ -223,7 +227,7 @@ export default function HomeScreen() {
         onClose={() => setBariChatOpen(false)}
         contextType="general"
         contextTitle="Study Companion"
-        resolveEvidence={(query) => searchLocalLibraryEvidence(query, 8)}
+        resolveEvidence={resolveLibraryEvidence}
       />
     </AppShell>
   );

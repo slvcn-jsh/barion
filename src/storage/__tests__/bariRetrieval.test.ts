@@ -53,4 +53,28 @@ describe('searchLocalLibraryEvidence', () => {
 
     await expect(searchLocalLibraryEvidence('Any clinical topic')).resolves.toEqual([]);
   });
+
+  it('matches 2-character clinical abbreviations like MI and HF', async () => {
+    mockedGetDatabase.mockResolvedValue({
+      getAllAsync: jest.fn(async () => [
+        {
+          segmentId: 'seg-general',
+          locator: 'Page 1',
+          sectionPath: 'Nutrition',
+          sourceTitle: 'General Guide',
+          text: 'Dietary sodium intake guidance for healthy adults.',
+        },
+        {
+          segmentId: 'seg-mi',
+          locator: 'Slide 3',
+          sectionPath: 'Acute Coronary',
+          sourceTitle: 'Cardiology',
+          text: 'Acute MI is treated urgently with aspirin and reperfusion.',
+        },
+      ]),
+    } as never);
+
+    const results = await searchLocalLibraryEvidence('Acute MI management?', 2);
+    expect(results[0].segmentId).toBe('seg-mi');
+  });
 });

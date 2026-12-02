@@ -114,6 +114,17 @@ describe('describeStudentGeneration', () => {
     expect(message.body).toContain('5 cards remain available in Cardiology, but core source coverage did not pass the readiness gate');
     expect(message.notice).toContain('Refresh from source');
   });
+
+  it('describes active running enhancement without falling through to finished copy', () => {
+    const message = describeStudentGeneration(job({
+      status: 'running',
+      generationMode: null,
+      publishedCardCount: 0,
+    }), 8, 'Pharmacology');
+
+    expect(message.title).toBe('Enhancing your study set');
+    expect(message.body).toContain('8 cards in Pharmacology remain ready to study');
+  });
 });
 
 function job(overrides: Partial<GenerationJobSummary>): GenerationJobSummary {

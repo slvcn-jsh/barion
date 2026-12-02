@@ -8,6 +8,8 @@ const LIBRARY_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'what', 'when',
   'where', 'which', 'why', 'how', 'are', 'was', 'were', 'can', 'does', 'about',
   'your', 'have', 'has', 'had', 'not', 'but', 'all', 'use', 'used', 'using',
+  'is', 'it', 'in', 'on', 'at', 'to', 'of', 'or', 'as', 'by', 'an', 'be',
+  'do', 'go', 'he', 'if', 'me', 'my', 'no', 'so', 'up', 'we', 'us',
 ]);
 
 function stemLibraryToken(token: string): string {
@@ -23,11 +25,11 @@ function stemLibraryToken(token: string): string {
 }
 
 function tokenizeLibraryText(value: string): Set<string> {
-  const tokens = value.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+  const tokens = value.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [];
   const stemmed = new Set<string>();
   for (const token of tokens) {
     if (!LIBRARY_STOPWORDS.has(token)) {
-      stemmed.add(stemLibraryToken(token));
+      stemmed.add(token.length === 2 ? token : stemLibraryToken(token));
     }
   }
   return stemmed;
@@ -199,19 +201,27 @@ export async function searchLocalLibraryEvidence(
      WHERE sources.deleted_at IS NULL
        AND sources.archived_at IS NULL
      ORDER BY sources.created_at DESC, source_segments.created_at ASC
-     LIMIT 200`,
+     LIMIT 1000`,
   );
 
   if (!rows.length) return [];
 
+  const toSegment = (row: {
+    segmentId: string;
+    locator: string;
+    sectionPath: string;
+    sourceTitle: string;
+    text: string;
+  }): BariChatSourceSegment => ({
+    segmentId: row.segmentId.slice(0, 200),
+    locator: `${row.sourceTitle} · ${row.locator}`.slice(0, 300),
+    sectionPath: (row.sectionPath || '').slice(0, 500),
+    text: row.text.slice(0, 16_000),
+  });
+
   const queryTerms = tokenizeLibraryText(query);
   if (!queryTerms.size) {
-    return rows.slice(0, safeLimit).map(({ segmentId, locator, sectionPath, sourceTitle, text }) => ({
-      segmentId,
-      locator: `${sourceTitle} · ${locator}`,
-      sectionPath,
-      text,
-    }));
+    return rows.slice(0, safeLimit).map(toSegment);
   }
 
   const scored = rows.map((row, idx) => {
@@ -225,12 +235,7 @@ export async function searchLocalLibraryEvidence(
     return {
       score,
       recencyTieBreak: rows.length - idx,
-      segment: {
-        segmentId: row.segmentId,
-        locator: `${row.sourceTitle} · ${row.locator}`,
-        sectionPath: row.sectionPath,
-        text: row.text,
-      },
+      segment: toSegment(row),
     };
   });
 

@@ -49,12 +49,70 @@ type Props = {
   initialPrompt?: string;
 };
 
-const SUGGESTIONS = [
-  'Why does this matter clinically?',
-  'Explain the mechanism',
-  'Key memory hook to remember',
-  'What are the main risks or contraindications?',
+const STRICT_SUGGESTIONS = [
+  'What are the key facts here?',
+  'List criteria or thresholds',
+  'What risks or contraindications are noted?',
+  'Summarize the mechanism from notes',
 ];
+
+const EXPLAIN_SUGGESTIONS = [
+  'Explain the mechanism simply',
+  'Why does this matter clinically?',
+  'Give me a memory hook',
+  'Compare key differences',
+];
+
+const EMPTY_EVIDENCE: BariChatSourceSegment[] = [];
+
+const FOLLOWUP_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'what', 'when',
+  'where', 'which', 'why', 'how', 'are', 'was', 'were', 'can', 'does', 'about',
+  'your', 'have', 'has', 'had', 'not', 'but', 'all', 'more', 'explain', 'please',
+  'elaborate', 'clarify', 'mean', 'means',
+]);
+
+function buildRetrievalQuery(currentMessage: string, historyMessages: ChatMessage[], fallbackTitle?: string): string {
+  const tokens = (currentMessage.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [])
+    .filter((token) => !FOLLOWUP_STOPWORDS.has(token) && token.length >= 2);
+  if (tokens.length >= 2) return currentMessage;
+  for (let idx = historyMessages.length - 1; idx >= 0; idx -= 1) {
+    const item = historyMessages[idx];
+    if (item.role === 'user' && item.text.trim()) {
+      return `${item.text.trim()} ${currentMessage}`.trim();
+    }
+  }
+  return fallbackTitle ? `${fallbackTitle} ${currentMessage}`.trim() : currentMessage;
+}
+
+function mergeUniqueEvidence(
+  primary: BariChatSourceSegment[],
+  resolved: BariChatSourceSegment[],
+  limit = 10,
+): BariChatSourceSegment[] {
+  const seen = new Set<string>();
+  const merged: BariChatSourceSegment[] = [];
+  for (const item of [...primary, ...resolved]) {
+    if (!item.segmentId || !item.text?.trim() || seen.has(item.segmentId)) continue;
+    seen.add(item.segmentId);
+    merged.push(item);
+    if (merged.length >= limit) break;
+  }
+  return merged;
+}
+
+function greetingMessage(hasEvidence: boolean, usesLibraryResolver: boolean): ChatMessage {
+  return {
+    id: 'msg-greeting',
+    role: 'bari',
+    text: hasEvidence
+      ? (usesLibraryResolver
+          ? 'Ask a question across your saved study library.'
+          : 'Ask a question about the linked source evidence.')
+      : 'Open a card or source first to ask grounded study questions. Your local library remains available offline.',
+    createdAt: new Date().toISOString(),
+  };
+}
 
 const BARI_TRANSIENT_STATE_MS = 3600;
 
@@ -102,6 +160,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
       ) : null}
 
       <Text
+        selectable
         style={[
           styles.messageText,
           msg.role === 'user' ? styles.userMessageText : styles.bariMessageText,
@@ -116,17 +175,21 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
           <View style={styles.citationPills}>
             {msg.citations.map((cit, idx) => {
               const locator = cit.locator || `Source ${idx + 1}`;
-              const isExpanded = expandedLocator === locator;
-              const matchingSegment = (msg.evidence || evidence).find(
-                (e) => e.locator === cit.locator || e.segmentId === cit.segmentId,
+              const citationKey = `${msg.id}:cit:${idx}`;
+              const isExpanded = expandedLocator === citationKey;
+              const segmentPool = msg.evidence && msg.evidence.length > 0 ? msg.evidence : evidence;
+              const matchingSegment = segmentPool.find(
+                (e) => (cit.segmentId && e.segmentId === cit.segmentId) || (cit.locator && e.locator === cit.locator),
               );
+              const snippetText = cit.text?.trim() || matchingSegment?.text || '';
+              const sectionLabel = cit.sectionPath || matchingSegment?.sectionPath || locator;
 
               return (
-                <View key={`cit-${idx}`} style={styles.citationItem}>
+                <View key={citationKey} style={styles.citationItem}>
                   <Pressable
                     accessibilityLabel={`View citation: ${locator}`}
                     accessibilityRole="button"
-                    onPress={() => onToggleCitation(locator)}
+                    onPress={() => onToggleCitation(citationKey)}
                     style={[styles.citationPill, isExpanded && styles.citationPillActive]}
                   >
                     <Ionicons name="bookmark-outline" size={13} color={colors.tealDark} />
@@ -138,14 +201,45 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                     />
                   </Pressable>
 
-                  {isExpanded && matchingSegment ? (
+                  {isExpanded && snippetText ? (
                     <View style={styles.expandedCitationCard}>
-                      <Text style={styles.expandedCitationPath}>
-                        {matchingSegment.sectionPath || matchingSegment.locator}
-                      </Text>
-                      <Text style={styles.expandedCitationText}>
-                        {matchingSegment.text}
-                      </Text>
+                      <Text style={styles.expandedCitationPath}>{sectionLabel}</Text>
+                      <Text selectable style={styles.expandedCitationText}>{snippetText}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      ) : msg.role === 'bari' && msg.evidence && msg.evidence.length > 0 ? (
+        <View style={styles.citationsContainer}>
+          <Text style={styles.citationsLabel}>REFERENCED NOTES</Text>
+          <View style={styles.citationPills}>
+            {msg.evidence.map((seg, idx) => {
+              const locator = seg.locator || `Note ${idx + 1}`;
+              const citationKey = `${msg.id}:ev:${idx}`;
+              const isExpanded = expandedLocator === citationKey;
+              return (
+                <View key={citationKey} style={styles.citationItem}>
+                  <Pressable
+                    accessibilityLabel={`View referenced note: ${locator}`}
+                    accessibilityRole="button"
+                    onPress={() => onToggleCitation(citationKey)}
+                    style={[styles.citationPill, isExpanded && styles.citationPillActive]}
+                  >
+                    <Ionicons name="document-text-outline" size={13} color={colors.tealDark} />
+                    <Text style={styles.citationText}>{locator}</Text>
+                    <Ionicons
+                      name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                      size={12}
+                      color={colors.tealDark}
+                    />
+                  </Pressable>
+                  {isExpanded ? (
+                    <View style={styles.expandedCitationCard}>
+                      <Text style={styles.expandedCitationPath}>{seg.sectionPath || locator}</Text>
+                      <Text selectable style={styles.expandedCitationText}>{seg.text}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -164,7 +258,7 @@ export function BariChatModal({
   contextType = 'general',
   contextId,
   contextTitle,
-  evidence = [],
+  evidence = EMPTY_EVIDENCE,
   resolveEvidence,
   initialPrompt,
 }: Props) {
@@ -173,8 +267,14 @@ export function BariChatModal({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [initializing, setInitializing] = useState(true);
+  const [chatMode, setChatMode] = useState<'source-strict' | 'explain'>('source-strict');
+  const [suggestExplainMode, setSuggestExplainMode] = useState(false);
+  const [canRetryLast, setCanRetryLast] = useState(false);
   const epoch = useRef(0);
   const sendLock = useRef(false);
+  const hasEvidenceContext = evidence.length > 0 || Boolean(resolveEvidence);
+  const evidenceContextRef = useRef({ hasEvidence: hasEvidenceContext, usesResolver: Boolean(resolveEvidence) && evidence.length === 0 });
+  evidenceContextRef.current = { hasEvidence: hasEvidenceContext, usesResolver: Boolean(resolveEvidence) && evidence.length === 0 };
   const [bariState, setBariState] = useState<Bari3DState>('greeting');
   const [expandedCitation, setExpandedCitation] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -191,6 +291,12 @@ export function BariChatModal({
   const historyLock = useRef(false);
   const autoScroll = useRef(true);
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
+  const lastQueryRef = useRef<{
+    text: string;
+    history: { role: 'user' | 'bari'; text: string }[];
+    activeEvidence: BariChatSourceSegment[];
+    targetConversation: string;
+  } | null>(null);
 
   useEffect(() => {
     if (bariState !== 'greeting' && bariState !== 'explaining') return;
@@ -212,6 +318,7 @@ export function BariChatModal({
     requestController.current?.abort(); requestController.current = null;
     pendingAnswers.current.clear(); historyLock.current = false;
     setFailedSaves({}); setNotice(null); setHasMore(false); setNextCursor(undefined); setLoadingHistory(false);
+    setSuggestExplainMode(false); setCanRetryLast(false); lastQueryRef.current = null;
     sendLock.current = false;
     setLoading(false);
     setConversationId(null);
@@ -252,16 +359,14 @@ export function BariChatModal({
             })),
           );
         } else {
-          setMessages([{
-            id: 'msg-greeting',
-            role: 'bari',
-            text: evidence.length ? "Ask a question about the linked source evidence." : "Open a card or source first to ask grounded study questions. Your local library remains available offline.",
-            createdAt: new Date().toISOString(),
-          }]);
+          setMessages([greetingMessage(
+            evidenceContextRef.current.hasEvidence,
+            evidenceContextRef.current.usesResolver,
+          )]);
         }
 
       } catch {
-        if (!active) return;
+        if (!active || version !== epoch.current) return;
         setInitializing(false);
         setBariState('error');
         setMessages([{
@@ -273,7 +378,7 @@ export function BariChatModal({
       }
     })();
     return () => { active = false; epoch.current += 1; requestController.current?.abort(); };
-  }, [visible, contextId, contextType, contextTitle, initialPrompt, evidence.length]);
+  }, [visible, contextId, contextType, contextTitle, initialPrompt]);
 
   async function persistMessage(message: ChatMessage, targetConversation: string, version: number) {
     try {
@@ -299,39 +404,69 @@ export function BariChatModal({
     history: { role: 'user' | 'bari'; text: string }[],
     activeEvidence: BariChatSourceSegment[],
     version: number,
+    modeOverride?: 'source-strict' | 'explain',
   ) {
     if (version !== epoch.current) return;
+    const activeMode = modeOverride ?? chatMode;
+    lastQueryRef.current = { text, history, activeEvidence, targetConversation };
     const controller = new AbortController(); requestController.current = controller;
     setBariState('thinking');
+    setSuggestExplainMode(false);
+    setCanRetryLast(false);
     try {
-      const response = await sendBariChatMessage({ conversationId: targetConversation, message: text, history, evidence: activeEvidence, mode: 'source-strict' }, {
+      const response = await sendBariChatMessage({
+        conversationId: targetConversation,
+        message: text,
+        history,
+        evidence: activeEvidence,
+        mode: activeMode,
+        deckId: contextType === 'deck' ? contextId : undefined,
+      }, {
         accessTokenProvider: createSupabaseAccessTokenProvider(), signal: controller.signal,
       });
       if (version !== epoch.current || controller.signal.aborted) return;
       const isLocalFallback = response.generation.provider === 'local-fallback';
       const warnings = Array.isArray(response.warnings) ? response.warnings : [];
+      const insufficientSupport = warnings.includes('insufficient-source-support');
       const message: ChatMessage = {
         id: createId('msg'),
         role: 'bari',
         text: response.message,
         citations: response.citations,
         evidence: response.evidence,
-        provenanceLabel: isLocalFallback ? 'Offline source excerpt' : 'Cloud AI',
+        provenanceLabel: isLocalFallback
+          ? 'Offline source excerpt'
+          : (activeMode === 'explain' ? 'Cloud AI · Explain' : 'Cloud AI'),
         createdAt: new Date().toISOString(),
         saveState: 'saving',
       };
       autoScroll.current = true; setMessages((previous) => [...previous, message]);
       setBariState(isLocalFallback ? 'offline' : 'explaining');
       if (isLocalFallback) {
+        setCanRetryLast(true);
         if (warnings.includes('fallback_reason:rate_limited')) {
           setNotice('Cloud AI rate limit reached. Showing an offline source excerpt instead.');
         } else if (warnings.includes('fallback_reason:authentication_error')) {
           setNotice('Sign-in expired. Showing an offline source excerpt until you sign in again.');
+        } else if (warnings.includes('fallback_reason:timeout_error')) {
+          setNotice('Cloud AI timed out. Showing a matching excerpt from your notes on this device.');
+        } else if (warnings.includes('fallback_reason:network_error')) {
+          setNotice('Cloud AI unreachable right now. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:cloud_disabled')) {
+          setNotice('Cloud AI sharing is off. Showing an offline excerpt from your saved notes.');
+        } else {
+          setNotice('Showing an offline excerpt from your saved notes.');
         }
+      } else if (insufficientSupport && activeMode === 'source-strict') {
+        setSuggestExplainMode(true);
+        setNotice('Exact source excerpt support was not found for this wording. You can switch to Explain mode or rephrase.');
+      } else if (warnings.includes('unverified-explanation')) {
+        setNotice('Explain mode uses conversational synthesis grounded in your notes. Tap REFERENCED NOTES to verify details.');
       }
       await persistMessage(message, targetConversation, version);
     } catch {
       if (version !== epoch.current || controller.signal.aborted) return;
+      setCanRetryLast(true);
       setBariState('error'); setNotice('The answer did not finish. Your saved question remains available. You can ask again; a new request may reach the configured service.');
     } finally { if (requestController.current === controller) requestController.current = null; }
   }
@@ -339,27 +474,42 @@ export function BariChatModal({
   async function handleSend(promptText?: string) {
     const text = (promptText || input).trim();
     if (!text || sendLock.current || initializing || !visible || !conversationId) return;
-    if (!evidence.length && !resolveEvidence) { setNotice('Choose a card or source with linked evidence before asking a study question.'); return; }
+    if (!hasEvidenceContext) { setNotice('Choose a card or source with linked evidence before asking a study question.'); return; }
     sendLock.current = true; setLoading(true); setNotice(null);
     const version = epoch.current;
     try {
       let activeEvidence = evidence;
-      if (!activeEvidence.length && resolveEvidence) {
-        activeEvidence = await resolveEvidence(text).catch(() => []);
+      if (resolveEvidence) {
+        const retrievalQuery = buildRetrievalQuery(text, messages, contextTitle);
+        const resolved = await resolveEvidence(retrievalQuery).catch(() => []);
         if (version !== epoch.current) return;
+        activeEvidence = mergeUniqueEvidence(evidence, resolved, 10);
       }
       if (!activeEvidence.length) {
         setNotice('Choose a card or source with linked evidence before asking a study question.');
         return;
       }
       const message: ChatMessage = { id: createId('msg'), role: 'user', text, createdAt: new Date().toISOString(), saveState: 'saving' };
-      const history = messages.filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed').slice(-10).map((item) => ({ role: item.role, text: item.text }));
+      const history = messages
+        .filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed')
+        .slice(-12)
+        .map((item) => ({ role: item.role, text: item.text }));
       const answer = () => requestAnswer(conversationId, text, history, activeEvidence, version);
       pendingAnswers.current.set(message.id, answer);
       autoScroll.current = true; setMessages((previous) => [...previous, message]); setInput('');
       if (!await persistMessage(message, conversationId, version)) return;
       pendingAnswers.current.delete(message.id);
       await answer();
+    } finally { if (version === epoch.current) { sendLock.current = false; setLoading(false); } }
+  }
+
+  async function retryLastQuestion(modeOverride?: 'source-strict' | 'explain') {
+    const pending = lastQueryRef.current;
+    if (!pending || sendLock.current || initializing || !visible) return;
+    sendLock.current = true; setLoading(true); setNotice(null);
+    const version = epoch.current;
+    try {
+      await requestAnswer(pending.targetConversation, pending.text, pending.history, pending.activeEvidence, version, modeOverride);
     } finally { if (version === epoch.current) { sendLock.current = false; setLoading(false); } }
   }
 
@@ -402,7 +552,9 @@ export function BariChatModal({
     sendLock.current = true; setLoading(true); requestController.current?.abort(); epoch.current += 1;
     try {
       await clearBariConversation(conversationId);
-      pendingAnswers.current.clear(); setFailedSaves({}); setMessages([]); setHasMore(false); setNextCursor(undefined);
+      pendingAnswers.current.clear(); setFailedSaves({});
+      setMessages([greetingMessage(hasEvidenceContext, Boolean(resolveEvidence) && evidence.length === 0)]);
+      setHasMore(false); setNextCursor(undefined); setSuggestExplainMode(false); setCanRetryLast(false); lastQueryRef.current = null;
       setConfirmClear(false); setNotice('Saved chat cleared from this device. This does not retract messages already sent to a provider.');
     } catch { setConfirmClear(false); setNotice('Chat could not be cleared. Your existing messages remain available.'); }
     finally { sendLock.current = false; setLoading(false); }
@@ -424,7 +576,7 @@ export function BariChatModal({
   return (
     <Modal animationType="slide" transparent visible={visible} onRequestClose={closeChat}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.modalOverlay}
       >
         <View nativeID="bari-chat-dialog" role="dialog" accessibilityLabel="Bari source chat" accessibilityViewIsModal style={styles.modalContent}>
@@ -465,22 +617,68 @@ export function BariChatModal({
             </View>
           </View>
 
-          {notice ? <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}><Text accessibilityLiveRegion="polite" style={styles.messageText}>{notice}</Text></View> : null}
-          {cloudReadiness?.actionRoute && cloudReadiness.actionLabel ? (
-            <View style={styles.readinessBanner}>
-              <Text style={styles.readinessBannerText}>Offline fallback active: {cloudReadiness.summary}</Text>
-              <AppButton
-                label={cloudReadiness.actionLabel}
-                variant="secondary"
-                onPress={() => {
-                  const target = cloudReadiness.actionRoute!;
-                  closeChat();
-                  void import('expo-router').then(({ router }) => router.push(target));
-                }}
-              />
+          {notice ? (
+            <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
+              <Text accessibilityLiveRegion="polite" style={styles.messageText}>{notice}</Text>
+              {suggestExplainMode && chatMode === 'source-strict' ? (
+                <AppButton
+                  label="Try Explain mode"
+                  variant="secondary"
+                  disabled={loading || !lastQueryRef.current}
+                  onPress={() => {
+                    setChatMode('explain');
+                    void retryLastQuestion('explain');
+                  }}
+                />
+              ) : null}
             </View>
           ) : null}
-          <View style={{ paddingHorizontal: 16, gap: 8, flexDirection: 'row', flexWrap: 'wrap' }}>
+          {cloudReadiness && cloudReadiness.status !== 'ready' ? (
+            <View style={styles.readinessBanner}>
+              <Text style={styles.readinessBannerText}>Offline fallback active: {cloudReadiness.summary}</Text>
+              {cloudReadiness.actionRoute && cloudReadiness.actionLabel ? (
+                <AppButton
+                  label={cloudReadiness.actionLabel}
+                  variant="secondary"
+                  onPress={() => {
+                    const target = cloudReadiness.actionRoute!;
+                    closeChat();
+                    void import('expo-router').then(({ router }) => router.push(target));
+                  }}
+                />
+              ) : null}
+            </View>
+          ) : null}
+          <View style={styles.toolbarRow}>
+            <View style={styles.modeToggleGroup}>
+              <Pressable
+                accessibilityLabel="Strict excerpts mode"
+                accessibilityRole="button"
+                accessibilityState={{ selected: chatMode === 'source-strict' }}
+                disabled={loading}
+                onPress={() => setChatMode('source-strict')}
+                style={[styles.modePill, chatMode === 'source-strict' && styles.modePillActive]}
+              >
+                <Text style={[styles.modePillText, chatMode === 'source-strict' && styles.modePillTextActive]}>
+                  Strict excerpts
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityLabel="Explain mode"
+                accessibilityRole="button"
+                accessibilityState={{ selected: chatMode === 'explain' }}
+                disabled={loading}
+                onPress={() => setChatMode('explain')}
+                style={[styles.modePill, chatMode === 'explain' && styles.modePillActive]}
+              >
+                <Text style={[styles.modePillText, chatMode === 'explain' && styles.modePillTextActive]}>
+                  Explain
+                </Text>
+              </Pressable>
+            </View>
+            {canRetryLast && !loading && lastQueryRef.current ? (
+              <AppButton label="Retry" variant="quiet" onPress={() => void retryLastQuestion()} />
+            ) : null}
             {loading ? <AppButton label="Cancel response" variant="quiet" onPress={cancelResponse} /> : null}
             <AppButton label="Clear saved chat" variant="quiet" disabled={initializing || loading || !conversationId} onPress={() => setConfirmClear(true)} />
           </View>
@@ -512,13 +710,13 @@ export function BariChatModal({
           />
 
           {/* Suggested Prompts */}
-          {messages.length <= 2 && !loading && !initializing && evidence.length > 0 ? (
+          {messages.length <= 2 && !loading && !initializing && hasEvidenceContext ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.suggestionRow}
             >
-              {SUGGESTIONS.map((sugg, i) => (
+              {(chatMode === 'explain' ? EXPLAIN_SUGGESTIONS : STRICT_SUGGESTIONS).map((sugg, i) => (
                 <Pressable
                   key={`sugg-${i}`}
                   accessibilityRole="button"
@@ -537,9 +735,10 @@ export function BariChatModal({
             <TextInput
               accessibilityLabel="Message Bari"
               editable={!loading && !initializing}
+              maxLength={8000}
               multiline
               onChangeText={setInput}
-              placeholder="Ask about this concept or mechanism…"
+              placeholder={chatMode === 'explain' ? 'Ask Bari to explain or connect concepts…' : 'Ask about your notes or terminology…'}
               placeholderTextColor={colors.slate}
               style={styles.textInput}
               value={input}
@@ -875,6 +1074,40 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 12,
     lineHeight: 17,
+  },
+  toolbarRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  modeToggleGroup: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 2,
+    gap: 2,
+  },
+  modePill: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  modePillActive: {
+    backgroundColor: colors.blueDark,
+  },
+  modePillText: {
+    fontFamily: fonts.medium,
+    fontSize: 11,
+    color: colors.inkSoft,
+  },
+  modePillTextActive: {
+    color: colors.surface,
+    fontFamily: fonts.semibold,
   },
   groundedFooter: {
     color: colors.muted,

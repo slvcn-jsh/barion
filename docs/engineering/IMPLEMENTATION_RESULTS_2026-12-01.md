@@ -60,8 +60,8 @@ Local evidence resides under ignored `tmp/implementation-2026-12-01/`. Command o
 | ESLint | 0 errors, 0 warnings | Local `npm run check` |
 | Node launcher/security/deploy/native tests | 23 pass; `npm run native:readiness` `ok: true` | Local `npm run test:scripts`, `npm run native:readiness` |
 | Setup preflight | Pass (10 pass; optional `supabase-client` warning) | Local `npm run setup:check` |
-| Full Jest | 81 suites, 445 tests pass | Local `npm run check` |
-| Full Python, all four service areas | 376 pass, 2 artifact-dependent skips | Local `npm run test:services` |
+| Full Jest | 81 suites, 452 tests pass | Local `npm run check` |
+| Full Python, all four service areas | 379 pass, 2 artifact-dependent skips | Local `npm run test:services` |
 | Default browser acceptance (390×844) | 17/17 pass (incl. 10-route zero-overflow, modal focus, library tools, generation history, rich Test Mode, clinical vignettes & source-direct Bari chat) | Local `npm run test:e2e` |
 | 320×700 browser acceptance | 17/17 pass (incl. 10-route zero-overflow & modal close) | Local `npm run test:e2e` |
 | Mocked AI fallback/persistence | 4/4 pass (local-only block + 60-candidate persistence) | Local `npm run test:e2e:ai-fallback` |

@@ -367,3 +367,34 @@ async def test_bm25_matches_morphology_and_section_and_chat_falls_back_when_embe
     )
     assert "seg-4" in provider.seen_segment_ids
     assert response.warnings == ["source-excerpts-only"]
+
+
+@pytest.mark.asyncio
+async def test_bm25_uses_prior_user_turn_for_short_followup_and_matches_short_clinical_tokens():
+    from services.ai_gateway.retrieval import BM25Retriever
+
+    segments = [
+        SourceSegment(
+            segmentId="seg-mi",
+            locator="Slide 2",
+            sectionPath="Cardiology",
+            text="Acute MI is treated with dual antiplatelet therapy and rapid reperfusion.",
+        ),
+        SourceSegment(
+            segmentId="seg-other",
+            locator="Slide 9",
+            sectionPath="General",
+            text="Routine health maintenance screening schedule for adults.",
+        ),
+    ]
+    bm25 = BM25Retriever()
+    bm25.index_segments(segments)
+
+    followup_ranked = await bm25.retrieve_evidence(
+        BariChatRequest(
+            message="Why?",
+            history=[{"role": "user", "text": "How is MI managed?"}],
+        ),
+        max_segments=1,
+    )
+    assert [seg.segmentId for seg in followup_ranked] == ["seg-mi"]

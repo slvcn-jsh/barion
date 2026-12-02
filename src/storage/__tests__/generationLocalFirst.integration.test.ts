@@ -587,8 +587,16 @@ describe('local-first generation repository', () => {
       ([sql]: [string]) => sql.includes('SELECT cards.id, cards.note_id AS noteId'),
     );
     expect(trashLookup).toBeDefined();
+    expect(trashLookup?.[0]).toContain('replacement_evidence.segment_id IN (?)');
     expect(trashLookup?.[0]).toContain('replacement_candidates.target_id IN (?)');
-    expect(trashLookup?.slice(1)).toEqual(['source-1', concepts[0].id]);
+    expect(trashLookup?.slice(1)).toEqual(['source-1', 'segment-1', concepts[0].id]);
+
+    const replaceLookup = db.getFirstAsync.mock.calls.find(
+      ([sql]) => sql.includes('FROM cards') && sql.includes('card_evidence.segment_id = ?'),
+    );
+    expect(replaceLookup).toBeDefined();
+    expect(replaceLookup?.[0]).toContain('cards.updated_at = cards.created_at');
+    expect(replaceLookup?.[0]).toContain('notes.updated_at = notes.created_at');
   });
 
   it('reuses a completed equivalent Smart Enhancement without another provider request', async () => {

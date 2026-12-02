@@ -413,4 +413,24 @@ describe('paid batch recovery', () => {
     expect(result.allCandidates).toHaveLength(12);
     expect(result.coverage.coveredTargetIds).toEqual(new Set(concepts.map((c) => c.id)));
   });
+
+  test('splits oversized single batches evenly and scopes repair calls to missing segments', async () => {
+    const concepts = Array.from({ length: 20 }, (_, i) => makeConcept(`Concept${i + 1}`, 'standard', [`seg-${i + 1}`]));
+    const balanced = planConceptBatches(concepts, 16, 8);
+    expect(balanced.batches.map((b) => b.concepts.length)).toEqual([10, 10]);
+
+    const pair = [makeConcept('Alpha', 'standard', ['seg-a']), makeConcept('Beta', 'standard', ['seg-b'])];
+    const segs = [
+      makeSegment('seg-a', 'Alpha clinical mechanism.'),
+      makeSegment('seg-b', 'Beta clinical contraindication.'),
+    ];
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards
+      .mockResolvedValueOnce(remoteResult('scoped-b0', [candidateForCoverage({ targetId: 'c-Alpha', segmentId: 'seg-a', question: 'What is Alpha?' })]))
+      .mockResolvedValueOnce(remoteResult('scoped-b0-smart-repair', [candidateForCoverage({ targetId: 'c-Beta', segmentId: 'seg-b', question: 'What is Beta?' })]));
+
+    await runBatchedGeneration({ id: 'p', model: 'm', generate: jest.fn() }, 'scoped', 's1', 'Source', pair, segs);
+    const repairCallInput = mockedGenerateGroundedCards.mock.calls[1][1];
+    expect(repairCallInput.segments.map((s) => s.segmentId)).toEqual(['seg-b']);
+  });
 });

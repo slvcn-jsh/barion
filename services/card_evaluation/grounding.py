@@ -22,27 +22,30 @@ _RESOLVED = {"exact", "normalized", "context-disambiguated"}
 
 def ground_claims(card: NormalizedCard, claims: list[Claim], segments: list[Segment]) -> list[GroundingResult]:
     by_id = {segment.segmentId: segment for segment in segments}
+    references = card.sourceReferences
+    cited_text = "\n".join(reference.evidenceText for reference in references if reference.evidenceText)
+    referenced = [by_id[reference.segmentId] for reference in references if reference.segmentId in by_id]
+    resolutions = [
+        resolve_source_span(
+            by_id[reference.segmentId].text, reference.evidenceText,
+            expected_source_text_sha256=reference.sourceTextSha256 or None,
+        )
+        for reference in references
+        if reference.evidenceText and reference.segmentId in by_id
+    ]
+    citation_valid = bool(cited_text and referenced and resolutions and all(item.status in _RESOLVED for item in resolutions))
+    single_referenced = referenced[0] if len(referenced) == 1 else None
+    referenced_ids = {item.segmentId for item in referenced}
+    document_segments = [item for item in segments if item.segmentId not in referenced_ids]
+
     results: list[GroundingResult] = []
     for claim in claims:
-        references = card.sourceReferences
-        cited_text = "\n".join(reference.evidenceText for reference in references if reference.evidenceText)
-        referenced = [by_id[reference.segmentId] for reference in references if reference.segmentId in by_id]
-        resolutions = [
-            resolve_source_span(
-                by_id[reference.segmentId].text, reference.evidenceText,
-                expected_source_text_sha256=reference.sourceTextSha256 or None,
-            )
-            for reference in references
-            if reference.evidenceText and reference.segmentId in by_id
-        ]
-        citation_valid = bool(cited_text and referenced and resolutions and all(item.status in _RESOLVED for item in resolutions))
         citation = _assess(
-            claim, cited_text, referenced[0] if len(referenced) == 1 else None, "citation", card.cardType,
+            claim, cited_text, single_referenced, "citation", card.cardType,
         )
         segment = _assess_many(claim, referenced, "segment", card.cardType)
-        referenced_ids = {item.segmentId for item in referenced}
         document = _assess_many(
-            claim, [item for item in segments if item.segmentId not in referenced_ids], "document", card.cardType,
+            claim, document_segments, "document", card.cardType,
         )
         citation_status = _citation_status(card, claim, cited_text, citation_valid, citation, segment, resolutions)
         support, fidelity, contradictions, confidence = _resolve(
@@ -194,12 +197,42 @@ def _support_score(claim: str, evidence: str) -> float:
     return sum(evidence_tokens[token] > 0 for token in claim_tokens) / len(claim_tokens) if claim_tokens else 0.0
 
 
+_UNIT_SURFACE_ALIASES: dict[str, tuple[str, ...]] = {
+    "frequency": ("frequency", "timesdaily", "timesperday", "timedaily", "timeperday", "x/day", "daily", "twice", "once"),
+    "hour": ("hour", "hours", "hr", "hrs"),
+    "minute": ("minute", "minutes", "min", "mins"),
+    "day": ("day", "days"),
+    "week": ("week", "weeks"),
+    "month": ("month", "months"),
+    "year": ("year", "years", "y/o"),
+}
+
+
+def _number_in_normalized(value_str: str, normalized: str) -> bool:
+    if value_str in normalized:
+        return True
+    if value_str.startswith("0.") and value_str[1:] in normalized:
+        return True
+    if value_str.startswith(".") and f"0{value_str}" in normalized:
+        return True
+    return False
+
+
+def _unit_in_normalized(unit: str, normalized: str) -> bool:
+    if not unit:
+        return True
+    candidates = _UNIT_SURFACE_ALIASES.get(unit, (unit, unit.replace("hour", "hr")))
+    return any(alias in normalized for alias in candidates)
+
+
 def _numbers_supported(numbers: tuple[NumericValue, ...], evidence: str) -> bool:
     normalized = evidence.lower().replace(" ", "")
     for number in numbers:
-        value, unit = f"{number.value:g}", number.unit.replace("hour", "hr")
-        if value not in normalized or (number.unit and number.unit not in normalized and unit not in normalized): return False
-        if number.endValue is not None and f"{number.endValue:g}" not in normalized: return False
+        value = f"{number.value:g}"
+        if not _number_in_normalized(value, normalized) or not _unit_in_normalized(number.unit, normalized):
+            return False
+        if number.endValue is not None and not _number_in_normalized(f"{number.endValue:g}", normalized):
+            return False
         qualifier = number.qualifier
         lower_evidence = evidence.lower()
         if qualifier in {"<", "less than", "below", "under"} and not any(

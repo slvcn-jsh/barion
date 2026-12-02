@@ -1,11 +1,10 @@
-import { buildBariDeckEvidence } from '@/ai/bariChat';
-import type { BariChatSourceSegment } from '@/ai/types';
+import { buildBariDeckEvidence, retrieveRelevantSegmentsForQuery } from '@/ai/bariChat';
 import { BariChatModal } from '@/components/BariChatModal';
 import { Ionicons } from '@expo/vector-icons';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { cardTrustSummary } from '@/cards/trust';
@@ -15,7 +14,7 @@ import { ModalFocusScope } from '@/components/ModalFocusScope';
 import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { StructuredAnswer } from '@/components/StructuredAnswer';
 import { SourceProvenance } from '@/components/SourceProvenance';
-import type { DeckSummary, StudyCard } from '@/domain/types';
+import type { DeckSummary, SourceSegment, StudyCard } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
 import {
   archiveDeck,
@@ -56,7 +55,12 @@ export default function DeckScreen() {
   const [editAnswer, setEditAnswer] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [bariChatOpen, setBariChatOpen] = useState(false);
-  const [deckEvidence, setDeckEvidence] = useState<BariChatSourceSegment[]>([]);
+  const [deckSegments, setDeckSegments] = useState<SourceSegment[]>([]);
+  const deckEvidence = useMemo(() => buildBariDeckEvidence(deckSegments, 5), [deckSegments]);
+  const resolveDeckEvidence = useCallback(
+    async (query: string) => retrieveRelevantSegmentsForQuery(deckSegments, query, 8),
+    [deckSegments],
+  );
   const [tagsByCard, setTagsByCard] = useState<Record<string, string[]>>({});
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [allDecks, setAllDecks] = useState<DeckSummary[]>([]);
@@ -323,10 +327,13 @@ export default function DeckScreen() {
 
   async function openBariChat() {
     if (!deck) return;
-    const segments = await getSourceSegmentsForDeck(deck.id);
-    const evidence = buildBariDeckEvidence(segments, 25);
-    setDeckEvidence(evidence);
-    setBariChatOpen(true);
+    try {
+      const segments = await getSourceSegmentsForDeck(deck.id);
+      setDeckSegments(segments);
+      setBariChatOpen(true);
+    } catch (error) {
+      Alert.alert('Could not open Bari', error instanceof Error ? error.message : 'Source notes could not be loaded.');
+    }
   }
 
   async function copyCurrentDeck() {
@@ -637,6 +644,7 @@ export default function DeckScreen() {
         contextId={deck.id}
         contextTitle={deck.title}
         evidence={deckEvidence}
+        resolveEvidence={resolveDeckEvidence}
       />
     ) : null}
     <Modal animationType="fade" onRequestClose={() => setMoveModalOpen(false)} transparent visible={moveModalOpen}>

@@ -18,8 +18,8 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | TypeScript | Pass |
 | ESLint | 0 errors, 0 warnings |
 | Node tooling/security/deploy/native tests | 23 pass (`npm run native:readiness` `ok: true`) |
-| Jest | 81 suites / 445 tests pass |
-| Python services | 376 pass; 2 explicit frozen-artifact skips |
+| Jest | 81 suites / 452 tests pass |
+| Python services | 379 pass; 2 explicit frozen-artifact skips |
 | Browser default / 320×700 / mocked AI fallback | 17/17 / 17/17 / 4/4 pass |
 | Production web export, `deploy:verify`, preflight & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes; fail-closed `deploy:preflight`) |
 | Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), PR #4 (`46790136997`), PR #5 (`46794144956`), PR #6 (`46826274814`), PR #7 (`46828189777`), PR #8 (`46836831398`), PR #9 (`46841462947`), and PR #10 (`46847003002`): `fast-ci`, `docker-containers`, `browser-acceptance` |

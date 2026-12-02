@@ -173,3 +173,50 @@ async def test_failover_closes_all_providers() -> None:
     await failover.close()
     assert p1.closed is True
     assert p2.closed is True
+
+
+@pytest.mark.asyncio
+async def test_failover_circuit_breaker_cooldown_and_recovery() -> None:
+    now = [100.0]
+    p1 = MockProvider(
+        "gemini-primary",
+        "gemini-3.8-flash",
+        should_fail=True,
+        error=GatewayError("provider_unavailable", "High demand", 503, True),
+    )
+    p2 = MockProvider("gemini-fallback", "gemini-3.5-flash-lite")
+    failover = FailoverGenerationProvider([p1, p2], cooldown_seconds=45.0, clock=lambda: now[0])
+
+    first = await failover.generate_cards(_make_card_request("cb-1"))
+    assert p1.call_count == 1
+    assert p2.call_count == 1
+    assert first.diagnostics["fallbackUsed"] is True
+    assert first.diagnostics["fallbackReason"] == "provider_unavailable"
+
+    now[0] += 10.0
+    second = await failover.generate_cards(_make_card_request("cb-2"))
+    assert p1.call_count == 1
+    assert p2.call_count == 2
+    assert second.diagnostics["fallbackUsed"] is True
+    assert second.diagnostics["fallbackReason"] == "cooldown:provider_unavailable"
+    assert second.diagnostics["skippedModels"] == ["gemini-3.8-flash"]
+
+    # After cooldown expires, primary is probed again and clears cooldown on success.
+    p1.should_fail = False
+    now[0] += 40.0
+    third = await failover.generate_cards(_make_card_request("cb-3"))
+    assert p1.call_count == 2
+    assert p2.call_count == 2
+    assert third.model_id == "gemini-3.8-flash"
+    assert third.diagnostics["fallbackUsed"] is False
+
+    # If secondary fails while primary is in cooldown, primary is still retried as last resort.
+    p1.should_fail = True
+    await failover.generate_cards(_make_card_request("cb-4"))
+    p1.should_fail = False
+    p2.should_fail = True
+    now[0] += 5.0
+    fourth = await failover.generate_cards(_make_card_request("cb-5"))
+    assert fourth.model_id == "gemini-3.8-flash"
+    assert p2.call_count == 4
+    assert p1.call_count == 4
