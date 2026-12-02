@@ -131,6 +131,8 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
     if (unauth.status !== 401) throw new Error(`Gateway /v1/auth-check must reject unsigned requests with 401 (got ${unauth.status})`);
     const quotaUnauth = await fetchImpl(`${cleanGateway}/v1/quota`);
     if (quotaUnauth.status !== 401) throw new Error(`Gateway /v1/quota must reject unsigned requests with 401 (got ${quotaUnauth.status})`);
+    const metricsUnauth = await fetchImpl(`${cleanGateway}/v1/metrics`);
+    if (metricsUnauth.status !== 401) throw new Error(`Gateway /v1/metrics must reject unsigned requests with 401 (got ${metricsUnauth.status})`);
     for (const protectedRoute of ['/v1/card-generation', '/v1/clinical-vignettes']) {
       const corsCheck = await fetchImpl(`${cleanGateway}${protectedRoute}`, {
         method: 'POST',

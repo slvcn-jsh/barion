@@ -37,6 +37,7 @@ from .security import (
     enforce_body_limit,
     require_gateway_identity,
 )
+from .telemetry import metrics_snapshot
 
 
 def create_app(
@@ -219,6 +220,10 @@ def create_app(
                 "resetAfterSeconds": snapshot.daily_reset_after_seconds,
             },
         }
+
+    @app.get("/v1/metrics", dependencies=[Depends(read_only_auth)])
+    async def operational_metrics() -> dict[str, object]:
+        return {"status": "ok", **metrics_snapshot()}
 
     @app.post(
         "/v1/card-generation",

@@ -1,6 +1,6 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -12,6 +12,7 @@ import { colors, fonts, radii } from '@/theme/colors';
 export default function CandidateReviewScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [candidates, setCandidates] = useState<GeneratedCandidate[] | null>(null);
+  const [filter, setFilter] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -39,21 +40,46 @@ export default function CandidateReviewScreen() {
   if (!candidates && error) return <ErrorState message={error} onRetry={() => void reload()} />;
   if (!candidates) return <LoadingState label="Opening held source drafts" />;
   const pending = candidates.filter((candidate) => candidate.status === 'pending');
+  const approved = candidates.filter((candidate) => candidate.status === 'approved');
+  const rejected = candidates.filter((candidate) => candidate.status === 'rejected');
+  const visibleCandidates = filter === 'approved' ? approved : filter === 'rejected' ? rejected : pending;
   const generatedCount = candidates.length;
-  const publishedCount = candidates.filter((candidate) => candidate.status === 'approved').length;
+  const publishedCount = approved.length;
   const heldCount = pending.length;
-  const rejectedCount = candidates.filter((candidate) => candidate.status === 'rejected').length;
+  const rejectedCount = rejected.length;
+  const emptyTitle = filter === 'approved'
+    ? 'No accepted drafts'
+    : filter === 'rejected'
+      ? 'No rejected drafts'
+      : 'No held drafts';
   return <>
-    <FlatList data={pending} keyExtractor={(candidate) => candidate.id} contentContainerStyle={styles.container}
+    <FlatList data={visibleCandidates} keyExtractor={(candidate) => candidate.id} contentContainerStyle={styles.container}
       ListHeaderComponent={<View style={styles.section}>
         <Text accessibilityRole="header" style={styles.title}>Review source drafts</Text>
         <Text style={styles.meta}>{generatedCount} generated · {publishedCount} published · {heldCount} held · {rejectedCount} rejected</Text>
-        <Text style={styles.body}>{pending.length} held draft{pending.length === 1 ? '' : 's'} in this list. Check each answer against its exact source evidence before accepting it.</Text>
+        <View style={styles.filterRow}>
+          {([
+            { id: 'pending', label: `Held (${heldCount})` },
+            { id: 'approved', label: `Published (${publishedCount})` },
+            { id: 'rejected', label: `Rejected (${rejectedCount})` },
+          ] as const).map((tab) => (
+            <Pressable
+              key={tab.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: filter === tab.id }}
+              onPress={() => { setEditing(null); setFilter(tab.id); }}
+              style={[styles.filterTab, filter === tab.id && styles.filterTabActive]}
+            >
+              <Text style={[styles.filterTabText, filter === tab.id && styles.filterTabTextActive]}>{tab.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={styles.body}>{pending.length} held draft{pending.length === 1 ? '' : 's'} awaiting review. Check each answer against its exact source evidence before accepting it.</Text>
         <Text style={styles.warning}>Accepting a draft records your own review. It does not make the answer medically verified or replace current clinical guidance.</Text>
         <LoadErrorNotice message={error} onRetry={() => void reload()} />
         <AppButton label="Back to source" variant="secondary" onPress={() => router.push({ pathname: '/source/[id]', params: { id } })} />
       </View>}
-      ListEmptyComponent={<EmptyState title="No held drafts" body="Available study cards remain in the source's deck. Rejected drafts are never added automatically." />}
+      ListEmptyComponent={<EmptyState title={emptyTitle} body="Available study cards remain in the source's deck. Rejected drafts are never added automatically." />}
       renderItem={({ item }) => <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.heading}>{item.question}</Text>
         <Text style={styles.body}>{item.answer}</Text>
@@ -61,7 +87,11 @@ export default function CandidateReviewScreen() {
         <Text style={styles.body}>{item.qualityNotes}</Text>
         <Text style={styles.heading}>Supporting source · {item.locator || 'location unavailable'}</Text>
         <Text selectable style={styles.evidence}>{item.evidenceText || 'No linked source evidence. This draft cannot be accepted.'}</Text>
-        {editing === item.id ? <>
+        {item.status !== 'pending' ? (
+          <Text style={styles.meta}>
+            {item.status === 'approved' ? 'Accepted by your review' : 'Rejected draft — excluded from study'}
+          </Text>
+        ) : editing === item.id ? <>
           <TextInput accessibilityLabel="Draft question" multiline value={question} onChangeText={setQuestion} editable={!busy} style={styles.input} />
           <TextInput accessibilityLabel="Draft answer" multiline value={answer} onChangeText={setAnswer} editable={!busy} style={styles.input} />
           <AppButton label="Save draft edit" disabled={busy || !question.trim() || !answer.trim()} onPress={() => void change(() => updateCandidateDraft(item.id, question, answer))} />
@@ -87,4 +117,9 @@ const styles = StyleSheet.create({
   meta: { fontFamily: fonts.medium, fontSize: 12, color: colors.tealDark },
   input: { borderWidth: 1, borderColor: colors.line, padding: 12, borderRadius: radii.sm, minHeight: 52, color: colors.ink },
   actions: { gap: 10, flexDirection: 'row', flexWrap: 'wrap' },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  filterTab: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.pill, borderWidth: 1, minWidth: 0, paddingHorizontal: 12, paddingVertical: 8 },
+  filterTabActive: { backgroundColor: colors.blueDark, borderColor: colors.blueDark },
+  filterTabText: { color: colors.ink, fontFamily: fonts.semibold, fontSize: 12 },
+  filterTabTextActive: { color: colors.surface },
 });

@@ -1,7 +1,7 @@
 # AI Gateway Telemetry Integration
 
-**Last Updated:** 2026-09-20  
-**Status:** Ready for implementation
+**Last Updated:** 2026-12-02
+**Status:** Gateway `GET /v1/metrics` and local generation history UI implemented; external cloud log sink optional per deploy host
 
 ## Overview
 
@@ -174,11 +174,11 @@ const generation = await generateGroundedCardsWithFallback(
 
 ## Next Steps
 
-- [ ] Implement production sink (Datadog/CloudWatch/etc)
-- [ ] Create monitoring dashboard
-- [ ] Set up alerting rules
-- [ ] Document cost budgets
-- [ ] Add user-facing generation history
+- [x] Gateway read-only metrics summary endpoint (`GET /v1/metrics` with P50/P95 latency, fallback rate, error categories, and threshold alerts)
+- [x] Add user-facing generation history (`app/analytics.tsx` via `getGenerationHistory`)
+- [ ] Configure external monitoring sink (Datadog/CloudWatch/Render log drain) when provisioned
+- [ ] Set up external alert routing rules
+- [ ] Document production billing alerts and cost budgets in hosting dashboard
 
 ---
 

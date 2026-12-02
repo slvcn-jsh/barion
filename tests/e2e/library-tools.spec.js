@@ -14,6 +14,9 @@ test.describe('library tools and mastery analytics', () => {
     await expect(page.getByText('Mastery and workload', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Mastery breakdown', { exact: true })).toBeVisible();
     await expect(page.getByText('FSRS workload forecast', { exact: true })).toBeVisible();
+    await expect(page.getByText('Smart Generation history', { exact: true })).toBeVisible();
+    const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(hasOverflow).toBe(false);
 
     const deckTitle = `Library Tools ${Date.now()}`;
     await page.goto('/deck/new', { waitUntil: 'domcontentloaded' });
