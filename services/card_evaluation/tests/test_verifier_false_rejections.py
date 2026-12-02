@@ -158,3 +158,55 @@ def test_numeric_disagreement_remains_blocked():
     result = evaluate_once(card, [segment])
     policy = result["policy"]
     assert policy.decision == "REJECT"
+
+
+def test_inequality_synonyms_and_same_polarity_verbs_match_while_opposite_verbs_contradict():
+    evidence_threshold = "Metformin is contraindicated when eGFR is below 30 mL/min and when systolic BP is above 140 mmHg."
+    seg_threshold = Segment("s1", "Page 2", "Endocrinology", evidence_threshold, 0, len(evidence_threshold))
+    res_threshold = evaluate_once(
+        Card(
+            cardId="c-ineq",
+            system="Endo",
+            segmentId="s1",
+            locator="Page 2",
+            cardType="contraindication",
+            question="At what eGFR threshold is metformin contraindicated?",
+            answer="Metformin is contraindicated when eGFR < 30 mL/min.",
+            evidenceText=evidence_threshold,
+        ),
+        [seg_threshold],
+    )
+    assert all(g.sourceSupport == "supported_by_citation" for g in res_threshold["grounding"])
+
+    evidence_verb = "Metformin reduces hepatic glucose production."
+    seg_verb = Segment("s2", "Page 3", "Endocrinology", evidence_verb, 0, len(evidence_verb))
+    same_polarity = evaluate_once(
+        Card(
+            cardId="c-verb-ok",
+            system="Endo",
+            segmentId="s2",
+            locator="Page 3",
+            cardType="mechanism",
+            question="How does metformin affect hepatic glucose?",
+            answer="Metformin decreases hepatic glucose production.",
+            evidenceText=evidence_verb,
+        ),
+        [seg_verb],
+    )
+    assert all(g.sourceSupport == "supported_by_citation" for g in same_polarity["grounding"])
+
+    opposite = evaluate_once(
+        Card(
+            cardId="c-verb-bad",
+            system="Endo",
+            segmentId="s2",
+            locator="Page 3",
+            cardType="mechanism",
+            question="How does metformin affect hepatic glucose?",
+            answer="Metformin increases hepatic glucose production.",
+            evidenceText=evidence_verb,
+        ),
+        [seg_verb],
+    )
+    assert any(g.sourceSupport == "contradicted" for g in opposite["grounding"])
+    assert opposite["policy"].decision == "REJECT"

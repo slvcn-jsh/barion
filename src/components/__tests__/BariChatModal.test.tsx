@@ -112,3 +112,29 @@ it('displays offline source excerpt provenance pill and rate-limit notice on quo
   await waitFor(() => expect(screen.getByText('Offline source excerpt')).toBeTruthy());
   expect(screen.getByText('Cloud AI rate limit reached. Showing an offline source excerpt instead.')).toBeTruthy();
 });
+
+it('resolves library-wide evidence via resolveEvidence when opened without explicit evidence', async () => {
+  mockSend.mockReset(); mockSave.mockReset(); mockSave.mockResolvedValue(undefined);
+  mockConversation.mockResolvedValue({ id: 'conv-home-lib', messages: [] });
+  mockSend.mockResolvedValueOnce({
+    message: 'Selected source excerpts:\n\nMetformin decreases hepatic glucose production.\n(Endocrinology · Page 2)',
+    citations: [],
+    evidence,
+    generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-lib' },
+  });
+  const resolveEvidence = jest.fn(async () => evidence);
+
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="general" resolveEvidence={resolveEvidence} />,
+  );
+  await waitFor(() => expect(screen.getByLabelText('Message Bari').props.editable).toBe(true));
+  await fireEvent.changeText(screen.getByLabelText('Message Bari'), 'How does metformin work?');
+  await fireEvent.press(screen.getByLabelText('Send message'));
+
+  await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
+  expect(resolveEvidence).toHaveBeenCalledWith('How does metformin work?');
+  expect(mockSend.mock.calls[0][0]).toEqual(expect.objectContaining({
+    message: 'How does metformin work?',
+    evidence,
+  }));
+});

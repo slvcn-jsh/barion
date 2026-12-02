@@ -182,4 +182,45 @@ describe('cloudSync', () => {
       syncedAt: '2026-12-02T05:10:00.000Z',
     });
   });
+
+  it('skips full snapshot download and skips upsert when local and remote checksums already match', async () => {
+    const upsert = jest.fn(async () => ({ error: null }));
+    const selects: string[] = [];
+    const maybeSingle = jest.fn(async () => ({
+      data: { checksum_sha256: 'chk-same', updated_at: '2026-12-02T05:00:00.000Z' },
+      error: null,
+    }));
+    const eq = jest.fn(() => ({ maybeSingle }));
+    const select = jest.fn((columns: string) => {
+      selects.push(columns);
+      return { eq };
+    });
+    const from = jest.fn(() => ({ upsert, select }));
+    const client = { from } as unknown as ReturnType<NonNullable<CloudSyncDeps['getClient']>>;
+    const unchangedBackup = makeEnvelope('chk-same');
+    const restoreBackup = jest.fn(async () => ({ insertedCount: 0, skippedCount: 1, summary: unchangedBackup.summary }));
+    const saveMeta = jest.fn(async () => undefined);
+
+    const result = await syncCloudLibrary({
+      requireConsent: async () => undefined,
+      getClient: () => client,
+      getSession: async () => ({ user: { id: 'user-1' } } as never),
+      getMeta: async () => ({ lastSyncedAt: '2026-12-02T05:00:00.000Z', lastChecksum: 'chk-same' }),
+      restoreBackup: restoreBackup as never,
+      createBackup: async () => unchangedBackup as never,
+      saveMeta,
+      now: () => '2026-12-02T06:00:00.000Z',
+    });
+
+    expect(selects).toEqual(['checksum_sha256, updated_at']);
+    expect(restoreBackup).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      direction: 'sync',
+      pulledCount: 0,
+      pushed: false,
+      checksum: 'chk-same',
+      syncedAt: '2026-12-02T06:00:00.000Z',
+    });
+  });
 });

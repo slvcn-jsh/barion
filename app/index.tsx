@@ -11,7 +11,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import type { DailyPlan, Dashboard, DeckSummary, StudyProfile } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
-import { getDailyPlan, getDashboard, getStudyProfile } from '@/storage/repository';
+import { getDailyPlan, getDashboard, getStudyProfile, searchLocalLibraryEvidence } from '@/storage/repository';
 import { colors, fonts, radii } from '@/theme/colors';
 
 export default function HomeScreen() {
@@ -223,6 +223,7 @@ export default function HomeScreen() {
         onClose={() => setBariChatOpen(false)}
         contextType="general"
         contextTitle="Study Companion"
+        resolveEvidence={(query) => searchLocalLibraryEvidence(query, 8)}
       />
     </AppShell>
   );

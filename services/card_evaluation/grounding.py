@@ -164,9 +164,33 @@ def _candidate_windows(text: str) -> list[str]:
     return lines + [f"{lines[index]} {lines[index + 1]}" for index in range(len(lines) - 1)] or [text]
 
 
+_CANONICAL_POLARITY_STEMS: dict[str, str] = {
+    "reduc": "decreas",
+    "lower": "decreas",
+    "diminish": "decreas",
+    "suppress": "decreas",
+    "decreas": "decreas",
+    "elevat": "increas",
+    "rais": "increas",
+    "stimulat": "increas",
+    "enhanc": "increas",
+    "increas": "increas",
+    "induc": "caus",
+    "trigger": "caus",
+    "caus": "caus",
+    "contraindicat": "avoid",
+    "avoid": "avoid",
+}
+
+
+def _support_stem(token: str) -> str:
+    stem = stem_token(token)
+    return _CANONICAL_POLARITY_STEMS.get(stem, stem)
+
+
 def _support_score(claim: str, evidence: str) -> float:
-    claim_tokens = [stem_token(token) for token in tokens(claim) if token not in STOP and token not in {"about", "approximately"}]
-    evidence_tokens = Counter(stem_token(token) for token in tokens(evidence))
+    claim_tokens = [_support_stem(token) for token in tokens(claim) if token not in STOP and token not in {"about", "approximately"}]
+    evidence_tokens = Counter(_support_stem(token) for token in tokens(evidence))
     return sum(evidence_tokens[token] > 0 for token in claim_tokens) / len(claim_tokens) if claim_tokens else 0.0
 
 
@@ -177,23 +201,61 @@ def _numbers_supported(numbers: tuple[NumericValue, ...], evidence: str) -> bool
         if value not in normalized or (number.unit and number.unit not in normalized and unit not in normalized): return False
         if number.endValue is not None and f"{number.endValue:g}" not in normalized: return False
         qualifier = number.qualifier
-        if qualifier in {"<", "less than"} and "<" not in evidence and "less than" not in evidence.lower(): return False
-        if qualifier in {">", "more than"} and ">" not in evidence and "more than" not in evidence.lower(): return False
+        lower_evidence = evidence.lower()
+        if qualifier in {"<", "less than", "below", "under"} and not any(
+            marker in lower_evidence for marker in ("<", "less than", "below", "under")
+        ):
+            return False
+        if qualifier in {">", "more than", "greater than", "above", "exceeds", "over"} and not any(
+            marker in lower_evidence for marker in (">", "more than", "greater than", "above", "exceeds", "exceed", "over")
+        ):
+            return False
+        if qualifier in {"<=", "at most", "no more than", "less than or equal"} and not any(
+            marker in lower_evidence for marker in ("<=", "≤", "at most", "no more than", "less than or equal", "or less")
+        ):
+            return False
+        if qualifier in {">=", "at least", "no less than", "greater than or equal"} and not any(
+            marker in lower_evidence for marker in (">=", "≥", "at least", "no less than", "greater than or equal", "or more")
+        ):
+            return False
         # Approximation weakens a population percentage range without changing
         # its meaning. Dose and threshold qualifiers remain exacting.
         if (qualifier in {"~", "about", "approximately"}
-                and not any(item in evidence.lower() for item in ("~", "about", "approximately"))
+                and not any(item in lower_evidence for item in ("~", "about", "approximately"))
                 and not (number.unit == "%" and number.endValue is not None)):
             return False
     return True
 
 
+_RELATION_FAMILIES: dict[str, tuple[str, ...]] = {
+    "causes": ("caus", "induc", "produc", "trigger", "lead"),
+    "cause": ("caus", "induc", "produc", "trigger", "lead"),
+    "increases": ("increas", "elevat", "rais", "stimulat", "enhanc"),
+    "increase": ("increas", "elevat", "rais", "stimulat", "enhanc"),
+    "decreases": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "decrease": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "reduces": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "reduce": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "lowers": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "lower": ("decreas", "reduc", "lower", "inhibit", "suppress", "diminish"),
+    "prevents": ("prevent", "block", "inhibit"),
+    "prevent": ("prevent", "block", "inhibit"),
+    "requires": ("requir",),
+    "includes": ("includ",),
+    "discontinue": ("discontinu", "stop", "withhold"),
+    "wait": ("wait",),
+    "avoid": ("avoid", "contraindicat", "do not"),
+    "maintain": ("maintain",),
+    "monitor": ("monitor",),
+}
+
+
 def _relation_agrees(relation: str, evidence: str) -> bool:
-    stems = {"causes": "caus", "cause": "caus", "increases": "increas", "increase": "increas",
-             "decreases": "decreas", "decrease": "decreas", "reduces": "reduc", "prevents": "prevent",
-             "requires": "requir", "includes": "includ", "discontinue": "discontinu", "wait": "wait",
-             "avoid": "avoid", "maintain": "maintain", "monitor": "monitor"}
-    return not stems.get(relation) or stems[relation] in evidence.lower()
+    accepted = _RELATION_FAMILIES.get(relation)
+    if not accepted:
+        return True
+    lower = evidence.lower()
+    return any(stem in lower for stem in accepted)
 
 
 def _contradiction(claim: Claim, evidence: str, tier: str = "citation", card_type: str = "") -> str:
