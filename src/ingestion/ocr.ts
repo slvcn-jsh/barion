@@ -44,7 +44,9 @@ export async function extractTextFromSlideImage(
     throw new SourceActionRequiredError('Slide images must be 15 MB or smaller before OCR upload.');
   }
 
-  const baseUrl = resolveIngestionServiceUrl(options.serviceUrl ?? process.env.EXPO_PUBLIC_BARION_INGESTION_URL);
+  const baseUrl = resolveIngestionServiceUrl(
+    options.serviceUrl ?? process.env.EXPO_PUBLIC_BARION_INGESTION_URL ?? process.env.EXPO_PUBLIC_BARION_AI_GATEWAY_URL,
+  );
   const ensureConsent = options.requireConsent ?? (() => requireCloudTransmission('native-extraction'));
   const verifyConsent = async () => {
     try {

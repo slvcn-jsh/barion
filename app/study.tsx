@@ -34,6 +34,7 @@ import {
   startStudySession,
   undoLastReview,
 } from '@/storage/repository';
+import { triggerAutoCloudSyncIfEnabled } from '@/sync/autoSync';
 import { syncCloudLibrary } from '@/sync/cloudSync';
 import {
   chooseLearnActivity,
@@ -70,17 +71,29 @@ export default function StudyScreen() {
   const [canCloudSync, setCanCloudSync] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
+  const autoSyncedSession = useRef(false);
 
   const sessionComplete = !loading && queue.length === 0 && sessionTotal > 0;
   useEffect(() => {
     if (!sessionComplete || !authSession) {
       setCanCloudSync(false);
+      autoSyncedSession.current = false;
       return;
     }
     let active = true;
     void cloudTransmissionAllowed('cloud-sync')
       .then((allowed) => {
-        if (active) setCanCloudSync(allowed);
+        if (!active) return;
+        setCanCloudSync(allowed);
+        if (allowed && !autoSyncedSession.current) {
+          autoSyncedSession.current = true;
+          void triggerAutoCloudSyncIfEnabled({ force: true }).then((result) => {
+            if (!active) return;
+            if (result.outcome === 'synced') {
+              setCloudSyncStatus(`Auto-synced to cloud (${result.pulledCount ?? 0} merged).`);
+            }
+          });
+        }
       })
       .catch(() => {
         if (active) setCanCloudSync(false);

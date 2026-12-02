@@ -1,0 +1,52 @@
+name: android-preview-build
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Android Gradle build variant (debug preview APK)
+        required: false
+        default: debug
+        type: choice
+        options:
+          - debug
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install dependencies and verify native readiness
+        run: |
+          npm ci
+          npm run native:readiness
+      - name: Generate clean Android native project
+        run: npx expo prebuild --platform android --clean --non-interactive
+      - name: Assemble bounded arm64 preview APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon --max-workers=2
+      - name: Record APK SHA-256 digest
+        run: |
+          apk_path="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$apk_path"
+          sha256sum "$apk_path" | tee android/app/build/outputs/apk/debug/barion-android-preview-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: barion-android-preview-apk-${{ github.run_id }}
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/barion-android-preview-sha256.txt

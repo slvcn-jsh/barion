@@ -92,7 +92,7 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
     if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/metrics') || url.endsWith('/v1/extract') || url.endsWith('/v1/extract-image')) {
       return { status: 401, headers: new Headers() };
     }
-    if (url.endsWith('/v1/card-generation') || url.endsWith('/v1/clinical-vignettes')) {
+    if (url.endsWith('/v1/card-generation') || url.endsWith('/v1/clinical-vignettes') || (url.startsWith('https://gw.') && url.endsWith('/v1/extract-image'))) {
       return { status: 403, headers: new Headers() };
     }
     return {
@@ -167,6 +167,15 @@ test('verify-vercel-dist parseWebUrlArg extracts normalized live URL and live-de
     path.resolve(__dirname, '../../.github/workflows/live-deploy-verify.yml'),
     'utf8',
   );
+  assert.match(workflow, /schedule:/);
   assert.match(workflow, /verify-production-deploy\.js/);
   assert.match(workflow, /verify-vercel-dist\.js --web-url/);
+
+  const androidWorkflow = fs.readFileSync(
+    path.resolve(__dirname, '../../.github/workflows/android-preview-build.yml'),
+    'utf8',
+  );
+  assert.match(androidWorkflow, /native:readiness/);
+  assert.match(androidWorkflow, /assembleDebug/);
+  assert.match(androidWorkflow, /upload-artifact@v4/);
 });

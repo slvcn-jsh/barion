@@ -22,6 +22,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { initializeDatabase } from '@/storage/database';
 import { resumeQueuedGenerationJobs } from '@/storage/repository';
 import { reconcileStudyReminders } from '@/notifications/studyReminders';
+import { triggerAutoCloudSyncIfEnabled } from '@/sync/autoSync';
 import { colors, fonts } from '@/theme/colors';
 import { restoreSession, onAuthStateChange, signOut, AuthContext } from '@/auth';
 
@@ -100,6 +101,12 @@ export default function RootLayout() {
   useEffect(() => {
     if (databaseReady && passwordRecovery) router.replace('/auth/recovery');
   }, [databaseReady, passwordRecovery]);
+
+  useEffect(() => {
+    if (databaseReady && sessionReady && session?.access_token) {
+      void triggerAutoCloudSyncIfEnabled();
+    }
+  }, [databaseReady, session?.access_token, sessionReady]);
 
   if (!fontsLoaded && !fontError) {
     return null;

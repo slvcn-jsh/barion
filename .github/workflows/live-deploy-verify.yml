@@ -1,14 +1,18 @@
 name: live-deploy-verify
 on:
+  schedule:
+    - cron: '30 3 * * *'
   workflow_dispatch:
     inputs:
       web_url:
         description: Deployed Vercel HTTPS URL
-        required: true
+        required: false
+        default: 'https://barion-lemon.vercel.app'
         type: string
       gateway_url:
         description: Deployed AI Gateway HTTPS URL
-        required: true
+        required: false
+        default: 'https://barion.onrender.com'
         type: string
       ingestion_url:
         description: Optional Deployed Ingestion API HTTPS URL (omit for web-only free deploy)
@@ -26,7 +30,9 @@ jobs:
           node-version: '22.13.1'
       - name: Verify live Vercel headers, CORS, and Supabase auth boundaries
         run: |
-          args=(--web-url "${{ inputs.web_url }}" --gateway-url "${{ inputs.gateway_url }}")
+          web_url="${{ inputs.web_url || vars.BARION_LIVE_WEB_URL || 'https://barion-lemon.vercel.app' }}"
+          gateway_url="${{ inputs.gateway_url || vars.BARION_LIVE_GATEWAY_URL || 'https://barion.onrender.com' }}"
+          args=(--retries 3 --web-url "$web_url" --gateway-url "$gateway_url")
           if [ -n "${{ inputs.ingestion_url }}" ]; then
             args+=(--ingestion-url "${{ inputs.ingestion_url }}")
           fi
@@ -36,4 +42,6 @@ jobs:
       - name: Install Chromium for live SPA verification
         run: npx playwright install --with-deps chromium
       - name: Verify live Vercel SPA routes and SQLite crossOriginIsolated in Chromium
-        run: node scripts/verify-vercel-dist.js --web-url "${{ inputs.web_url }}"
+        run: |
+          web_url="${{ inputs.web_url || vars.BARION_LIVE_WEB_URL || 'https://barion-lemon.vercel.app' }}"
+          node scripts/verify-vercel-dist.js --web-url "$web_url"

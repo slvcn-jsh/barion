@@ -105,12 +105,31 @@ function scanDistForLeakedSecrets(distDir, secretMap) {
   return { fileCount: files.length, leakedKeys: [...leakedKeys] };
 }
 
-async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchImpl = fetch) {
+async function fetchWithRetry(fetchImpl, url, init, retries = 0, delayMs = 3000) {
+  let attempt = 0;
+  while (true) {
+    try {
+      const response = await fetchImpl(url, init);
+      if (response.status >= 502 && response.status <= 504 && attempt < retries) {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      return response;
+    } catch (error) {
+      if (attempt >= retries) throw error;
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl, retries = 0 }, fetchImpl = fetch) {
   const checks = [];
   if (webUrl) {
     const cleanWeb = webUrl.replace(/\/$/, '');
     for (const route of ['/', '/analytics']) {
-      const response = await fetchImpl(`${cleanWeb}${route}`);
+      const response = await fetchWithRetry(fetchImpl, `${cleanWeb}${route}`, undefined, retries);
       if (response.status !== 200) {
         throw new Error(`Web route ${route} returned HTTP ${response.status}`);
       }
@@ -125,7 +144,7 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
 
   if (gatewayUrl) {
     const cleanGateway = gatewayUrl.replace(/\/$/, '');
-    const health = await fetchImpl(`${cleanGateway}/v1/health`);
+    const health = await fetchWithRetry(fetchImpl, `${cleanGateway}/v1/health`, undefined, retries);
     if (health.status !== 200) throw new Error(`Gateway /v1/health returned HTTP ${health.status}`);
     const unauth = await fetchImpl(`${cleanGateway}/v1/auth-check`);
     if (unauth.status !== 401) throw new Error(`Gateway /v1/auth-check must reject unsigned requests with 401 (got ${unauth.status})`);
@@ -133,7 +152,9 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
     if (quotaUnauth.status !== 401) throw new Error(`Gateway /v1/quota must reject unsigned requests with 401 (got ${quotaUnauth.status})`);
     const metricsUnauth = await fetchImpl(`${cleanGateway}/v1/metrics`);
     if (metricsUnauth.status !== 401) throw new Error(`Gateway /v1/metrics must reject unsigned requests with 401 (got ${metricsUnauth.status})`);
-    for (const protectedRoute of ['/v1/card-generation', '/v1/clinical-vignettes']) {
+    const imageUnauth = await fetchImpl(`${cleanGateway}/v1/extract-image`, { method: 'POST' });
+    if (imageUnauth.status === 200) throw new Error('Gateway /v1/extract-image accepted an unauthenticated request.');
+    for (const protectedRoute of ['/v1/card-generation', '/v1/clinical-vignettes', '/v1/extract-image']) {
       const corsCheck = await fetchImpl(`${cleanGateway}${protectedRoute}`, {
         method: 'POST',
         headers: { Origin: 'https://untrusted-origin.example', 'Content-Type': 'application/json' },
@@ -149,7 +170,7 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
 
   if (ingestionUrl) {
     const cleanIngestion = ingestionUrl.replace(/\/$/, '');
-    const health = await fetchImpl(`${cleanIngestion}/health`);
+    const health = await fetchWithRetry(fetchImpl, `${cleanIngestion}/health`, undefined, retries);
     if (health.status !== 200) throw new Error(`Ingestion /health returned HTTP ${health.status}`);
     for (const protectedRoute of ['/v1/extract', '/v1/extract-image']) {
       const unauth = await fetchImpl(`${cleanIngestion}${protectedRoute}`, { method: 'POST' });
@@ -162,7 +183,7 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
 }
 
 function parseCliArgs(argv) {
-  const args = {};
+  const args = { retries: 2 };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const value = argv[i + 1];
@@ -170,6 +191,11 @@ function parseCliArgs(argv) {
     else if (flag === '--gateway-url' && value) { args.gatewayUrl = value; i += 1; }
     else if (flag === '--ingestion-url' && value) { args.ingestionUrl = value; i += 1; }
     else if (flag === '--dist-dir' && value) { args.distDir = value; i += 1; }
+    else if (flag === '--retries' && value) {
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) args.retries = parsed;
+      i += 1;
+    }
   }
   return args;
 }
