@@ -358,15 +358,17 @@ class GeminiGenerationProvider:
         }
         system_prompt = BARI_CHAT_SYSTEM_PROMPT
         if request.mode == "source-strict":
-            # The gateway can prove exact source excerpts, not free-form medical
-            # entailment. Keep all answer text in verifiable quotes until there is
-            # a separately validated claim-level semantic verifier.
+            # The gateway proves exact/normalized source excerpts before returning
+            # them to learners. Use deterministic sampling for verbatim quote spans.
+            generation_config["temperature"] = min(self._temperature, 0.1)
             system_prompt += (
                 " In source-strict mode return only the structured quote response."
-                " Select up to five relevant verbatim complete sentences or full table rows and copy their segmentId exactly."
-                " Preserve complete negations, conditions, and qualifications; never select a fragment within a sentence."
-                " Never paraphrase, add advice, or combine words into a new claim."
-                " If excerpts cannot answer the question, set cannotAnswer true and quotes empty."
+                " Select 1 to 5 most relevant verbatim complete sentences, bullet/list items,"
+                " 'Heading: explanation' lines, or full table rows directly from SOURCE_CONTENT_BEGIN...SOURCE_CONTENT_END"
+                " and copy each segmentId character-for-character."
+                " Preserve complete negations, conditions, dosages, and qualifications; never select a partial fragment within a sentence."
+                " Never paraphrase, alter wording, invent facts, or combine words into a new claim."
+                " Set cannotAnswer true and quotes empty ONLY if none of the provided segments contain facts relevant to the question."
             )
             generation_config.update({
                 "responseMimeType": "application/json",

@@ -83,6 +83,18 @@ describe('extractConceptTargets', () => {
     const concepts = extractConceptTargets(segments);
     expect(Array.isArray(concepts)).toBe(true);
   });
+
+  it('excludes generic lecture headings such as Pathophysiology and Management from concept targets', () => {
+    const segments = [
+      makeSegment('seg-1', 'Pathophysiology', 'Short bullet list without named terms.', 'Page 1'),
+      makeSegment('seg-2', 'Management', 'Review the options below carefully.', 'Page 2'),
+      makeSegment('seg-3', 'Key Points', 'Follow up in clinic.', 'Page 3'),
+    ];
+    const terms = extractConceptTargets(segments).map((c) => c.term.toLowerCase());
+    expect(terms).not.toContain('pathophysiology');
+    expect(terms).not.toContain('management');
+    expect(terms).not.toContain('key points');
+  });
 });
 
 describe('selectSegmentsForConcept', () => {

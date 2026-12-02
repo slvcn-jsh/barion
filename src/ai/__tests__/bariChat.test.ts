@@ -62,6 +62,34 @@ describe('Bari Chat Client', () => {
     expect(res.generation.requestId).toBe('req-123');
   });
 
+  it('maps gateway evidenceText citation payloads into BariCitation text', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        message: 'Selected source excerpts:\n\nMetformin inhibits hepatic gluconeogenesis.\n(Slide 2)',
+        citations: [{
+          segmentId: 'seg-1',
+          locator: 'Slide 2',
+          sectionPath: 'Endocrinology',
+          evidenceText: 'Metformin inhibits hepatic gluconeogenesis.',
+        }],
+        evidence: [],
+        generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-cite' },
+      }),
+    });
+
+    const res = await sendBariChatMessage(
+      {
+        message: 'Mechanism?',
+        evidence: [{ segmentId: 'seg-1', locator: 'Slide 2', sectionPath: 'Endocrinology', text: 'Metformin inhibits hepatic gluconeogenesis.' }],
+      },
+      { config: baseConfig, fetchImplementation: mockFetch },
+    );
+
+    expect(res.citations[0].text).toBe('Metformin inhibits hepatic gluconeogenesis.');
+  });
+
   it('retries once on 401 with refreshed access token', async () => {
     const tokenProvider = jest
       .fn()

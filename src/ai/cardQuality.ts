@@ -18,12 +18,12 @@ const STRUCTURED_ANSWER_LABELS = [
   /^\s*(?:\d+[.)]\s*)?(?:[-•*]\s*)?(?:\*{1,2})?\s*why\s+it\s+matters\s*(?:\*{1,2})?\s*[:\-]\s*/im,
   /^\s*(?:\d+[.)]\s*)?(?:[-•*]\s*)?(?:\*{1,2})?\s*study\s+note\s*(?:\*{1,2})?\s*[:\-]\s*/im,
 ];
-const VAGUE_QUESTION = /\bwhat does\s+(?:page\s+\w+|the (?:text|section|author|document|source))\b|\baccording to\s+(?:page\s+\w+|the (?:text|section|document|source))\b/i;
+const VAGUE_QUESTION = /\bwhat does\s+(?:page\s+\w+|the (?:text|section|author|document|source))\b|\baccording to\s+(?:page\s+\w+|the (?:text|section|document|source))\b|\bwhat (?:is|are) (?:mentioned|discussed|covered|described|stated|noted|important to know|the main points?)\b/i;
 const COMPOUND_QUESTION = /\?[^\n?]{3,}\?|\b(?:what|how|why)\b.{5,60}\b(?:and\s+(?:what|how|why|how is it|what are))\b/i;
 const MECHANICAL_TRANSFORM = /\bwhat (?:may|might|can) occur when\b|\bwhat is the result when\b/i;
 const METADATA_QUESTION = /\b(?:benchmark purpose|controlled benchmark|test material|references? used to fact-check|mini-check statements?|original educational material|pdf_input|margin shorthand|student shorthand)\b/i;
 const URL_QUESTION = /^\s*https?:\/\/\S+\s*$|^\s*https?$/i;
-const HEADING_ONLY_QUESTION = /^\s*(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}\s*$/;
+const HEADING_ONLY_QUESTION = /^\s*(?:(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}|(?:overview|introduction|background|summary|conclusion|conclusions|objectives|learning objectives|references|discussion|key points|takeaways|pathophysiology|epidemiology|etiology|diagnosis|management|treatment|clinical features|presentation|prognosis|complications|pharmacology|mechanism|mechanism of action|side effects|adverse effects|contraindications|indications|classification|notes))\s*$/i;
 const BROKEN_GRAMMAR_QUESTION = /(?:\bdoes\s+[a-z0-9\s-]+\s+prove\s+that\s+[a-z0-9-]+\s*\?\s*$|\bwhy should\s+.+\s+is avoided\b|\bbe avoided\s+by choosing\s+not\s+be avoided\b)/i;
 
 export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number {

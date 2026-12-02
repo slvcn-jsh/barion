@@ -272,3 +272,52 @@ async def test_embedding_cache_is_bounded_ttl_and_keyword_fallback_remains_usefu
         result = await hybrid.retrieve_evidence(BariChatRequest(message="metformin hepatic"))
         assert result == [EVIDENCE]
         assert hybrid._doc_embeddings["one"] == []
+
+
+@pytest.mark.asyncio
+async def test_strict_chat_accepts_pdf_bullets_colons_and_normalized_whitespace_while_blocking_risky_fragments():
+    slide_segment = EVIDENCE.model_copy(update={
+        "text": (
+            "Pharmacology Overview\n"
+            "• Metformin  inhibits hepatic gluconeogenesis and improves\n"
+            "  insulin sensitivity\n"
+            "Mechanism: Activates AMPK to decrease liver glucose output.\n"
+            "Avoid: Do not use in severe renal impairment with eGFR below 30."
+        ),
+    })
+
+    for quote in (
+        "Metformin inhibits hepatic gluconeogenesis and improves insulin sensitivity",
+        "Activates AMPK to decrease liver glucose output.",
+    ):
+        result = await GenerationOrchestrator(Provider(quotes=[{"segmentId": "one", "text": quote}])).bari_chat(
+            BariChatRequest(message="How does metformin work?", evidence=[slide_segment]), "user"
+        )
+        assert result.warnings == ["source-excerpts-only"]
+        assert len(result.citations) == 1
+        assert result.citations[0]["evidenceSpan"]["status"] in {"exact", "normalized"}
+
+    risky = await GenerationOrchestrator(
+        Provider(quotes=[{"segmentId": "one", "text": "Do not use in severe renal impairment with eGFR below 30."}])
+    ).bari_chat(BariChatRequest(message="Renal rule?", evidence=[slide_segment]), "user")
+    assert risky.citations == []
+    assert risky.warnings == ["insufficient-source-support"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_strict_chat_uses_deterministic_temperature():
+    captured_temperatures = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        captured_temperatures.append(payload["generationConfig"]["temperature"])
+        output = {"quotes": [{"segmentId": "one", "text": EVIDENCE.text}], "cannotAnswer": False}
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(output)}]}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "test-model", 1, client, temperature=0.7)
+        response = await GenerationOrchestrator(provider).bari_chat(
+            BariChatRequest(message="How does metformin work?", evidence=[EVIDENCE]), "user"
+        )
+        assert response.warnings == ["source-excerpts-only"]
+        assert captured_temperatures == [0.1]

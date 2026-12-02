@@ -1354,3 +1354,47 @@ def test_gemini_sanitizer_redacts_legacy_and_aq_api_keys():
     assert legacy_key not in redacted
     assert aq_key not in redacted
     assert redacted.count("<redacted>") == 2
+
+
+def test_validate_grounded_output_preserves_specific_question_for_term_concept_target():
+    from ..validation import validate_grounded_output
+
+    request = CardGenerationRequest(
+        requestId="req-preserve-question",
+        promptId="grounded-card-generation",
+        promptVersion="1.4.0",
+        systemPrompt="System prompt",
+        userPrompt=json.dumps({
+            "segments": [{
+                "segmentId": "seg-1",
+                "locator": "Page 1",
+                "sectionPath": "Endocrinology",
+                "text": "Metformin reduces hepatic glucose production and is contraindicated when eGFR falls below 30.",
+            }],
+            "conceptTargets": [{
+                "targetId": "target-metformin",
+                "term": "Metformin",
+                "frontStyle": "term",
+                "segmentIds": ["seg-1"],
+            }],
+        }),
+        maxCandidates=5,
+        model="gemini-2.5-flash",
+    )
+    output = GeneratedCardOutput(candidates=[
+        GeneratedCard(
+            targetId="target-metformin",
+            frontStyle="term",
+            segmentId="seg-1",
+            cardType="contraindication",
+            learningObjective="Identify when metformin is contraindicated based on renal function.",
+            question="At what eGFR threshold is metformin contraindicated?",
+            answer="Answer: Below 30 (when eGFR falls below 30).",
+            evidenceText="Metformin reduces hepatic glucose production and is contraindicated when eGFR falls below 30.",
+        ),
+    ])
+
+    validated = validate_grounded_output(request, output)
+    assert len(validated.candidates) == 1
+    assert validated.candidates[0].targetId == "target-metformin"
+    assert validated.candidates[0].question == "At what eGFR threshold is metformin contraindicated?"
