@@ -1,6 +1,6 @@
 # Public Vercel + Backend Deployment Guide
 
-Deploy Barion in four ordered steps so Smart Generation and Bari Chat work safely for public learners without leaking server credentials.
+Deploy Barion in four ordered steps so Smart Generation and Bari Chat work safely for public learners without leaking server credentials. For the full operator checklist including environment preflight (`npm run deploy:preflight`) and rollback steps, see [`SUPABASE-RENDER-VERCEL-RUNBOOK.md`](SUPABASE-RENDER-VERCEL-RUNBOOK.md).
 
 ## 1. Configure Supabase Authentication
 
@@ -36,6 +36,10 @@ Deploy both services from the **repository root Docker build context** using [`r
 - `SUPABASE_URL=https://<project>.supabase.co`
 - `BARION_ALLOWED_ORIGINS=https://<your-vercel-domain>`
 
+- `BARION_INGESTION_RATE_LIMIT_REQUESTS=15`
+- `BARION_INGESTION_RATE_LIMIT_WINDOW_SECONDS=60`
+- `BARION_INGESTION_DAILY_REQUEST_LIMIT=100`
+
 Configure hard spending limits/billing alerts on Google AI Studio / Cloud Billing and upstream reverse-proxy rate limits (single-container in-memory rate limits do not share state across multiple container replicas).
 
 ## 3. Configure and Deploy Frontend on Vercel
@@ -58,17 +62,20 @@ Set these **public** Vercel environment variables (**never** set `GEMINI_API_KEY
 Run local packaging checks before deploying:
 
 ```powershell
+npm run deploy:preflight -- --env-file C:\secure\barion-prod.env --vercel-url https://<your-vercel-domain>
 npm run export:web
 npm run deploy:verify
 ```
 
-After deploying Vercel and both backend services, verify live headers, CORS rejection, and auth enforcement:
+After deploying Vercel and both backend services, verify live headers, CORS rejection, auth enforcement, and live Chromium SQLite `crossOriginIsolated` + SPA routes:
 
 ```powershell
 node scripts/verify-production-deploy.js `
   --web-url https://<your-vercel-domain> `
   --gateway-url https://<your-gateway-domain> `
   --ingestion-url https://<your-ingestion-domain>
+
+node scripts/verify-vercel-dist.js --web-url https://<your-vercel-domain>
 ```
 
 Finally, sign in on the live web app, opt in under `/privacy`, tap **Check cloud connection** (which verifies `/v1/health` and read-only `GET /v1/quota` / `X-RateLimit-*` burst and daily remaining limits without consuming quota; operators can also inspect authenticated `GET /v1/metrics` for redacted P50/P95 latency, fallback rate, and threshold alerts), and test one Smart Generation upload and one source-grounded Bari Chat question before sharing publicly. Recall that Barion citations establish source support rather than independent medical verification, and learning libraries remain stored locally per browser/device.

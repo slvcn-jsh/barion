@@ -141,3 +141,51 @@ def test_production_supabase_ingestion_requires_explicit_https_origins_and_sets_
     assert health.status_code == 200
     assert health.headers["x-content-type-options"] == "nosniff"
     assert health.headers["cache-control"] == "no-store"
+    assert health.headers["x-request-id"]
+
+
+def test_ingestion_propagates_request_id_www_authenticate_and_daily_quota_headers(monkeypatch):
+    monkeypatch.setenv("BARION_INGESTION_RATE_LIMIT_REQUESTS", "5")
+    monkeypatch.setenv("BARION_INGESTION_DAILY_REQUEST_LIMIT", "1")
+    app = local_app(monkeypatch)
+    app.state.auth_mode = "supabase"
+
+    class Authenticator:
+        def authenticate(self, token):
+            if token != "valid-session":
+                raise GatewayError("authentication_error", "Invalid session.", 401)
+            return SimpleNamespace(subject="quota-user")
+
+    app.state.authenticator = Authenticator()
+
+    async def extract(content, timeout):
+        return {"pages": [{"locator": "Page 1", "text": "Supported text"}], "pageCount": 1}
+
+    monkeypatch.setattr(service, "_run_extractor", extract)
+    client = TestClient(app, client=("192.0.2.5", 1234))
+
+    unauth = client.post("/v1/extract", headers={"X-Request-ID": "req-ing-401"}, files={"file": ("x.pdf", b"fake")})
+    assert unauth.status_code == 401
+    assert unauth.headers["www-authenticate"] == "Bearer"
+    assert unauth.headers["x-request-id"] == "req-ing-401"
+
+    first = client.post(
+        "/v1/extract",
+        headers={"Authorization": "Bearer valid-session", "X-Request-ID": "req-ing-200"},
+        files={"file": ("x.pdf", b"fake")},
+    )
+    assert first.status_code == 200
+    assert first.headers["x-request-id"] == "req-ing-200"
+    assert first.headers["x-ratelimit-limit"] == "5"
+    assert first.headers["x-ratelimit-remaining"] == "4"
+    assert first.headers["x-ratelimit-daily-limit"] == "1"
+    assert first.headers["x-ratelimit-daily-remaining"] == "0"
+
+    second = client.post(
+        "/v1/extract",
+        headers={"Authorization": "Bearer valid-session", "X-Request-ID": "req-ing-429"},
+        files={"file": ("x.pdf", b"fake")},
+    )
+    assert second.status_code == 429
+    assert second.headers["x-request-id"] == "req-ing-429"
+    assert int(second.headers["retry-after"]) >= 1

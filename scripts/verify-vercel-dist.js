@@ -103,12 +103,17 @@ function startVercelDistServer(distDir, vercelConfigPath) {
   });
 }
 
-async function verifyVercelDistInBrowser() {
-  const root = process.cwd();
-  const serverHandle = await startVercelDistServer(
-    path.join(root, 'dist'),
-    path.join(root, 'vercel.json'),
-  );
+function parseWebUrlArg(argv = process.argv.slice(2)) {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--web-url' && argv[i + 1]) {
+      return argv[i + 1].trim().replace(/\/$/, '');
+    }
+  }
+  return '';
+}
+
+async function verifyRoutesInBrowser(baseUrl) {
+  const cleanUrl = baseUrl.replace(/\/$/, '');
   let browser;
   const runtimeErrors = [];
   const routesVerified = [];
@@ -138,7 +143,7 @@ async function verifyVercelDistInBrowser() {
 
     let isolated = false;
     for (const check of checks) {
-      const response = await page.goto(`${serverHandle.url}${check.route}`, { waitUntil: 'domcontentloaded' });
+      const response = await page.goto(`${cleanUrl}${check.route}`, { waitUntil: 'domcontentloaded' });
       if (!response || response.status() !== 200) {
         throw new Error(`Route ${check.route} returned HTTP ${response ? response.status() : 'no response'}`);
       }
@@ -156,18 +161,39 @@ async function verifyVercelDistInBrowser() {
       throw new Error(`Runtime browser errors in dist/ export: ${runtimeErrors.join(' | ')}`);
     }
 
-    console.log(JSON.stringify({ ok: true, crossOriginIsolated: isolated, routesVerified }));
+    const result = { ok: true, crossOriginIsolated: isolated, routesVerified };
+    console.log(JSON.stringify(result));
+    return result;
   } finally {
     if (browser) await browser.close();
+  }
+}
+
+async function verifyVercelDistInBrowser() {
+  const root = process.cwd();
+  const serverHandle = await startVercelDistServer(
+    path.join(root, 'dist'),
+    path.join(root, 'vercel.json'),
+  );
+  try {
+    return await verifyRoutesInBrowser(serverHandle.url);
+  } finally {
     await serverHandle.close();
   }
 }
 
 if (require.main === module) {
-  verifyVercelDistInBrowser().catch((error) => {
+  const webUrl = parseWebUrlArg();
+  const runner = webUrl ? verifyRoutesInBrowser(webUrl) : verifyVercelDistInBrowser();
+  runner.catch((error) => {
     console.error(`[Barion vercel-dist verify] ${error.message}`);
     process.exit(1);
   });
 }
 
-module.exports = { startVercelDistServer, verifyVercelDistInBrowser };
+module.exports = {
+  startVercelDistServer,
+  parseWebUrlArg,
+  verifyRoutesInBrowser,
+  verifyVercelDistInBrowser,
+};

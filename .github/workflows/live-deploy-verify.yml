@@ -29,3 +29,9 @@ jobs:
             --web-url "${{ inputs.web_url }}" \
             --gateway-url "${{ inputs.gateway_url }}" \
             --ingestion-url "${{ inputs.ingestion_url }}"
+      - name: Install Node dependencies for live Chromium SPA verification
+        run: npm ci
+      - name: Install Chromium for live SPA verification
+        run: npx playwright install --with-deps chromium
+      - name: Verify live Vercel SPA routes and SQLite crossOriginIsolated in Chromium
+        run: node scripts/verify-vercel-dist.js --web-url "${{ inputs.web_url }}"

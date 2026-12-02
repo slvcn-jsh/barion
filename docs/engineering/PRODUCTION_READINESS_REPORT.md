@@ -17,12 +17,12 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | Clean npm install and Expo SDK 57 compatibility | Pass |
 | TypeScript | Pass |
 | ESLint | 0 errors, 0 warnings |
-| Node tooling/security/deploy tests | 16 pass |
+| Node tooling/security/deploy tests | 21 pass |
 | Jest | 75 suites / 421 tests pass |
-| Python services | 360 pass; 2 explicit frozen-artifact skips |
+| Python services | 361 pass; 2 explicit frozen-artifact skips |
 | Browser default / 320×700 / mocked AI fallback | 17/17 / 17/17 / 4/4 pass |
-| Production web export, `deploy:verify` & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes) |
-| Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), and PR #3 (`46787385012`): `fast-ci`, `docker-containers`, `browser-acceptance` |
+| Production web export, `deploy:verify`, preflight & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes; fail-closed `deploy:preflight`) |
+| Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), and PR #4 (`46790136997`): `fast-ci`, `docker-containers`, `browser-acceptance` |
 | Local gateway health/auth | Both HTTP 200 |
 | Gemini catalog / embeddings | Catalog HTTP 200; corrected live embedding returns 768 dimensions |
 | Gemini generation / chat | Synthetic `cards` succeeded (HTTP 200, `PUBLISH: 1`, `gemini-3.8-flash`); synthetic `chat` hit HTTP 503 on both `gemini-3.8-flash` and fallback `gemini-3.5-flash-lite` (`8/8` canary budget used) |

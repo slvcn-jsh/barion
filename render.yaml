@@ -60,6 +60,12 @@ services:
         value: "2"
       - key: BARION_INGESTION_TIMEOUT_SECONDS
         value: "45"
+      - key: BARION_INGESTION_RATE_LIMIT_REQUESTS
+        value: "15"
+      - key: BARION_INGESTION_RATE_LIMIT_WINDOW_SECONDS
+        value: "60"
+      - key: BARION_INGESTION_DAILY_REQUEST_LIMIT
+        value: "100"
       - key: SUPABASE_URL
         sync: false
       - key: BARION_ALLOWED_ORIGINS
