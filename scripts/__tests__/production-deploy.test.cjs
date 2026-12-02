@@ -29,6 +29,16 @@ test('vercel.json satisfies SQLite cross-origin isolation and SPA rewrite requir
 test('render.yaml declares root-context Dockerfiles for gateway and ingestion services without literal secrets', () => {
   const root = path.resolve(__dirname, '../..');
   assert.equal(validateRenderBlueprint(path.join(root, 'render.yaml'), root), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'barion-render-'));
+  try {
+    const cleanRender = fs.readFileSync(path.join(root, 'render.yaml'), 'utf8');
+    const taintedPath = path.join(tmpDir, 'render.yaml');
+    fs.writeFileSync(taintedPath, `${cleanRender}\n# AQ.Ab8RN6L_ExampleTokenPayload12345`);
+    assert.throws(() => validateRenderBlueprint(taintedPath, root), /literal API keys/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('scanDistForLeakedSecrets detects configured secret strings in exported artifacts', () => {

@@ -5,11 +5,12 @@ import { runWriteTransaction } from '@/storage/transactions';
 export type CloudPreferences = {
   aiEnabled: boolean;
   nativeExtractionEnabled: boolean;
+  cloudSyncEnabled: boolean;
   authorizedSubject: string | null;
 };
-export type CloudTransmissionKind = 'ai' | 'native-extraction';
+export type CloudTransmissionKind = 'ai' | 'native-extraction' | 'cloud-sync';
 const KEY = 'cloud-transmission-v1';
-const DEFAULTS: CloudPreferences = { aiEnabled: false, nativeExtractionEnabled: false, authorizedSubject: null };
+const DEFAULTS: CloudPreferences = { aiEnabled: false, nativeExtractionEnabled: false, cloudSyncEnabled: false, authorizedSubject: null };
 
 /** Device consent is intentionally absent from portable learning backups. */
 export async function getCloudPreferences(): Promise<CloudPreferences> {
@@ -19,8 +20,14 @@ export async function getCloudPreferences(): Promise<CloudPreferences> {
   try {
     const value = JSON.parse(row.value);
     if (typeof value.aiEnabled !== 'boolean' || typeof value.nativeExtractionEnabled !== 'boolean'
+        || !(value.cloudSyncEnabled === undefined || typeof value.cloudSyncEnabled === 'boolean')
         || !(value.authorizedSubject === null || typeof value.authorizedSubject === 'string')) return { ...DEFAULTS };
-    return { aiEnabled: value.aiEnabled, nativeExtractionEnabled: value.nativeExtractionEnabled, authorizedSubject: value.authorizedSubject };
+    return {
+      aiEnabled: value.aiEnabled,
+      nativeExtractionEnabled: value.nativeExtractionEnabled,
+      cloudSyncEnabled: Boolean(value.cloudSyncEnabled),
+      authorizedSubject: value.authorizedSubject,
+    };
   } catch { return { ...DEFAULTS }; }
 }
 
@@ -39,6 +46,7 @@ export async function updateCloudPreferences(patch: Partial<CloudPreferences>): 
     next = {
       aiEnabled: patch.aiEnabled ?? (sameAccount && current.aiEnabled === true),
       nativeExtractionEnabled: patch.nativeExtractionEnabled ?? (sameAccount && current.nativeExtractionEnabled === true),
+      cloudSyncEnabled: patch.cloudSyncEnabled ?? (sameAccount && current.cloudSyncEnabled === true),
       authorizedSubject: subject,
     };
     await txn.runAsync('INSERT INTO workspace_preferences (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', KEY, JSON.stringify(next));
@@ -48,7 +56,11 @@ export async function updateCloudPreferences(patch: Partial<CloudPreferences>): 
 
 export async function cloudTransmissionAllowed(kind: CloudTransmissionKind = 'ai'): Promise<boolean> {
   const preferences = await getCloudPreferences();
-  const enabled = kind === 'ai' ? preferences.aiEnabled : preferences.nativeExtractionEnabled;
+  const enabled = kind === 'ai'
+    ? preferences.aiEnabled
+    : kind === 'native-extraction'
+      ? preferences.nativeExtractionEnabled
+      : preferences.cloudSyncEnabled;
   if (!enabled) return false;
   const subject = (await restoreSession())?.user.id ?? null;
   return subject === preferences.authorizedSubject;
@@ -58,6 +70,8 @@ export async function requireCloudTransmission(kind: CloudTransmissionKind = 'ai
   if (!await cloudTransmissionAllowed(kind)) {
     throw new Error(kind === 'ai'
       ? 'Cloud AI is off for this account. Review Privacy and cloud sharing to enable it. Your local cards remain available.'
-      : 'Remote PDF extraction is off for this account. Enable it in Privacy and cloud sharing, or import text locally.');
+      : kind === 'native-extraction'
+        ? 'Remote PDF extraction is off for this account. Enable it in Privacy and cloud sharing, or import text locally.'
+        : 'Cloud sync is off for this account. Review Privacy and cloud sharing to enable cross-device sync.');
   }
 }

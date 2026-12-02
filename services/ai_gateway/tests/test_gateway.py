@@ -1343,3 +1343,14 @@ def test_gateway_enforces_daily_limit_and_production_origin_and_security_headers
     assert third.status_code == 429
     assert int(third.headers["retry-after"]) >= 1
     assert third.json()["error"]["code"] == "rate_limited"
+
+
+def test_gemini_sanitizer_redacts_legacy_and_aq_api_keys():
+    from ..providers.gemini import _sanitize_text
+
+    legacy_key = "AIza" + "AbCdEfGhIjKlMnOpQrStUvWx"
+    aq_key = "AQ." + "Ab8RN6L_ExampleTokenPayload12345"
+    redacted = _sanitize_text(f"Upstream rejected {legacy_key} and {aq_key}")
+    assert legacy_key not in redacted
+    assert aq_key not in redacted
+    assert redacted.count("<redacted>") == 2

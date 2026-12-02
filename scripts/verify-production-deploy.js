@@ -56,7 +56,7 @@ function validateRenderBlueprint(renderPath, repoRoot = path.dirname(renderPath)
       throw new Error(`render.yaml is missing required configuration: ${fragment}`);
     }
   }
-  if (/AIza[0-9A-Za-z_-]{20,}/.test(text)) {
+  if (/AIza[0-9A-Za-z_-]{20,}|\bAQ\.[0-9A-Za-z._-]{20,}/.test(text)) {
     throw new Error('render.yaml must not contain literal API keys.');
   }
   for (const dockerfile of ['services/ai_gateway/Dockerfile', 'services/ingestion_api/Dockerfile']) {

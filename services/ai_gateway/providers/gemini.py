@@ -896,6 +896,7 @@ def _sanitize_text(value: object) -> str | None:
     text = re.sub(r"(?i)(key=)[^&\s]+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(api[_ -]?key|authorization|access[_ -]?token)\s*[:=]\s*\S+", r"\1=<redacted>", text)
     text = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "<redacted>", text)
+    text = re.sub(r"\bAQ\.[0-9A-Za-z._-]{20,}\b", "<redacted>", text)
     return text[:2_000]
 
 
