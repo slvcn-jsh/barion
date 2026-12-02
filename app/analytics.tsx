@@ -7,7 +7,12 @@ import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
 import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { initializeDatabase } from '@/storage/database';
-import { getMasteryAnalytics, type MasteryAnalyticsReport } from '@/storage/repository';
+import {
+  getGenerationHistory,
+  getMasteryAnalytics,
+  type GenerationHistorySummary,
+  type MasteryAnalyticsReport,
+} from '@/storage/repository';
 import { colors, fonts, radii } from '@/theme/colors';
 
 export default function MasteryAnalyticsScreen() {
@@ -15,6 +20,7 @@ export default function MasteryAnalyticsScreen() {
   const loadVersion = useRef(0);
   const [horizonDays, setHorizonDays] = useState<7 | 14>(14);
   const [report, setReport] = useState<MasteryAnalyticsReport | null>(null);
+  const [history, setHistory] = useState<GenerationHistorySummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [visibleDecks, setVisibleDecks] = useState(20);
 
@@ -22,9 +28,13 @@ export default function MasteryAnalyticsScreen() {
     const version = ++loadVersion.current;
     try {
       await initializeDatabase();
-      const next = await getMasteryAnalytics(days);
+      const [next, nextHistory] = await Promise.all([
+        getMasteryAnalytics(days),
+        getGenerationHistory(15),
+      ]);
       if (focused.current && version === loadVersion.current) {
         setReport(next);
+        setHistory(nextHistory);
         setLoadError(null);
       }
     } catch {
@@ -208,6 +218,43 @@ export default function MasteryAnalyticsScreen() {
                 />
               </View>
             ))
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text accessibilityRole="header" style={styles.heading}>Smart Generation history</Text>
+          <Text style={styles.meta}>Local log of baseline extraction and optional Cloud AI card builds on this device.</Text>
+          {history && history.totalJobs > 0 ? (
+            <>
+              <View style={styles.statsGrid}>
+                <StatTile label="Runs" value={String(history.totalJobs)} />
+                <StatTile label="Published" value={String(history.totalPublishedCards)} accent={colors.tealDark} />
+                <StatTile label="Held drafts" value={String(history.totalHeldCandidates)} accent="#9a5b09" />
+                <StatTile label="Fallback rate" value={`${history.fallbackRate}%`} accent={history.fallbackRate > 30 ? colors.red : colors.blueDark} />
+              </View>
+              {history.recentJobs.slice(0, 6).map((job) => (
+                <View key={job.id} style={styles.row}>
+                  <View style={styles.rowCopy}>
+                    <Text numberOfLines={1} style={styles.rowTitle}>
+                      {job.sourceTitle || 'Study source'}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {job.modelId} · {job.publishedCardCount} published · {job.heldCandidateCount} held
+                      {job.fallbackReason ? ` · fallback: ${job.fallbackReason}` : ''}
+                    </Text>
+                  </View>
+                  {job.sourceId ? (
+                    <AppButton
+                      label="Open source"
+                      variant="secondary"
+                      onPress={() => router.push({ pathname: '/source/[id]', params: { id: job.sourceId! } })}
+                    />
+                  ) : null}
+                </View>
+              ))}
+            </>
+          ) : (
+            <Text style={styles.meta}>No source generation runs recorded yet. Import notes or a PDF to see build history.</Text>
           )}
         </View>
       </ScrollView>

@@ -79,7 +79,7 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
     if (url.endsWith('/v1/health') || url.endsWith('/health')) {
       return { status: 200, headers: new Headers() };
     }
-    if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/extract')) {
+    if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/metrics') || url.endsWith('/v1/extract')) {
       return { status: 401, headers: new Headers() };
     }
     if (url.endsWith('/v1/card-generation') || url.endsWith('/v1/clinical-vignettes')) {
@@ -104,6 +104,7 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
   );
   assert.equal(results.length, 3);
   assert.ok(routes.includes('https://gw.barion.example/v1/quota'));
+  assert.ok(routes.includes('https://gw.barion.example/v1/metrics'));
   assert.ok(routes.includes('https://gw.barion.example/v1/clinical-vignettes'));
 
   await assert.rejects(
@@ -111,10 +112,26 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
       verifyLiveEndpoints(
         { gatewayUrl: 'https://gw.barion.example' },
         async (url) => ({
-          status: url.endsWith('/v1/quota') ? 200 : url.endsWith('/v1/health') ? 200 : url.endsWith('/v1/auth-check') ? 401 : 403,
+          status: url.endsWith('/v1/quota') || url.endsWith('/v1/metrics')
+            ? (url.endsWith('/v1/quota') ? 200 : 401)
+            : url.endsWith('/v1/health') ? 200 : url.endsWith('/v1/auth-check') ? 401 : 403,
           headers: new Headers(),
         }),
       ),
     /\/v1\/quota/,
+  );
+
+  await assert.rejects(
+    () =>
+      verifyLiveEndpoints(
+        { gatewayUrl: 'https://gw.barion.example' },
+        async (url) => ({
+          status: url.endsWith('/v1/metrics')
+            ? 200
+            : url.endsWith('/v1/health') ? 200 : url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') ? 401 : 403,
+          headers: new Headers(),
+        }),
+      ),
+    /\/v1\/metrics/,
   );
 });

@@ -1,4 +1,9 @@
 import {
+  summarizeGenerationHistory,
+  type GenerationHistorySummary,
+  type GenerationJobHistoryItem,
+} from '@/analytics/generationHistory';
+import {
   classifyCardMastery,
   computeRetentionSummary,
   projectDailyWorkload,
@@ -8,6 +13,8 @@ import {
 } from '@/analytics/mastery';
 import { getDatabase } from '@/storage/database';
 import { getStudyProfile } from './studyRepository';
+
+export type { GenerationHistorySummary, GenerationJobHistoryItem };
 
 export type DeckMasterySummary = {
   deckId: string;
@@ -235,4 +242,70 @@ export async function getMasteryAnalytics(days = 14): Promise<MasteryAnalyticsRe
     deckBreakdown,
     weakHotspots,
   };
+}
+
+export async function getGenerationHistory(limit = 20): Promise<GenerationHistorySummary> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    id: string;
+    sourceId: string | null;
+    sourceTitle: string | null;
+    status: string;
+    purpose: string;
+    providerId: string;
+    modelId: string;
+    generationMode: string | null;
+    fallbackUsed: number;
+    fallbackReason: string | null;
+    publishedCardCount: number;
+    heldCandidateCount: number;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    durationMs: number | null;
+    createdAt: string;
+  }>(
+    `SELECT generation_jobs.id AS id,
+            generation_jobs.source_id AS sourceId,
+            sources.title AS sourceTitle,
+            generation_jobs.status AS status,
+            generation_jobs.purpose AS purpose,
+            generation_jobs.provider_id AS providerId,
+            generation_jobs.model_id AS modelId,
+            generation_jobs.generation_mode AS generationMode,
+            generation_jobs.fallback_used AS fallbackUsed,
+            generation_jobs.fallback_reason AS fallbackReason,
+            generation_jobs.published_card_count AS publishedCardCount,
+            generation_jobs.held_candidate_count AS heldCandidateCount,
+            generation_jobs.input_tokens AS inputTokens,
+            generation_jobs.output_tokens AS outputTokens,
+            generation_jobs.duration_ms AS durationMs,
+            generation_jobs.created_at AS createdAt
+     FROM generation_jobs
+     LEFT JOIN sources ON sources.id = generation_jobs.source_id
+     ORDER BY generation_jobs.created_at DESC
+     LIMIT ?`,
+    safeLimit,
+  );
+
+  const items: GenerationJobHistoryItem[] = rows.map((row) => ({
+    id: row.id,
+    sourceId: row.sourceId,
+    sourceTitle: row.sourceTitle,
+    status: row.status,
+    purpose: row.purpose,
+    providerId: row.providerId,
+    modelId: row.modelId,
+    generationMode: row.generationMode,
+    fallbackUsed: Boolean(row.fallbackUsed),
+    fallbackReason: row.fallbackReason,
+    publishedCardCount: Number(row.publishedCardCount || 0),
+    heldCandidateCount: Number(row.heldCandidateCount || 0),
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    durationMs: row.durationMs,
+    createdAt: row.createdAt,
+  }));
+
+  return summarizeGenerationHistory(items);
 }
