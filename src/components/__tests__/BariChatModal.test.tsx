@@ -138,3 +138,79 @@ it('resolves library-wide evidence via resolveEvidence when opened without expli
     evidence,
   }));
 });
+
+it('switches to Explain mode on insufficient strict support and renders referenced notes', async () => {
+  mockSend.mockReset(); mockSave.mockReset(); mockSave.mockResolvedValue(undefined);
+  mockConversation.mockResolvedValue({ id: 'conv-explain', messages: [] });
+  mockSend
+    .mockResolvedValueOnce({
+      message: "I couldn't find enough support for that in your selected material.",
+      citations: [],
+      evidence,
+      warnings: ['insufficient-source-support'],
+      generation: { provider: 'gemini', model: 'gemini-3.8-flash', requestId: 'req-strict' },
+    })
+    .mockResolvedValueOnce({
+      message: 'Simple mechanism walkthrough based on your notes.',
+      citations: [],
+      evidence,
+      warnings: ['unverified-explanation'],
+      generation: { provider: 'gemini', model: 'gemini-3.8-flash', requestId: 'req-explain' },
+    });
+
+  const resolveEvidence = jest.fn(async () => evidence);
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="general" resolveEvidence={resolveEvidence} />,
+  );
+  await waitFor(() => expect(screen.getByLabelText('Message Bari').props.editable).toBe(true));
+  expect(screen.getByText('Ask a question across your saved study library.')).toBeTruthy();
+
+  await fireEvent.changeText(screen.getByLabelText('Message Bari'), 'Give me a clinical hook');
+  await fireEvent.press(screen.getByLabelText('Send message'));
+
+  await waitFor(() => expect(screen.getByText('Try Explain mode')).toBeTruthy());
+  await fireEvent.press(screen.getByText('Try Explain mode'));
+
+  await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2));
+  expect(mockSend.mock.calls[1][0]).toEqual(expect.objectContaining({ mode: 'explain' }));
+  await waitFor(() => expect(screen.getByText('Cloud AI · Explain')).toBeTruthy());
+  expect(screen.getAllByText('REFERENCED NOTES').length).toBeGreaterThanOrEqual(1);
+});
+
+it('expands citation snippet independently per message without colliding on matching locators', async () => {
+  mockSend.mockReset(); mockSave.mockReset(); mockSave.mockResolvedValue(undefined);
+  mockConversation.mockResolvedValue({
+    id: 'conv-cite',
+    messages: [
+      {
+        id: 'm1',
+        role: 'bari',
+        text: 'First reply.',
+        citations: [{ segmentId: 'seg-1', locator: 'Page 1', sectionPath: 'Topic A', text: 'Quote A only.' }],
+        evidence: [],
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'm2',
+        role: 'bari',
+        text: 'Second reply.',
+        citations: [{ segmentId: 'seg-2', locator: 'Page 1', sectionPath: 'Topic B', text: 'Quote B only.' }],
+        evidence: [],
+        createdAt: '2026-12-01T00:01:00.000Z',
+      },
+    ],
+    hasMore: false,
+  });
+
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="card" contextId="c1" evidence={evidence} />,
+  );
+  await waitFor(() => expect(screen.getByText('First reply.')).toBeTruthy());
+
+  const citationButtons = screen.getAllByLabelText('View citation: Page 1');
+  expect(citationButtons).toHaveLength(2);
+  await fireEvent.press(citationButtons[0]);
+
+  expect(screen.getByText('Quote A only.')).toBeTruthy();
+  expect(screen.queryByText('Quote B only.')).toBeNull();
+});

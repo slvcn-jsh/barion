@@ -1,5 +1,5 @@
 import { useAuth } from '@/auth';
-import { buildBariCardEvidence } from '@/ai/bariChat';
+import { buildBariCardEvidence, retrieveRelevantSegmentsForQuery } from '@/ai/bariChat';
 import { BariChatModal } from '@/components/BariChatModal';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -16,6 +16,7 @@ import { EmptyState, LoadingState } from '@/components/ScreenState';
 import type {
   ActiveStudySession,
   ReviewRating,
+  SourceSegment,
   StudyActivityOutcome,
   StudyCard,
   StudyProfile,
@@ -27,6 +28,7 @@ import { initializeDatabase } from '@/storage/database';
 import {
   getLatestActiveStudySession,
   getModeStudyQueue,
+  getSourceSegmentsForDeck,
   getStudyProfile,
   getStudyQueueResult,
   markCardNeedsSourceReview,
@@ -110,6 +112,31 @@ export default function StudyScreen() {
   const modeDefinition = STUDY_MODES.find((mode) => mode.id === engineMode) ?? STUDY_MODES[0];
 
   const current = queue[0];
+  const cardEvidence = useMemo(
+    () => (current ? buildBariCardEvidence(current, current.evidence) : []),
+    [current],
+  );
+  const deckSegmentsCache = useRef<{ deckId: string; segments: SourceSegment[] } | null>(null);
+  const resolveStudyEvidence = useCallback(async (query: string) => {
+    if (!current) return [];
+    let segments: SourceSegment[] = [];
+    if (deckSegmentsCache.current?.deckId === current.deckId) {
+      segments = deckSegmentsCache.current.segments;
+    } else {
+      segments = await getSourceSegmentsForDeck(current.deckId);
+      deckSegmentsCache.current = { deckId: current.deckId, segments };
+    }
+    const relevant = retrieveRelevantSegmentsForQuery(segments, query, 6);
+    const seen = new Set<string>();
+    const combined = [];
+    for (const item of [...cardEvidence, ...relevant]) {
+      if (!item.segmentId || seen.has(item.segmentId)) continue;
+      seen.add(item.segmentId);
+      combined.push(item);
+      if (combined.length >= 8) break;
+    }
+    return combined;
+  }, [current, cardEvidence]);
   const remaining = queue.length;
   const completed = Math.max(sessionTotal - remaining, 0);
   const progress = sessionTotal ? completed / sessionTotal : 0;
@@ -625,7 +652,8 @@ export default function StudyScreen() {
         contextType="card"
         contextId={current.id}
         contextTitle={current.prompt}
-        evidence={buildBariCardEvidence(current, current.evidence)}
+        evidence={cardEvidence}
+        resolveEvidence={resolveStudyEvidence}
       />
     ) : null}
     </>

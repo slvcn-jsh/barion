@@ -262,4 +262,67 @@ describe('Bari Chat Client', () => {
     expect(authFailed.generation.provider).toBe('local-fallback');
     expect(authFailed.warnings).toContain('fallback_reason:authentication_error');
   });
+
+  it('sanitizes gateway chat payload to deduplicate segments and obey server bounds', async () => {
+    const oversizedEvidence = Array.from({ length: 24 }, (_, idx) => ({
+      segmentId: idx === 1 ? 'seg-0' : `seg-${idx}`,
+      locator: `Page ${idx}`.repeat(60),
+      sectionPath: 'S'.repeat(600),
+      text: `Clinical fact ${idx}.`,
+    }));
+    const longHistory = Array.from({ length: 25 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? 'user' : 'bari') as 'user' | 'bari',
+      text: `Msg ${idx} ` + 'x'.repeat(8500),
+    }));
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        message: 'Answer',
+        citations: [],
+        evidence: [],
+        generation: { provider: 'gemini', model: 'gemini-3.8-flash', requestId: 'req-cap' },
+      }),
+    });
+
+    await sendBariChatMessage(
+      { message: 'Summarize', evidence: oversizedEvidence, history: longHistory },
+      { config: baseConfig, fetchImplementation: mockFetch },
+    );
+
+    const body = JSON.parse((mockFetch.mock.calls[0][1] as { body: string }).body);
+    expect(body.evidence).toHaveLength(20);
+    expect(new Set(body.evidence.map((e: { segmentId: string }) => e.segmentId)).size).toBe(20);
+    expect(body.evidence[0].locator.length).toBeLessThanOrEqual(300);
+    expect(body.evidence[0].sectionPath.length).toBeLessThanOrEqual(500);
+    expect(body.history).toHaveLength(20);
+    expect(body.history[0].text.length).toBeLessThanOrEqual(8000);
+  });
+
+  it('uses complete sentences, citation text, and prior turn tokens in offline fallback', () => {
+    const evidence = [
+      {
+        segmentId: 'seg-1',
+        locator: 'Cardio · Slide 4',
+        sectionPath: 'Heart Failure',
+        text: 'General introduction to fluid balance. Acute decompensated HF requires IV furosemide 40 mg. Avoid nephrotoxins when possible.',
+      },
+      {
+        segmentId: 'seg-2',
+        locator: 'Neuro · Slide 1',
+        sectionPath: 'Stroke',
+        text: 'Thrombolysis window is strictly monitored.',
+      },
+    ];
+
+    const fallback = generateLocalBariFallback({
+      message: 'Why?',
+      history: [{ role: 'user', text: 'What is the treatment for acute HF?' }],
+      evidence,
+    });
+
+    expect(fallback.citations[0].segmentId).toBe('seg-1');
+    expect(fallback.citations[0].text).toContain('Acute decompensated HF requires IV furosemide 40 mg.');
+    expect(fallback.message).toContain('Acute decompensated HF requires IV furosemide 40 mg.');
+  });
 });

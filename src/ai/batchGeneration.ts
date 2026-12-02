@@ -10,6 +10,7 @@ import { AUTO_PUBLISH_QUALITY_SCORE } from '@/ingestion/drafts';
 
 export const BATCH_SIZE = 16;
 export const MAX_BATCHES = 8;
+export const MAX_BATCH_SEGMENT_CHARS = 60_000;
 const SEGMENTS_PER_CONCEPT = 3;
 
 export type BatchPlan = {
@@ -102,9 +103,15 @@ export function planConceptBatches(
     ...concepts.filter((c) => c.importance === 'high'),
     ...concepts.filter((c) => c.importance === 'standard'),
   ];
+  const batchCount = prioritized.length > batchSize
+    ? Math.min(maxBatches, Math.ceil(prioritized.length / batchSize))
+    : (prioritized.length > 0 ? 1 : 0);
+  const effectiveBatchSize = batchCount > 1
+    ? Math.min(batchSize, Math.ceil(prioritized.length / batchCount))
+    : batchSize;
   const batches: ConceptBatch[] = [];
-  for (let i = 0; i < prioritized.length && batches.length < maxBatches; i += batchSize) {
-    const batch = prioritized.slice(i, i + batchSize);
+  for (let i = 0; i < prioritized.length && batches.length < maxBatches; i += effectiveBatchSize) {
+    const batch = prioritized.slice(i, i + effectiveBatchSize);
     const segmentIdSet = new Set<string>();
     for (const concept of batch) {
       for (const id of concept.segmentIds) segmentIdSet.add(id);
@@ -117,19 +124,34 @@ export function planConceptBatches(
 export function selectBatchSegments(
   batch: ConceptBatch,
   allSegments: ParsedSegment[],
+  maxChars: number = MAX_BATCH_SEGMENT_CHARS,
 ): ParsedSegment[] {
   const seen = new Set<string>();
   const result: ParsedSegment[] = [];
+  let totalChars = 0;
   const segmentsByConcept = batch.concepts.map((concept) => (
     selectSegmentsForConcept(concept, allSegments, SEGMENTS_PER_CONCEPT)
   ));
   for (let rank = 0; rank < SEGMENTS_PER_CONCEPT; rank += 1) {
     for (const relevant of segmentsByConcept) {
       const seg = relevant[rank];
-      if (seg) {
-        if (!seen.has(seg.id)) { seen.add(seg.id); result.push(seg); }
-      }
+      if (!seg || seen.has(seg.id)) continue;
+      if (rank > 0 && result.length > 0 && totalChars + seg.text.length > maxChars) continue;
+      seen.add(seg.id);
+      result.push(seg);
+      totalChars += seg.text.length;
     }
+  }
+  return result;
+}
+
+function capSegmentsToCharBudget(segments: ParsedSegment[], maxChars: number = MAX_BATCH_SEGMENT_CHARS): ParsedSegment[] {
+  const result: ParsedSegment[] = [];
+  let totalChars = 0;
+  for (const segment of segments) {
+    if (result.length > 0 && totalChars + segment.text.length > maxChars) continue;
+    result.push(segment);
+    totalChars += segment.text.length;
   }
   return result;
 }
@@ -207,9 +229,10 @@ export async function runBatchedGeneration(
   const batchSize = options.batchSize ?? BATCH_SIZE;
   const maxBatches = options.maxBatches ?? MAX_BATCHES;
   if (!concepts.length) {
+    const scopedSegments = capSegmentsToCharBudget(allSegments);
     const smartResult = await generate(
       provider,
-      { requestId, sourceId, sourceTitle, maxCandidates: 18, segments: allSegments.map((s) => ({ segmentId: s.id, locator: s.locator, sectionPath: s.sectionPath, text: s.text })) },
+      { requestId, sourceId, sourceTitle, maxCandidates: 18, segments: scopedSegments.map((s) => ({ segmentId: s.id, locator: s.locator, sectionPath: s.sectionPath, text: s.text })) },
     );
     return {
       allBatchResults: [{
@@ -349,13 +372,28 @@ async function generateCompleteBatch(
   const missing = concepts.filter((concept) => !covered.has(concept.id));
   if (!missing.length) return primary;
 
+  const repairSegments = selectBatchSegments(
+    {
+      batchIndex: 0,
+      concepts: missing,
+      segmentIds: [...new Set(missing.flatMap((concept) => concept.segmentIds))],
+    },
+    segments,
+  );
+  const repairSourceSegments = (repairSegments.length ? repairSegments : segments).map((segment) => ({
+    segmentId: segment.id,
+    locator: segment.locator,
+    sectionPath: segment.sectionPath,
+    text: segment.text,
+  }));
+
   const repair = await generate(
     provider,
     {
       ...identity,
       requestId: `${identity.requestId}-smart-repair`,
       maxCandidates: missing.length,
-      segments: sourceSegments,
+      segments: repairSourceSegments,
       conceptTargets: missing,
     },
   );

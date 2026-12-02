@@ -21,6 +21,7 @@ const STRUCTURED_ANSWER_LABELS = [
 const VAGUE_QUESTION = /\bwhat does\s+(?:page\s+\w+|the (?:text|section|author|document|source))\b|\baccording to\s+(?:page\s+\w+|the (?:text|section|document|source))\b|\bwhat (?:is|are) (?:mentioned|discussed|covered|described|stated|noted|important to know|the main points?)\b/i;
 const COMPOUND_QUESTION = /\?[^\n?]{3,}\?|\b(?:what|how|why)\b.{5,60}\b(?:and\s+(?:what|how|why|how is it|what are))\b/i;
 const MECHANICAL_TRANSFORM = /\bwhat (?:may|might|can) occur when\b|\bwhat is the result when\b/i;
+const GENERIC_STUB_QUESTION = /^\s*(?:tell me about|talk about|describe|overview of|notes on|summary of)\s+[a-z0-9\s-]{2,40}[?.!]?\s*$/i;
 const METADATA_QUESTION = /\b(?:benchmark purpose|controlled benchmark|test material|references? used to fact-check|mini-check statements?|original educational material|pdf_input|margin shorthand|student shorthand)\b/i;
 const URL_QUESTION = /^\s*https?:\/\/\S+\s*$|^\s*https?$/i;
 const HEADING_ONLY_QUESTION = /^\s*(?:(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}|(?:overview|introduction|background|summary|conclusion|conclusions|objectives|learning objectives|references|discussion|key points|takeaways|pathophysiology|epidemiology|etiology|diagnosis|management|treatment|clinical features|presentation|prognosis|complications|pharmacology|mechanism|mechanism of action|side effects|adverse effects|contraindications|indications|classification|notes))\s*$/i;
@@ -51,6 +52,7 @@ export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number
   if (VAGUE_QUESTION.test(draft.question)) score -= 0.25;
   if (COMPOUND_QUESTION.test(draft.question)) score -= 0.20;
   if (MECHANICAL_TRANSFORM.test(draft.question)) score -= 0.20;
+  if (GENERIC_STUB_QUESTION.test(draft.question)) score -= 0.22;
   if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) return 0.20;
   if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) return 0.20;
   if (HEADING_ONLY_QUESTION.test(draft.question)) return 0.25;
@@ -64,6 +66,7 @@ export function describeGatewayCardQuality(draft: GroundedCardCandidate, score: 
   if (VAGUE_QUESTION.test(draft.question)) issues.push('question depends on source wording');
   if (COMPOUND_QUESTION.test(draft.question)) issues.push('question is compound rather than atomic');
   if (MECHANICAL_TRANSFORM.test(draft.question)) issues.push('question is mechanically transformed from source text');
+  if (GENERIC_STUB_QUESTION.test(draft.question)) issues.push('question is a generic non-specific stub');
   if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) issues.push('card contains source or benchmark metadata');
   if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) issues.push('card contains a bare URL');
   if (HEADING_ONLY_QUESTION.test(draft.question)) issues.push('question is merely a section heading');

@@ -8,7 +8,7 @@ import { BariChatModal } from '@/components/BariChatModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { getSourceStatusMeta, SourceStatusPill } from '@/components/SourceStatusPill';
-import { buildBariDeckEvidence } from '@/ai/bariChat';
+import { buildBariDeckEvidence, retrieveRelevantSegmentsForQuery } from '@/ai/bariChat';
 import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
 import { describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
 import type { SourceDetail, StudyQueueResult } from '@/domain/types';
@@ -54,7 +54,11 @@ export default function SourceDetailScreen() {
   const [slowWake, setSlowWake] = useState(false);
   const [studyAvailability, setStudyAvailability] = useState<StudyQueueResult | null>(null);
   const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
-  const bariEvidence = useMemo(() => buildBariDeckEvidence(source?.segments ?? [], 12), [source?.segments]);
+  const bariEvidence = useMemo(() => buildBariDeckEvidence(source?.segments ?? [], 5), [source?.segments]);
+  const resolveSourceEvidence = useCallback(
+    async (query: string) => retrieveRelevantSegmentsForQuery(source?.segments ?? [], query, 8),
+    [source?.segments],
+  );
   const isBusy = source?.status === 'importing'
     || source?.status === 'parsing'
     || source?.status === 'generating';
@@ -616,6 +620,7 @@ export default function SourceDetailScreen() {
       contextId={source.defaultDeckId ?? source.id}
       contextTitle={source.title}
       evidence={bariEvidence}
+      resolveEvidence={resolveSourceEvidence}
     />
     </>
   );

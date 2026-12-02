@@ -176,7 +176,29 @@ _RETRIEVAL_STOPWORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "into", "what", "when",
     "where", "which", "why", "how", "are", "was", "were", "can", "does", "about",
     "your", "have", "has", "had", "not", "but", "all", "use", "used", "using",
+    "more", "explain", "elaborate", "clarify", "please",
 })
+
+_CLINICAL_SHORT_TOKENS = frozenset({
+    "mi", "hf", "pe", "bp", "iv", "im", "sc", "po", "af", "tb", "dm", "ph",
+    "o2", "ct", "hr", "rr", "na", "ca", "fe", "gi", "gu", "ra", "ed", "tx",
+    "dx", "hx", "rx", "b1", "b6",
+})
+
+
+def _effective_retrieval_query(request: BariChatRequest, tokenize_fn) -> tuple[str, list[str]]:
+    """Augment short follow-up queries ('why?', 'explain more') with the latest user turn."""
+    message = request.message or ""
+    tokens = tokenize_fn(message)
+    if len(tokens) < 2 and request.history:
+        for msg in reversed(request.history):
+            if msg.role == "user" and msg.text.strip():
+                combined = f"{msg.text.strip()} {message}".strip()
+                combined_tokens = tokenize_fn(combined)
+                if combined_tokens:
+                    return combined, combined_tokens
+                break
+    return message, tokens
 
 
 def _stem_retrieval_token(token: str) -> str:
@@ -236,12 +258,18 @@ class BM25Retriever:
         ]
 
     def _index_tokens(self, text: str) -> list[str]:
-        """Filter stopwords and stem tokens for higher-recall BM25 indexing and queries."""
-        return [
+        """Filter stopwords, stem tokens, and retain 2-char clinical abbreviations for BM25."""
+        tokens = [
             _stem_retrieval_token(token)
             for token in self._tokenize(text)
             if token not in _RETRIEVAL_STOPWORDS
         ]
+        short_clinical = [
+            token
+            for token in re.findall(r"\b[a-z0-9]{2}\b", text.lower())
+            if token in _CLINICAL_SHORT_TOKENS
+        ]
+        return [*tokens, *short_clinical]
 
     def _compute_idf(self) -> None:
         """Compute IDF scores for all terms."""
@@ -292,7 +320,7 @@ class BM25Retriever:
         if not self._documents:
             return []
 
-        query_tokens = self._index_tokens(request.message)
+        _, query_tokens = _effective_retrieval_query(request, self._index_tokens)
         if not query_tokens:
             return []
 
@@ -354,7 +382,7 @@ class HybridRetriever:
         if not self._documents:
             return []
 
-        query_tokens = self.bm25._index_tokens(request.message)
+        query_text, query_tokens = _effective_retrieval_query(request, self.bm25._index_tokens)
         if not query_tokens:
             return []
 
@@ -370,7 +398,7 @@ class HybridRetriever:
         )
 
         # 2. Dense Embedding scores
-        query_vectors = await self.embedding_provider.embed_texts([request.message], task_type="RETRIEVAL_QUERY")
+        query_vectors = await self.embedding_provider.embed_texts([query_text], task_type="RETRIEVAL_QUERY")
         query_vec = query_vectors[0] if query_vectors else []
 
         dense_scores: dict[str, float] = {}

@@ -210,3 +210,44 @@ def test_inequality_synonyms_and_same_polarity_verbs_match_while_opposite_verbs_
     )
     assert any(g.sourceSupport == "contradicted" for g in opposite["grounding"])
     assert opposite["policy"].decision == "REJECT"
+
+
+def test_frequency_decimal_and_short_clinical_entity_do_not_falsely_reject():
+    evidence_freq = "Administer 0.5 mg twice daily or 2 times per day."
+    seg_freq = Segment("s-freq", "Page 5", "Dosing", evidence_freq, 0, len(evidence_freq))
+    res_freq = evaluate_once(
+        Card(
+            cardId="c-freq",
+            system="Pharm",
+            segmentId="s-freq",
+            locator="Page 5",
+            cardType="treatment-reasoning",
+            question="What is the dosing frequency?",
+            answer="Administer .5 mg 2 times daily.",
+            evidenceText=evidence_freq,
+        ),
+        [seg_freq],
+    )
+    assert all(g.sourceSupport == "supported_by_citation" for g in res_freq["grounding"])
+    assert res_freq["policy"].decision != "REJECT"
+
+    evidence_mi = "Troponin elevation indicates acute MI."
+    seg_mi = Segment("s-mi", "Page 6", "Cardio", evidence_mi, 0, len(evidence_mi))
+    res_mi = evaluate_once(
+        Card(
+            cardId="c-mi",
+            system="Cardio",
+            segmentId="s-mi",
+            locator="Page 6",
+            cardType="diagnostic-reasoning",
+            question="What condition is indicated by troponin elevation?",
+            answer="MI",
+            evidenceText=evidence_mi,
+        ),
+        [seg_mi],
+    )
+    assert "NO_FACTUAL_CORE_CLAIM" not in res_mi["policy"].reasonCodes
+
+    assert classify_claim_type("Exercise lasts 60 minutes daily.", "core_answer", extract_claims(
+        normalize_card(Card("c-dur", "Phys", "s1", "Page 1", "definition", "How long?", "60 minutes", "60 minutes"))
+    )[0][0].numericValues) == "duration"

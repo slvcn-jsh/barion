@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import logging
 import asyncio
+from collections.abc import Callable, Sequence
 from time import monotonic
 from dataclasses import replace
-from typing import Sequence
 
 from ..errors import GatewayError
 from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteRequest
@@ -20,22 +20,39 @@ RECOVERABLE_ERROR_CODES = {
     "invalid_provider_response",
 }
 
+_COOLDOWN_ERROR_CODES = frozenset({
+    "provider_unavailable",
+    "provider_rate_limited",
+    "provider_timeout",
+})
+
 
 class FailoverGenerationProvider:
     """
     Composes multiple providers in priority order.
     If the primary provider hits a recoverable error (e.g. 429 quota exhaustion,
     503 model demand spike, or network timeout), execution seamlessly cascades
-    to the next provider.
+    to the next provider and places the degraded provider on a temporary cooldown.
     """
 
-    def __init__(self, providers: Sequence[GenerationProvider]) -> None:
+    def __init__(
+        self,
+        providers: Sequence[GenerationProvider],
+        *,
+        cooldown_seconds: float = 45.0,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
         if not providers:
             raise ValueError("FailoverGenerationProvider requires at least one provider.")
+        if cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be non-negative.")
         self.providers = list(providers)
         self.primary = self.providers[0]
         self.id = self.primary.id
         self.model = self.primary.model
+        self.cooldown_seconds = float(cooldown_seconds)
+        self._clock = clock
+        self._cooldowns: dict[int, tuple[float, str]] = {}
 
     async def generate_cards(self, request: CardGenerationRequest) -> ProviderResult:
         return await self._execute(lambda provider: provider.generate_cards(request), request.requestId)
@@ -47,15 +64,27 @@ class FailoverGenerationProvider:
         return await self._execute(lambda provider: provider.generate_vignettes(request), request.requestId)
 
     async def _execute(self, invoke, request_id: str):
-        total = ACTIVE_BUDGET.get() or RequestBudget(request_id, monotonic() + 105)
+        total = ACTIVE_BUDGET.get() or RequestBudget(request_id, self._clock() + 105, self._clock)
+        now = self._clock()
+        for idx, (expires_at, _) in list(self._cooldowns.items()):
+            if expires_at <= now:
+                del self._cooldowns[idx]
+
+        active_indices = [idx for idx in range(len(self.providers)) if idx not in self._cooldowns]
+        cooled_indices = [idx for idx in range(len(self.providers)) if idx in self._cooldowns]
+        skipped_models = [self.providers[idx].model for idx in cooled_indices] if active_indices else []
+        skipped_reason = self._cooldowns[cooled_indices[0]][1] if (active_indices and cooled_indices) else None
+        attempt_order = active_indices + cooled_indices if active_indices else list(range(len(self.providers)))
+
         last_error: GatewayError | None = None
         attempted_models: list[str] = []
-        for index, provider in enumerate(self.providers):
+        for attempt_pos, idx in enumerate(attempt_order):
+            provider = self.providers[idx]
             remaining = total.remaining()
             if remaining <= .001:
                 raise last_error or GatewayError("provider_timeout", "Provider chain deadline exceeded.", 504, True,
                     diagnostics={"requestId": total.request_id})
-            later = self.providers[index + 1:]
+            later = [self.providers[later_idx] for later_idx in attempt_order[attempt_pos + 1:]]
             requested_reserve = sum(float(getattr(item, "timeout_seconds", 20)) for item in later)
             reserve = min(requested_reserve, remaining / 2) if later else 0
             stage = RequestBudget(total.request_id, total.clock() + remaining - reserve, total.clock)
@@ -70,11 +99,29 @@ class FailoverGenerationProvider:
                 if stage.remaining() <= 0:
                     raise GatewayError("provider_timeout", "Provider stage deadline exceeded.", 504, True, provider.id,
                         {"requestId": total.request_id, "model": provider.model})
-                return replace(result, provider_id=result.provider_id or provider.id,
+                self._cooldowns.pop(idx, None)
+                effective_skipped = skipped_models if idx not in cooled_indices else []
+                return replace(
+                    result,
+                    provider_id=result.provider_id or provider.id,
                     model_id=result.model_id or provider.model,
-                    diagnostics=_success_failover_diagnostics(result.diagnostics, attempted_models, index, last_error))
+                    diagnostics=_success_failover_diagnostics(
+                        result.diagnostics,
+                        attempted_models,
+                        attempt_pos,
+                        last_error,
+                        skipped_models=effective_skipped,
+                        skipped_reason=skipped_reason if effective_skipped else None,
+                    ),
+                )
             except GatewayError as error:
                 last_error = error
+                if (
+                    error.code in _COOLDOWN_ERROR_CODES
+                    and len(self.providers) > 1
+                    and self.cooldown_seconds > 0
+                ):
+                    self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
                 _attach_failover_diagnostics(error, provider.model, attempted_models)
                 if not error.recoverable or error.code not in RECOVERABLE_ERROR_CODES or not later:
                     raise
@@ -108,14 +155,18 @@ def _success_failover_diagnostics(
     attempted_models: list[str],
     provider_index: int,
     previous_error: Exception | None,
+    *,
+    skipped_models: list[str] | None = None,
+    skipped_reason: str | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         **(diagnostics or {}),
         "attemptedModels": list(attempted_models),
-        "fallbackUsed": provider_index > 0,
-        **(
-            {"fallbackReason": getattr(previous_error, "code", type(previous_error).__name__)}
-            if provider_index > 0 and previous_error is not None
-            else {}
-        ),
+        "fallbackUsed": provider_index > 0 or bool(skipped_models),
     }
+    if provider_index > 0 and previous_error is not None:
+        payload["fallbackReason"] = getattr(previous_error, "code", type(previous_error).__name__)
+    elif skipped_models and skipped_reason:
+        payload["fallbackReason"] = f"cooldown:{skipped_reason}"
+        payload["skippedModels"] = list(skipped_models)
+    return payload

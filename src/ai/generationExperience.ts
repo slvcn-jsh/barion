@@ -32,6 +32,16 @@ export function describeStudentGeneration(
     };
   }
 
+  if (job?.status === 'running' || job?.status === 'publishing') {
+    return {
+      title: 'Enhancing your study set',
+      body: cardCount
+        ? `${cards} in ${deckTitle} remain ready to study while Smart Enhancement runs.`
+        : `Building grounded study cards for ${deckTitle}.`,
+      notice: 'Your existing cards and review progress stay safe until the updated cards pass quality checks.',
+    };
+  }
+
   if (job?.generationMode === 'LOCAL_BASELINE') {
     return {
       title: 'Your study set is ready',

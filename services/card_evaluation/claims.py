@@ -9,15 +9,25 @@ CLAIM_EXTRACTOR_VERSION = "1.3.0"
 _NUMBER = re.compile(
     r"(?P<qualifier><=|>=|<|>|~|about\s+|approximately\s+|less\s+than\s+|more\s+than\s+)?"
     r"(?P<start>\d+(?:\.\d+)?)\s*(?:(?:-|–|to)\s*(?P<end>\d+(?:\.\d+)?))?\s*"
-    r"(?P<unit>mg/day|mg/dL|mg/L|mcg/mL|mEq/L|mmol/L|times?\s+(?:daily|per\s+day)|x/day|hours?|hrs?|minutes?|days?|weeks?|months?|years?|y/o|mcg|mg|g|%)?"
+    r"(?P<unit>mg/day|mg/dL|mg/L|mcg/mL|mEq/L|mmol/L|times?\s+(?:daily|per\s+day)|x/day|hours?|hrs?|minutes?|mins?|days?|weeks?|months?|years?|y/o|mcg|mg|g|%)?"
     r"(?![A-Za-z/])",
     re.I,
 )
-_ABBREVIATIONS = ("e.g.", "i.e.", "vs.", "dr.", "mr.", "mrs.", "mg.", "approx.")
+_ABBREVIATIONS = (
+    "e.g.", "i.e.", "vs.", "dr.", "mr.", "mrs.", "mg.", "approx.",
+    "p.o.", "i.v.", "i.m.", "s.c.", "b.i.d.", "t.i.d.", "q.i.d.", "q.d.", "fig.", "no.",
+)
 _VERB = re.compile(r"\b(is|are|was|were|has|have|causes?|increases?|decreases?|reduces?|prevents?|requires?|includes?|means?|indicates?|must|should|wait|avoid|start|stop|discontinue|maintain|monitor|administer)\b", re.I)
 _NEGATION = re.compile(r"\b(no|not|never|neither|without|doesn't|does not|isn't|is not|cannot|can't|avoid)\b", re.I)
 _MEDICAL_HIGH = re.compile(r"\b(dose|dosage|medication|drug|alcohol|interaction|toxicity|toxic|serum|lab|diagnostic|threshold|pregnan|pediatric|child|infant|emergency|airway|breathing|circulation|start|initiat|stop|discontinue|administer|wait|mg|mcg|meq|mmol|route)\b", re.I)
 _MEDICAL_CRITICAL = re.compile(r"\b(emergency|airway|breathing|circulation|fatal|life-threatening|resuscitat|anaphylaxis|overdose)\b", re.I)
+_TIMING_CONTEXT = re.compile(
+    r"\b(dose|dosage|administer|medication|drug|infus|wait|every|repeat|before|after|half-life|onset|peak|washout|disulfiram|lithium|antibiotic|insulin|heparin|warfarin|timing|within)\b",
+    re.I,
+)
+_SHORT_CLINICAL_ENTITY = re.compile(
+    r"^(?:MI|HF|PE|BP|IV|IM|SC|PO|AF|TB|DM|pH|O2|CO2|CT|HR|RR|Na\+|K\+|Ca2\+|Fe|GI|GU|RA|B1|B6|B12)$",
+)
 _NON_FACTUAL_CORE_TOKENS = {"answer", "unknown", "unclear", "unsure", "maybe", "thing", "stuff", "information"}
 
 
@@ -42,7 +52,7 @@ def extract_text_claims(card_id: str, location: SourceLocation, text: str) -> li
     output: list[Claim] = []
     for start, _end, piece, ambiguous in _split_with_offsets(text):
         cleaned = piece.strip(" \t\r\n•▪-*;,.?")
-        if len(cleaned) < 3 or not _is_factual(location, cleaned):
+        if (len(cleaned) < 3 and not (location == "core_answer" and _SHORT_CLINICAL_ENTITY.match(cleaned))) or not _is_factual(location, cleaned):
             continue
         leading = piece.find(cleaned)
         absolute_start = start + max(leading, 0)
@@ -79,8 +89,9 @@ def classify_claim_type(text: str, location: SourceLocation, numbers: list[Numer
     lower = text.lower()
     if location == "question": return "question_presupposition"
     units = {number.unit for number in numbers}
-    if units & {"hour", "minute"} or re.search(r"\b(before|after|wait|timing|within)\b.*\b(dose|administer|medication|drug|disulfiram|lithium)\b|\b(dose|administer|medication|drug|disulfiram|lithium)\b.*\b(before|after|wait|timing|within)\b", lower): return "medication_timing"
-    if units & {"day", "week", "month", "year"} or "duration" in lower: return "duration"
+    if "y/o" in units: return "age_threshold"
+    if ((units & {"hour", "minute"}) and _TIMING_CONTEXT.search(lower)) or re.search(r"\b(before|after|wait|timing|within)\b.*\b(dose|administer|medication|drug|disulfiram|lithium)\b|\b(dose|administer|medication|drug|disulfiram|lithium)\b.*\b(before|after|wait|timing|within)\b", lower): return "medication_timing"
+    if units & {"hour", "minute", "day", "week", "month", "year"} or "duration" in lower: return "duration"
     if any("daily" in unit or unit == "frequency" for unit in units): return "frequency"
     if units & {"mg", "mg/day", "mcg", "g"}: return "dose"
     if "%" in units: return "percentage"
@@ -135,6 +146,8 @@ def _is_factual(location: SourceLocation, text: str) -> bool:
 
 
 def _meaningful_single_entity(text: str) -> bool:
+    if _SHORT_CLINICAL_ENTITY.match(text.strip()):
+        return True
     tokens_found = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     return (
         len(tokens_found) == 1
@@ -150,5 +163,11 @@ def _subject_relation(text: str) -> tuple[str, str]:
 
 def _normalize_unit(unit: str) -> str:
     value = re.sub(r"\s+", " ", unit.strip().lower())
-    aliases = {"hours": "hour", "hrs": "hour", "hr": "hour", "minutes": "minute", "days": "day", "weeks": "week", "months": "month", "years": "year", "times daily": "frequency", "times per day": "frequency"}
+    aliases = {
+        "hours": "hour", "hrs": "hour", "hr": "hour",
+        "minutes": "minute", "mins": "minute", "min": "minute",
+        "days": "day", "weeks": "week", "months": "month", "years": "year",
+        "times daily": "frequency", "times per day": "frequency",
+        "time daily": "frequency", "time per day": "frequency", "x/day": "frequency",
+    }
     return aliases.get(value, value)
