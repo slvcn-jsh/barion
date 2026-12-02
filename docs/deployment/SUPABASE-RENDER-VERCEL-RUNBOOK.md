@@ -15,16 +15,18 @@ Follow these five ordered steps to take Barion from `master` to a verified publi
      - `https://<your-vercel-domain>/auth/recovery`
      - `barion://auth/recovery`
 4. Keep **Allow anonymous sign-ins** **disabled** (`supabase` auth mode in both Python services explicitly rejects `is_anonymous != false`).
+5. **Optional Cross-Device Cloud Sync:** If enabling the opt-in encrypted-at-rest snapshot sync (`app/privacy.tsx` → `app/data.tsx`), run [`supabase/migrations/20261202_barion_cloud_sync.sql`](../../supabase/migrations/20261202_barion_cloud_sync.sql) in **Supabase SQL Editor** to create `public.barion_library_snapshots` with per-user `auth.uid() = user_id` RLS policies.
 
 ---
 
 ## 2. Deploy Python Services (`barion-ai-gateway` & `barion-ingestion-api`)
 
-1. Connect the GitHub repository to Render as a Blueprint using [`render.yaml`](../../render.yaml) (deploys from the **repository root Docker build context** with UID `10001`, `HEALTHCHECK`, and `${PORT:-8080}`).
+1. Connect the GitHub repository to Render as a Blueprint using [`render.yaml`](../../render.yaml) (deploys from the **repository root Docker build context** with UID `10001`, `HEALTHCHECK`, and `${PORT:-8080}`). On Render's free tier, create individual **Web Services** backed by each service's `Dockerfile` and root `.` build context if Blueprints are unavailable on your plan.
 2. Supply the `sync: false` secrets and exact origins on both services:
-   - **`barion-ai-gateway`**: `SUPABASE_URL`, `BARION_AI_ALLOWED_ORIGINS=https://<your-vercel-domain>`, `GEMINI_API_KEY` (and keep `BARION_ENV=production`, `BARION_AI_AUTH_MODE=supabase`).
-   - **`barion-ingestion-api`**: `SUPABASE_URL`, `BARION_ALLOWED_ORIGINS=https://<your-vercel-domain>` (plus defaults in `render.yaml` including `BARION_INGESTION_DAILY_REQUEST_LIMIT=100`).
+   - **`barion-ai-gateway`**: `SUPABASE_URL`, `BARION_AI_ALLOWED_ORIGINS=https://<your-vercel-domain>`, `GEMINI_API_KEY` (and keep `BARION_ENV=production`, `BARION_AI_AUTH_MODE=supabase`). Supports both standard `AIza...` Gemini keys and Google AI Studio `AQ....` keys; error logs redact both formats.
+   - **`barion-ingestion-api`**: `SUPABASE_URL`, `BARION_ALLOWED_ORIGINS=https://<your-vercel-domain>` (plus defaults in `render.yaml` including `BARION_INGESTION_DAILY_REQUEST_LIMIT=100`). Set `BARION_ENABLE_OCR=1` if you want `tesseract` OCR fallback enabled for `POST /v1/extract-image` and scanned PDFs.
 3. Set hard spend caps & billing alerts in Google AI Studio / Google Cloud Billing and reverse-proxy edge limits (in-memory rate limiters are per container instance).
+4. For native iOS/Android store builds and physical-device QA, follow [`NATIVE-RELEASE-RUNBOOK.md`](NATIVE-RELEASE-RUNBOOK.md) and validate readiness with `npm run native:readiness`.
 
 ---
 

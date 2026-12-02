@@ -11,10 +11,15 @@ import {
   type RetentionSummary,
   type WorkloadForecast,
 } from '@/analytics/mastery';
+import {
+  buildClinicalReviewPacket,
+  type ClinicalReviewCardInput,
+  type ClinicalReviewPacket,
+} from '@/evaluation/pilotExport';
 import { getDatabase } from '@/storage/database';
 import { getStudyProfile } from './studyRepository';
 
-export type { GenerationHistorySummary, GenerationJobHistoryItem };
+export type { ClinicalReviewPacket, GenerationHistorySummary, GenerationJobHistoryItem };
 
 export type DeckMasterySummary = {
   deckId: string;
@@ -308,4 +313,85 @@ export async function getGenerationHistory(limit = 20): Promise<GenerationHistor
   }));
 
   return summarizeGenerationHistory(items);
+}
+
+/** Build an anonymized clinical review packet from active cards and attached evidence. */
+export async function exportClinicalReviewPacket(limit = 50): Promise<ClinicalReviewPacket> {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    cardId: string;
+    deckId: string;
+    deckTitle: string;
+    cardType: string;
+    prompt: string;
+    answer: string;
+    status: string;
+    updatedAt: string;
+    learningObjective: string | null;
+    qualityScore: number | null;
+    qualityNotes: string | null;
+    evidenceText: string | null;
+    supportScore: number | null;
+    verificationStatus: string | null;
+    locator: string | null;
+    sectionPath: string | null;
+  }>(
+    `SELECT cards.id AS cardId,
+            cards.deck_id AS deckId,
+            decks.title AS deckTitle,
+            cards.card_type AS cardType,
+            cards.prompt AS prompt,
+            cards.answer AS answer,
+            cards.status AS status,
+            cards.updated_at AS updatedAt,
+            card_quality.learning_objective AS learningObjective,
+            card_quality.quality_score AS qualityScore,
+            card_quality.quality_notes AS qualityNotes,
+            card_evidence.evidence_text AS evidenceText,
+            card_evidence.support_score AS supportScore,
+            card_evidence.verification_status AS verificationStatus,
+            source_segments.locator AS locator,
+            source_segments.section_path AS sectionPath
+     FROM cards
+     JOIN decks ON decks.id = cards.deck_id
+     LEFT JOIN card_quality ON card_quality.card_id = cards.id
+     LEFT JOIN card_evidence ON card_evidence.card_id = cards.id
+     LEFT JOIN source_segments ON source_segments.id = card_evidence.segment_id
+     WHERE cards.deleted_at IS NULL
+       AND decks.deleted_at IS NULL
+     ORDER BY cards.updated_at DESC, card_evidence.support_score DESC`,
+  );
+
+  const byCard = new Map<string, ClinicalReviewCardInput>();
+  for (const row of rows) {
+    const candidate: ClinicalReviewCardInput = {
+      cardId: row.cardId,
+      deckId: row.deckId,
+      deckTitle: row.deckTitle,
+      cardType: row.cardType,
+      prompt: row.prompt,
+      answer: row.answer,
+      status: row.status,
+      learningObjective: row.learningObjective ?? '',
+      qualityScore: row.qualityScore,
+      qualityNotes: row.qualityNotes ?? '',
+      evidenceText: row.evidenceText,
+      supportScore: row.supportScore,
+      verificationStatus: row.verificationStatus,
+      locator: row.locator,
+      sectionPath: row.sectionPath,
+      updatedAt: row.updatedAt,
+    };
+
+    const existing = byCard.get(row.cardId);
+    if (!existing) {
+      if (byCard.size >= safeLimit) break;
+      byCard.set(row.cardId, candidate);
+    } else if ((candidate.supportScore ?? -1) > (existing.supportScore ?? -1)) {
+      byCard.set(row.cardId, candidate);
+    }
+  }
+
+  return buildClinicalReviewPacket([...byCard.values()]);
 }

@@ -15,6 +15,13 @@ from fastapi.responses import JSONResponse
 
 from services.ai_gateway.errors import GatewayError
 from services.ai_gateway.security import InMemoryRateLimiter, SupabaseJWTAuthenticator
+from .ocr import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    ALLOWED_IMAGE_TYPES,
+    MAX_IMAGE_BYTES,
+    OcrUnavailableError,
+    extract_image_text,
+)
 from .worker import MAX_PDF_BYTES, MAX_PDF_PAGES
 
 MAX_BODY_BYTES = MAX_PDF_BYTES + 1024 * 1024
@@ -64,7 +71,7 @@ def create_app() -> FastAPI:
         ) else str(uuid4())
         request.state.logical_request_id = request_id
 
-        if request.url.path != "/v1/extract" or request.method != "POST":
+        if request.method != "POST" or request.url.path not in {"/v1/extract", "/v1/extract-image"}:
             response = await call_next(request)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("Cache-Control", "no-store")
@@ -156,6 +163,41 @@ def create_app() -> FastAPI:
             await file.close()
         result = await _run_extractor(b"".join(chunks), app.state.timeout_seconds)
         return {"filename": filename, **result}
+
+    @app.post("/v1/extract-image")
+    async def extract_image(file: UploadFile = File(...)) -> dict[str, object]:
+        filename = file.filename or "slide.png"
+        lowered = filename.lower()
+        has_allowed_ext = any(lowered.endswith(ext) for ext in ALLOWED_IMAGE_EXTENSIONS)
+        try:
+            if file.content_type not in ALLOWED_IMAGE_TYPES and not has_allowed_ext:
+                raise HTTPException(415, "Only PNG, JPEG, or WEBP slide images are accepted by this endpoint.")
+            chunks: list[bytes] = []
+            size = 0
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_IMAGE_BYTES:
+                    raise HTTPException(413, "This image is larger than 15 MB. Upload a smaller image.")
+                chunks.append(chunk)
+        finally:
+            await file.close()
+        try:
+            return await asyncio.to_thread(
+                extract_image_text,
+                b"".join(chunks),
+                filename,
+                timeout_seconds=min(float(app.state.timeout_seconds), 30.0),
+            )
+        except OcrUnavailableError as error:
+            raise HTTPException(503, str(error)) from error
+        except OverflowError as error:
+            raise HTTPException(413, str(error)) from error
+        except TypeError as error:
+            raise HTTPException(415, str(error)) from error
+        except TimeoutError as error:
+            raise HTTPException(504, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     raw_origins = os.getenv("BARION_ALLOWED_ORIGINS")
     if app.state.production and app.state.auth_mode == "supabase":

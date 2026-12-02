@@ -49,16 +49,17 @@
 - **Advisory short-answer comparison & structured source-grounded test items (`src/testing/shortAnswerGrading.ts`, `src/testing/questions.ts`, `app/test.tsx`, `app/study.tsx`):** Local concept-coverage comparison with safety/negation and numeric qualifier alerts (advisory only — never auto-grades free-text medical wording) plus source-grounded `select-all`, `sequencing`, and `matching` test items persisted through active test sessions.
 - **Source-grounded clinical vignettes (`src/testing/vignettes.ts`, `src/ai/vignettes.ts`, `services/ai_gateway/vignette_grounding.py`, `/v1/clinical-vignettes`):** Clinical Test Mode renders source-grounded case vignettes offline from linked card evidence, and optionally upgrades framing via AI Gateway with strict verbatim-quote, polarity, and zero-invented-number checks.
 - **Cloud AI quota, observability & held-draft triage (`GET /v1/quota`, `GET /v1/metrics`, `app/privacy.tsx`, `app/analytics.tsx`, `app/candidates/[id].tsx`):** Read-only gateway quota and redacted operational metrics (P50/P95 latency, fallback rate, threshold alerts), explicit Privacy connection diagnostics, local Smart Generation history summaries, source-direct Bari Chat with provenance/rate-limit notices, and `Held` / `Published` / `Rejected` draft filtering.
+- **Optional Cross-Device Cloud Sync (`supabase/migrations/20261202_barion_cloud_sync.sql`, `src/sync/cloudSync.ts`, `app/data.tsx`, `app/privacy.tsx`):** Opt-in (`cloudSyncEnabled: false` by default) SHA-256 checksummed encrypted-at-rest snapshot sync to Supabase Storage/Postgres `public.barion_library_snapshots` protected by strict per-user `auth.uid() = user_id` RLS policies, merged transactionally via `restoreBarionBackup` without overwriting existing local scheduling/review history.
+- **Native Release Tooling & Multimodal Slide-Image OCR (`scripts/check-native-readiness.js`, `docs/deployment/NATIVE-RELEASE-RUNBOOK.md`, `services/ingestion_api/ocr.py`, `POST /v1/extract-image`, `src/ingestion/ocr.ts`):** Native iOS/Android EAS readiness validation CLI (`npm run native:readiness`), stateless PNG/JPEG/WEBP magic-byte-verified OCR extraction behind `supabase` JWT auth & privacy consent, plus opt-in (`BARION_ENABLE_OCR=1`) scanned-PDF page OCR fallback.
+- **Clinical Pilot Evaluation Export & Adjudication (`src/evaluation/pilotExport.ts`, `app/analytics.tsx`, `services/card_benchmark/pilot_adjudication.py`):** De-identified JSON clinical review packet export (strips emails, MRN/DOB/phone/patient names, assigns opaque `item-NNN` / `deck-NN` refs) and standalone dual-reviewer adjudication CLI computing clinical accuracy, evidence support, hard-fail safety hazard gate, exact agreement, and Cohen's kappa.
 
 ## Not Yet In Scope
 
-- OCR for scanned/image-only PDFs.
-- Production medical validation of generated output and promotion of an independently calibrated semantic verifier.
-- Cross-device sync.
 - Faculty/shared decks.
 - Audio transcription.
 - Local LLM execution.
 - LLM-based autonomous semantic short-answer grading.
+- Pre-adjudicated clinical certification claims (requires independent medical reviewers running the pilot adjudication workflow against real study cohorts).
 
 ## Definition Of Done For The Kernel
 
