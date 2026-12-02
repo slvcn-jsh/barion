@@ -63,7 +63,7 @@ export default function SourcesScreen() {
     }, [loadData]),
   );
 
-  async function handleImportFile(type?: 'pdf' | 'text') {
+  async function handleImportFile(type?: 'pdf' | 'text' | 'image') {
     if (actionLock.current) return;
     actionLock.current = true;
     setImporting(true);
@@ -175,6 +175,19 @@ export default function SourcesScreen() {
             </View>
             <Text style={styles.optionTitle}>Paste text</Text>
             <Text style={styles.optionBody}>Paste copied lecture text, summaries, or notes directly.</Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={importing}
+            onPress={() => void handleImportFile('image')}
+            style={({ pressed }) => [styles.optionCard, pressed && styles.optionCardPressed, importing && styles.optionCardDisabled]}
+          >
+            <View style={[styles.optionIcon, { backgroundColor: '#fff4e8' }]}>
+              <Ionicons name="image-outline" size={26} color="#b45309" />
+            </View>
+            <Text style={styles.optionTitle}>Upload slide image</Text>
+            <Text style={styles.optionBody}>PNG, JPG, or WEBP lecture slides via OCR.</Text>
           </Pressable>
         </View>
 

@@ -422,12 +422,12 @@ async function importSourceAsset(asset: SourceAssetInput, customTitle?: string) 
   return { sourceId: targetId, duplicate, relinked };
 }
 
-export async function importSourceFromPicker(allowedTypes?: ('pdf' | 'text')[]) {
-  const mimeTypes = allowedTypes?.includes('pdf') && !allowedTypes?.includes('text')
-    ? ['application/pdf']
-    : allowedTypes?.includes('text') && !allowedTypes?.includes('pdf')
-      ? ['text/plain', 'text/markdown']
-      : ['application/pdf', 'text/plain', 'text/markdown'];
+export async function importSourceFromPicker(allowedTypes?: ('pdf' | 'text' | 'image')[]) {
+  const typeSet = new Set(allowedTypes?.length ? allowedTypes : ['pdf', 'text']);
+  const mimeTypes: string[] = [];
+  if (typeSet.has('pdf')) mimeTypes.push('application/pdf');
+  if (typeSet.has('text')) mimeTypes.push('text/plain', 'text/markdown');
+  if (typeSet.has('image')) mimeTypes.push('image/png', 'image/jpeg', 'image/webp');
 
   const picked = await DocumentPicker.getDocumentAsync({
     base64: false,

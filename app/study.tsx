@@ -1,3 +1,4 @@
+import { useAuth } from '@/auth';
 import { buildBariCardEvidence } from '@/ai/bariChat';
 import { BariChatModal } from '@/components/BariChatModal';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,6 +21,7 @@ import type {
   StudyProfile,
   StudyQueueEmptyReason,
 } from '@/domain/types';
+import { cloudTransmissionAllowed } from '@/privacy/preferences';
 import { previewFsrsOutcomes } from '@/scheduler/fsrs';
 import { initializeDatabase } from '@/storage/database';
 import {
@@ -32,6 +34,7 @@ import {
   startStudySession,
   undoLastReview,
 } from '@/storage/repository';
+import { syncCloudLibrary } from '@/sync/cloudSync';
 import {
   chooseLearnActivity,
   effectiveMemoryPolicy,
@@ -48,6 +51,7 @@ import { colors, fonts, radii } from '@/theme/colors';
 import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 
 export default function StudyScreen() {
+  const { session: authSession } = useAuth();
   const params = useLocalSearchParams<{ deckId?: string; moduleId?: string; focus?: string; mode?: string; size?: string; engine?: string; goal?: string }>();
   const [queue, setQueue] = useState<StudyCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,6 +67,28 @@ export default function StudyScreen() {
   const [actionBusy, setActionBusy] = useState(false);
   const actionLock = useRef(false);
   const [recallDraft, setRecallDraft] = useState('');
+  const [canCloudSync, setCanCloudSync] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
+
+  const sessionComplete = !loading && queue.length === 0 && sessionTotal > 0;
+  useEffect(() => {
+    if (!sessionComplete || !authSession) {
+      setCanCloudSync(false);
+      return;
+    }
+    let active = true;
+    void cloudTransmissionAllowed('cloud-sync')
+      .then((allowed) => {
+        if (active) setCanCloudSync(allowed);
+      })
+      .catch(() => {
+        if (active) setCanCloudSync(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authSession, sessionComplete]);
   const [emptyReason, setEmptyReason] = useState<StudyQueueEmptyReason>('no-cards');
 
   const engineMode = parseStudyEngineMode(params.engine);
@@ -367,8 +393,26 @@ export default function StudyScreen() {
             <View style={styles.primaryActions}>
               <AppButton icon="home-outline" label="Back to today" onPress={() => router.replace('/')} />
               <AppButton icon="school-outline" label="Test weak concepts" variant="secondary" onPress={() => router.replace({ pathname: '/test', params: { scope: 'weak' } })} />
+              {canCloudSync && authSession ? (
+                <AppButton
+                  disabled={syncingCloud}
+                  icon="cloud-upload-outline"
+                  label={syncingCloud ? 'Syncing to cloud…' : 'Sync progress to cloud'}
+                  variant="secondary"
+                  onPress={() => {
+                    if (syncingCloud) return;
+                    setSyncingCloud(true);
+                    setCloudSyncStatus(null);
+                    void syncCloudLibrary()
+                      .then((res) => setCloudSyncStatus(`Synced to cloud (${res.pulledCount} merged).`))
+                      .catch((err) => setCloudSyncStatus(err instanceof Error ? err.message : 'Cloud sync did not finish.'))
+                      .finally(() => setSyncingCloud(false));
+                  }}
+                />
+              ) : null}
               {lastReviewed ? <AppButton icon="arrow-undo-outline" label="Undo last rating" variant="quiet" onPress={() => void undo()} /> : null}
             </View>
+            {cloudSyncStatus ? <Text accessibilityLiveRegion="polite" style={styles.completeBody}>{cloudSyncStatus}</Text> : null}
           </View>
         </ScrollView>
       );
