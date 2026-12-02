@@ -433,4 +433,41 @@ describe('paid batch recovery', () => {
     const repairCallInput = mockedGenerateGroundedCards.mock.calls[1][1];
     expect(repairCallInput.segments.map((s) => s.segmentId)).toEqual(['seg-b']);
   });
+
+  test('runs planned batches in bounded concurrent waves while committing in order', async () => {
+    const concepts = Array.from({ length: 4 }, (_, i) => makeConcept(`Concept${i + 1}`, 'standard', [`seg-${i + 1}`]));
+    const segs = concepts.map((c, i) => makeSegment(`seg-${i + 1}`, `${c.term} mechanism details.`));
+
+    let active = 0;
+    let maxActive = 0;
+    const committed: number[] = [];
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, input.requestId.endsWith('-b0') ? 30 : 5));
+      active -= 1;
+      return remoteResult(input.requestId, (input.conceptTargets ?? []).map((target) => (
+        candidateForCoverage({ targetId: target.id, segmentId: target.segmentIds[0], question: `How does ${target.term} work?` })
+      )));
+    });
+
+    const summary = await runBatchedGeneration(
+      { id: 'p', model: 'm', generate: jest.fn() },
+      'conc',
+      's1',
+      'Source',
+      concepts,
+      segs,
+      {
+        batchSize: 2,
+        concurrency: 2,
+        onBatchComplete: async (batch) => { committed.push(batch.batchIndex); },
+      },
+    );
+
+    expect(maxActive).toBe(2);
+    expect(committed).toEqual([0, 1]);
+    expect(summary.allCandidates).toHaveLength(4);
+  });
 });

@@ -206,6 +206,21 @@ def _aggregate_verification(statuses: list[object]) -> str:
     return next((status for status in ordered if status in values), "verification_not_required")
 
 
+_PHARMA_SUFFIX_RE = re.compile(
+    r"(?:pril|sartan|olol|statin|dipine|prazole|mycin|cillin|cycline|floxacin|vir|mab|nib|pam|lam|zepam|tide|gliptin|gliflozin|formin|parin|xaban|sone|lone|caine|triptan|lukast|setron|profen|barbital|azine|pamil|zide|semide|conazole|phylline)$",
+    re.I,
+)
+_KNOWN_DRUGS = frozenset({
+    "lithium", "warfarin", "aspirin", "insulin", "digoxin", "heparin", "amiodarone",
+    "methotrexate", "disulfiram", "clozapine", "haloperidol", "phenytoin", "valproate",
+    "carbamazepine", "acetaminophen", "ibuprofen", "morphine", "naloxone", "flumazenil",
+    "epinephrine", "norepinephrine", "dopamine", "atropine", "adenosine", "vancomycin",
+    "gentamicin", "isoniazid", "rifampin", "levothyroxine", "methimazole", "prednisone",
+    "albuterol", "furosemide", "spironolactone", "metformin", "glipizide", "levodopa",
+    "donepezil", "allopurinol", "colchicine", "tamoxifen", "clopidogrel", "enoxaparin",
+})
+
+
 def _authority_query(claim: Claim) -> str:
     route = route_claim(claim)
     if not route.required or route.category not in {
@@ -214,12 +229,22 @@ def _authority_query(claim: Claim) -> str:
         "diagnostic_threshold", "emergency_management",
     }:
         return ""
-    candidates = re.findall(r"[A-Za-z][A-Za-z-]{2,}", claim.subject or claim.claimText)
     ignored = {
         "the", "a", "an", "recommended", "usual", "initial", "maintenance", "dose", "dosage",
         "drug", "medication", "medicine", "patients", "patient", "taking", "administer",
         "administration", "serum", "level", "levels", "threshold", "treatment", "therapy",
         "daily", "oral", "intravenous", "intramuscular", "subcutaneous", "route", "should", "must",
         "is", "are", "was", "were", "of", "for", "to", "with", "and", "or",
+        "acute", "chronic", "severe", "mild", "moderate", "renal", "hepatic", "cardiac",
+        "pulmonary", "normal", "high", "low", "adults", "adult", "children", "pregnant",
+        "pregnancy", "elderly", "avoid", "contraindicated", "disease", "failure",
     }
+    full_tokens = re.findall(r"[A-Za-z][A-Za-z-]{2,}", claim.claimText)
+    for token in full_tokens:
+        lower = token.lower()
+        if lower in ignored:
+            continue
+        if lower in _KNOWN_DRUGS or _PHARMA_SUFFIX_RE.search(lower):
+            return token
+    candidates = re.findall(r"[A-Za-z][A-Za-z-]{2,}", claim.subject or claim.claimText)
     return next((item for item in candidates if item.lower() not in ignored), "")

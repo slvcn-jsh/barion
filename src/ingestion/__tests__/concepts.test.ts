@@ -95,6 +95,19 @@ describe('extractConceptTargets', () => {
     expect(terms).not.toContain('management');
     expect(terms).not.toContain('key points');
   });
+
+  it('extracts dash-separated clinical bullet targets across medical specialties', () => {
+    const segments = [
+      makeSegment(
+        'seg-cardio',
+        'Pharmacology',
+        '• Furosemide — inhibits the NKCC2 cotransporter in the thick ascending limb of Henle.',
+        'Slide 3',
+      ),
+    ];
+    const terms = extractConceptTargets(segments).map((c) => c.term.toLowerCase());
+    expect(terms).toContain('furosemide');
+  });
 });
 
 describe('selectSegmentsForConcept', () => {

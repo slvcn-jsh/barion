@@ -441,3 +441,46 @@ def test_markdown_bold_structured_answer_labels_are_parsed_and_published():
     assert result["publicationDisposition"] in {"PUBLISH", "SANITIZE"}
     core_claims = [item for item in result["claimResults"] if item["field"] == "core_answer"]
     assert any("reduces hepatic glucose production" in item["claimText"] for item in core_claims)
+
+
+
+def test_authority_query_prefers_medication_token_and_dailymed_caches_labels_and_misses():
+    import json
+    from services.card_evaluation.adapters.dailymed import DailyMedAdapter
+    from services.card_evaluation.risk import route_claim
+
+    renal_claim = extract_text_claims("c-met", "core_answer", "Patients with renal disease taking metformin 500 mg risk lactic acidosis.")[0]
+    assert _authority_query(renal_claim) == "metformin"
+
+    requests: list[str] = []
+    spl_xml = (
+        b'<document xmlns="urn:hl7-org:v3"><component><structuredBody><component><section>'
+        b'<title>Dosage</title><text>Recommended initial lithium dose is 300 mg three times daily.</text>'
+        b'</section></component></structuredBody></component></document>'
+    )
+
+    class StubClient:
+        def get(self, url: str, *, timeout_seconds=None):
+            requests.append(url)
+            if "drug_name=nonexistent" in url:
+                return json.dumps({"data": []}).encode("utf-8")
+            if "spls.json" in url:
+                return json.dumps({"data": [{"setid": "set-li-1", "title": "LITHIUM CARBONATE", "spl_version": "1", "published_date": "2026-01-01"}]}).encode("utf-8")
+            return spl_xml
+
+    clock = [100.0]
+    adapter = DailyMedAdapter(StubClient(), clock=lambda: clock[0])
+    c1 = extract_text_claims("c1", "core_answer", "Lithium dose is 300 mg.")[0]
+    c2 = extract_text_claims("c2", "core_answer", "Initial lithium dose is 300 mg.")[0]
+    r1 = adapter.verify_claim(c1.claimId, c1.claimText, route_claim(c1), SourceVerificationContext(c1.claimText, c1.claimText, "supported_by_citation", "fully_grounded", "lithium"), "k1")
+    r2 = adapter.verify_claim(c2.claimId, c2.claimText, route_claim(c2), SourceVerificationContext(c2.claimText, c2.claimText, "supported_by_citation", "fully_grounded", "lithium"), "k2")
+    assert r1.verificationStatus in {"verified", "likely_correct"}
+    assert r2.verificationStatus in {"verified", "likely_correct"}
+    assert len(requests) == 2
+
+    miss_route = route_claim(c1)
+    m1 = adapter.verify_claim("m1", "Unknown agent dose 50 mg.", miss_route, SourceVerificationContext("Unknown agent dose 50 mg.", "", "supported_by_citation", "fully_grounded", "nonexistent"), "mk1")
+    m2 = adapter.verify_claim("m2", "Unknown agent max 100 mg.", miss_route, SourceVerificationContext("Unknown agent max 100 mg.", "", "supported_by_citation", "fully_grounded", "nonexistent"), "mk2")
+    assert m1.verificationStatus == "authority_unavailable"
+    assert m2.verificationStatus == "authority_unavailable"
+    assert len(requests) == 3

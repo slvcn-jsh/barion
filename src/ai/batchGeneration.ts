@@ -213,6 +213,7 @@ export async function runBatchedGeneration(
   options: {
     batchSize?: number;
     maxBatches?: number;
+    concurrency?: number;
     onBatchComplete?: (result: BatchResult) => Promise<void>;
     resumeBatches?: BatchResult[];
     completedRequests?: Record<string, GroundedCardGenerationResult>;
@@ -258,31 +259,59 @@ export async function runBatchedGeneration(
   coverage.batchesCompleted = allBatchResults.length;
   coverage.totalCandidates = allCandidates.length;
   coverage.remoteAIUsed = allBatchResults.length > 0;
-  for (const batch of plan.batches) {
-    if (allBatchResults.some((saved) => saved.batchIndex === batch.batchIndex)) continue;
+  const concurrency = Math.max(1, Math.min(3, Math.floor(options.concurrency ?? 2)));
+  const remainingBatches = plan.batches.filter(
+    (batch) => !allBatchResults.some((saved) => saved.batchIndex === batch.batchIndex),
+  );
+  for (let waveStart = 0; waveStart < remainingBatches.length; waveStart += concurrency) {
     if (isCompletionCriteria(coverage, plan, maxBatches)) break;
-    const batchSegments = selectBatchSegments(batch, allSegments);
-    if (!batchSegments.length) { coverage.batchesCompleted++; continue; }
-    const batchRequestId = requestId + '-b' + batch.batchIndex;
-    const batchMaxCandidates = Math.min(batch.concepts.length, 18);
-    const genResult = await generateCompleteBatch(
-      provider,
-      { requestId: batchRequestId, sourceId, sourceTitle },
-      batchSegments,
-      batch.concepts,
-      batchMaxCandidates,
-      generate,
+    const wave = remainingBatches.slice(waveStart, waveStart + concurrency);
+    const runnableWave: { batch: ConceptBatch; segments: ParsedSegment[] }[] = [];
+    for (const batch of wave) {
+      if (coverage.batchesCompleted + runnableWave.length >= maxBatches) break;
+      const batchSegments = selectBatchSegments(batch, allSegments);
+      if (!batchSegments.length) {
+        coverage.batchesCompleted++;
+        continue;
+      }
+      runnableWave.push({ batch, segments: batchSegments });
+    }
+    if (!runnableWave.length) continue;
+
+    const waveResults = await Promise.all(
+      runnableWave.map(async ({ batch, segments: batchSegments }) => {
+        const batchRequestId = `${requestId}-b${batch.batchIndex}`;
+        const batchMaxCandidates = Math.min(batch.concepts.length, 18);
+        const genResult = await generateCompleteBatch(
+          provider,
+          { requestId: batchRequestId, sourceId, sourceTitle },
+          batchSegments,
+          batch.concepts,
+          batchMaxCandidates,
+          generate,
+        );
+        return { batch, genResult };
+      }),
     );
-    coverage.remoteAIUsed = true;
-    coverage.remoteCandidateCount += genResult.provenance.remoteCandidateCount;
-    const newCovered = computeCoveredTargets(genResult.candidates, batch.concepts);
-    for (const targetId of newCovered) coverage.coveredTargetIds.add(targetId);
-    const batchResultObj: BatchResult = { batchIndex: batch.batchIndex, candidates: genResult.candidates, generationResult: genResult, conceptsAttempted: batch.concepts.map((c) => c.term), conceptsCovered: newCovered };
-    allBatchResults.push(batchResultObj);
-    allCandidates.push(...genResult.candidates);
-    coverage.batchesCompleted++;
-    coverage.totalCandidates = allCandidates.length;
-    if (options.onBatchComplete) await options.onBatchComplete(batchResultObj);
+
+    for (const { batch, genResult } of waveResults) {
+      coverage.remoteAIUsed = true;
+      coverage.remoteCandidateCount += genResult.provenance.remoteCandidateCount;
+      const newCovered = computeCoveredTargets(genResult.candidates, batch.concepts);
+      for (const targetId of newCovered) coverage.coveredTargetIds.add(targetId);
+      const batchResultObj: BatchResult = {
+        batchIndex: batch.batchIndex,
+        candidates: genResult.candidates,
+        generationResult: genResult,
+        conceptsAttempted: batch.concepts.map((c) => c.term),
+        conceptsCovered: newCovered,
+      };
+      allBatchResults.push(batchResultObj);
+      allCandidates.push(...genResult.candidates);
+      coverage.batchesCompleted++;
+      coverage.totalCandidates = allCandidates.length;
+      if (options.onBatchComplete) await options.onBatchComplete(batchResultObj);
+    }
   }
   let gapBatchUsed = false;
   if (!isCompletionCriteria(coverage, plan, maxBatches) && coverage.batchesCompleted < maxBatches) {
