@@ -1,13 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
+import { File as ExpoFile, Paths } from 'expo-file-system';
 import { router, useFocusEffect } from 'expo-router';
+import * as Sharing from 'expo-sharing';
 import { useCallback, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
 import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { initializeDatabase } from '@/storage/database';
 import {
+  exportClinicalReviewPacket,
   getGenerationHistory,
   getMasteryAnalytics,
   type GenerationHistorySummary,
@@ -23,6 +26,7 @@ export default function MasteryAnalyticsScreen() {
   const [history, setHistory] = useState<GenerationHistorySummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [visibleDecks, setVisibleDecks] = useState(20);
+  const [exportingReview, setExportingReview] = useState(false);
 
   const refresh = useCallback(async (days: 7 | 14 = horizonDays) => {
     const version = ++loadVersion.current;
@@ -52,6 +56,56 @@ export default function MasteryAnalyticsScreen() {
       loadVersion.current += 1;
     };
   }, [horizonDays, refresh]));
+
+  async function handleExportClinicalReview() {
+    if (exportingReview) return;
+    setExportingReview(true);
+    try {
+      const packet = await exportClinicalReviewPacket(50);
+      if (packet.summary.totalCards === 0) {
+        Alert.alert('No cards to export', 'Add or generate flashcards in Library before exporting a clinical review packet.');
+        return;
+      }
+
+      const filename = `barion-clinical-review-${packet.exportedAt.slice(0, 10)}.json`;
+      const serialized = JSON.stringify(packet, null, 2);
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([serialized], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        Alert.alert(
+          'Clinical review packet exported',
+          `Exported ${packet.summary.totalCards} de-identified cards (${packet.summary.verifiedEvidenceCount} with verified evidence).`,
+        );
+      } else {
+        const file = new ExpoFile(Paths.cache, filename);
+        if (!file.exists) file.create();
+        file.write(serialized);
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(file.uri, {
+            dialogTitle: 'Export Barion clinical review packet',
+            mimeType: 'application/json',
+            UTI: 'public.json',
+          });
+        } else {
+          Alert.alert('Clinical review packet ready', `Saved ${packet.summary.totalCards} cards to ${file.uri}`);
+        }
+      }
+    } catch (error) {
+      Alert.alert(
+        'Clinical review export failed',
+        error instanceof Error ? error.message : 'Unable to export clinical review packet.',
+      );
+    } finally {
+      setExportingReview(false);
+    }
+  }
 
   if (!report && loadError) return <ErrorState message={loadError} onRetry={() => void refresh()} />;
   if (!report) return <AppShell active="more"><LoadingState label="Calculating mastery and workload" /></AppShell>;
@@ -256,6 +310,23 @@ export default function MasteryAnalyticsScreen() {
           ) : (
             <Text style={styles.meta}>No source generation runs recorded yet. Import notes or a PDF to see build history.</Text>
           )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.sectionHeader}>
+            <View style={styles.headerCopy}>
+              <Text style={styles.heading}>Clinical & pilot review export</Text>
+              <Text style={styles.meta}>
+                Export up to 50 de-identified cards with attached source evidence and blank clinician adjudication fields for external pilot grading.
+              </Text>
+            </View>
+            <AppButton
+              disabled={exportingReview}
+              label={exportingReview ? 'Exporting...' : 'Export clinical review packet (JSON)'}
+              onPress={() => void handleExportClinicalReview()}
+              variant="secondary"
+            />
+          </View>
         </View>
       </ScrollView>
     </AppShell>

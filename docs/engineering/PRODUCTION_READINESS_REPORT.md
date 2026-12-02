@@ -17,12 +17,12 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | Clean npm install and Expo SDK 57 compatibility | Pass |
 | TypeScript | Pass |
 | ESLint | 0 errors, 0 warnings |
-| Node tooling/security/deploy tests | 21 pass |
-| Jest | 75 suites / 421 tests pass |
-| Python services | 361 pass; 2 explicit frozen-artifact skips |
+| Node tooling/security/deploy/native tests | 23 pass (`npm run native:readiness` `ok: true`) |
+| Jest | 78 suites / 432 tests pass |
+| Python services | 369 pass; 2 explicit frozen-artifact skips |
 | Browser default / 320×700 / mocked AI fallback | 17/17 / 17/17 / 4/4 pass |
 | Production web export, `deploy:verify`, preflight & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; 0 leaked keys across `dist/`; `crossOriginIsolated: true` on 7 direct SPA routes; fail-closed `deploy:preflight`) |
-| Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), and PR #4 (`46790136997`): `fast-ci`, `docker-containers`, `browser-acceptance` |
+| Hosted GitHub Actions CI & Docker builds | Pass on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), PR #4 (`46790136997`), PR #5 (`46794144956`), and PR #6 (`46826274814`): `fast-ci`, `docker-containers`, `browser-acceptance` |
 | Local gateway health/auth | Both HTTP 200 |
 | Gemini catalog / embeddings | Catalog HTTP 200; corrected live embedding returns 768 dimensions |
 | Gemini generation / chat | Synthetic `cards` succeeded (HTTP 200, `PUBLISH: 1`, `gemini-3.8-flash`); synthetic `chat` hit HTTP 503 on both `gemini-3.8-flash` and fallback `gemini-3.5-flash-lite` (`8/8` canary budget used) |
@@ -47,7 +47,7 @@ Two Python tests (`services/card_benchmark/tests/test_phase5_run.py` and `servic
 
 ## Product and recovery limits
 
-Barion remains a local-first study tool. Authentication does not sync or separate the device library by account. Cloud sync, OCR, shared decks and fine-tuning are unimplemented/out of scope. Source citations prove resolved source support, not independent medical correctness.
+Barion remains local-first by default, with optional opt-in Supabase cloud sync (`cloudSyncEnabled`, disabled by default, backed by `barion_library_snapshots` RLS + checksummed non-destructive merge), optional bounded slide-image OCR (`POST /v1/extract-image`), and de-identified clinical review export (`exportClinicalReviewPacket` + `pilot_adjudication.py`). Faculty/shared decks and model fine-tuning remain outside scope, and source citations prove resolved source support rather than independent medical correctness until clinician adjudication completes.
 
 Learning backups exclude original uploaded file bytes. Retain those originals separately. Recovery archives contain source overlays anchored to the base Git commit, not complete databases/documents. Private configuration is backed up separately with Windows CurrentUser DPAPI and cannot be restored by another Windows identity without an independently arranged secret-recovery process.
 
