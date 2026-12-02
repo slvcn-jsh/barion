@@ -172,13 +172,44 @@ class GeminiEmbeddingProvider:
         return [value / norm for value in values]
 
 
+_RETRIEVAL_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "what", "when",
+    "where", "which", "why", "how", "are", "was", "were", "can", "does", "about",
+    "your", "have", "has", "had", "not", "but", "all", "use", "used", "using",
+})
+
+
+def _stem_retrieval_token(token: str) -> str:
+    lower = token.lower()
+    for suffix, repl in (
+        ("ations", ""),
+        ("ation", ""),
+        ("ities", "y"),
+        ("ity", ""),
+        ("ments", ""),
+        ("ment", ""),
+        ("ness", ""),
+        ("ings", ""),
+        ("ing", ""),
+        ("ied", "y"),
+        ("ies", "y"),
+        ("es", ""),
+        ("ed", ""),
+        ("s", ""),
+    ):
+        if len(lower) >= len(suffix) + 3 and lower.endswith(suffix):
+            return lower[: -len(suffix)] + repl
+    return lower
+
+
 class BM25Retriever:
-    """BM25 keyword-based text retrieval."""
+    """BM25 keyword-based text retrieval with morphological stemming and section awareness."""
 
     def __init__(self, k1: float = 1.5, b: float = 0.75):
         self.k1 = k1
         self.b = b
         self._documents: dict[str, SourceSegment] = {}
+        self._doc_term_counts: dict[str, Counter[str]] = {}
         self._doc_lengths: dict[str, int] = {}
         self._avg_doc_length: float = 0.0
         self._idf_cache: dict[str, float] = {}
@@ -186,10 +217,12 @@ class BM25Retriever:
     def index_segments(self, segments: list[SourceSegment]) -> None:
         """Index source segments for retrieval."""
         self._documents = {seg.segmentId: seg for seg in segments}
-        self._doc_lengths = {
-            seg.segmentId: len(self._tokenize(seg.text))
-            for seg in segments
-        }
+        self._doc_term_counts = {}
+        self._doc_lengths = {}
+        for seg in segments:
+            tokens = self._index_tokens(f"{seg.sectionPath} {seg.locator} {seg.text}")
+            self._doc_term_counts[seg.segmentId] = Counter(tokens)
+            self._doc_lengths[seg.segmentId] = len(tokens)
         total_length = sum(self._doc_lengths.values())
         self._avg_doc_length = total_length / len(segments) if segments else 0.0
         self._compute_idf()
@@ -202,12 +235,19 @@ class BM25Retriever:
             if len(token) > 2
         ]
 
+    def _index_tokens(self, text: str) -> list[str]:
+        """Filter stopwords and stem tokens for higher-recall BM25 indexing and queries."""
+        return [
+            _stem_retrieval_token(token)
+            for token in self._tokenize(text)
+            if token not in _RETRIEVAL_STOPWORDS
+        ]
+
     def _compute_idf(self) -> None:
         """Compute IDF scores for all terms."""
         term_doc_counts: dict[str, int] = {}
-        for segment in self._documents.values():
-            unique_terms = set(self._tokenize(segment.text))
-            for term in unique_terms:
+        for counts in self._doc_term_counts.values():
+            for term in counts:
                 term_doc_counts[term] = term_doc_counts.get(term, 0) + 1
 
         num_docs = len(self._documents)
@@ -217,13 +257,15 @@ class BM25Retriever:
         }
 
     def bm25_score(self, query_tokens: list[str], doc_id: str) -> float:
-        """Calculate BM25 score for a document."""
-        segment = self._documents[doc_id]
-        doc_tokens = self._tokenize(segment.text)
-        doc_length = self._doc_lengths[doc_id]
+        """Calculate BM25 score for a document using cached token counts."""
+        doc_term_counts = self._doc_term_counts.get(doc_id)
+        if doc_term_counts is None:
+            segment = self._documents[doc_id]
+            doc_term_counts = Counter(self._index_tokens(f"{segment.sectionPath} {segment.locator} {segment.text}"))
+            self._doc_term_counts[doc_id] = doc_term_counts
+        doc_length = self._doc_lengths[doc_id] or 1
 
         query_term_counts = Counter(query_tokens)
-        doc_term_counts = Counter(doc_tokens)
 
         score = 0.0
         for term, _ in query_term_counts.items():
@@ -250,7 +292,7 @@ class BM25Retriever:
         if not self._documents:
             return []
 
-        query_tokens = self._tokenize(request.message)
+        query_tokens = self._index_tokens(request.message)
         if not query_tokens:
             return []
 
@@ -312,7 +354,7 @@ class HybridRetriever:
         if not self._documents:
             return []
 
-        query_tokens = self.bm25._tokenize(request.message)
+        query_tokens = self.bm25._index_tokens(request.message)
         if not query_tokens:
             return []
 

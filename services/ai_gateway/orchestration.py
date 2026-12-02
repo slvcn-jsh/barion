@@ -27,7 +27,7 @@ from .policies import (
     resolve_task_policy,
 )
 from .providers.base import GenerationProvider, ProviderResult
-from .retrieval import HybridRetriever, NoOpRetriever, SourceRetriever
+from .retrieval import BM25Retriever, HybridRetriever, NoOpRetriever, SourceRetriever
 from .telemetry import TelemetryEvent, record
 from .validation import validate_grounded_output, validate_source_request
 from .request_context import RequestBudget, use_budget
@@ -362,9 +362,21 @@ class GenerationOrchestrator:
             return await self.retriever.retrieve_evidence(request, max_segments=5)
         evidence = request.evidence
         if len(evidence) > 5:
+            embed_budget = min(4.0, max(0.5, self.request_budget_seconds * 0.25))
             hybrid = HybridRetriever(embedding_provider=getattr(self.retriever, "embedding_provider", None))
-            await hybrid.index_segments(evidence)
-            selected = await hybrid.retrieve_evidence(request, max_segments=5)
+            try:
+                async def _run_hybrid():
+                    await hybrid.index_segments(evidence)
+                    return await hybrid.retrieve_evidence(request, max_segments=5)
+
+                selected = await asyncio.wait_for(_run_hybrid(), timeout=embed_budget)
+                if selected:
+                    return selected
+            except Exception:
+                pass
+            bm25 = BM25Retriever()
+            bm25.index_segments(evidence)
+            selected = await bm25.retrieve_evidence(request, max_segments=5)
             return selected or evidence[:5]
         return evidence
 

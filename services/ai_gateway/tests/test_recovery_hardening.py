@@ -321,3 +321,49 @@ async def test_gemini_strict_chat_uses_deterministic_temperature():
         )
         assert response.warnings == ["source-excerpts-only"]
         assert captured_temperatures == [0.1]
+
+
+@pytest.mark.asyncio
+async def test_bm25_matches_morphology_and_section_and_chat_falls_back_when_embeddings_stall():
+    from ..retrieval import BM25Retriever
+
+    segments = [
+        SourceSegment(
+            segmentId=f"seg-{idx}",
+            locator=f"Slide {idx}",
+            sectionPath="Renal Contraindications" if idx == 4 else f"Topic {idx}",
+            text="Avoid therapy when eGFR is below 30." if idx == 4 else f"General physiology note {idx}.",
+        )
+        for idx in range(1, 7)
+    ]
+
+    bm25 = BM25Retriever()
+    bm25.index_segments(segments)
+    ranked = await bm25.retrieve_evidence(BariChatRequest(message="Is treatment contraindicated in renal disease?"), max_segments=2)
+    assert ranked[0].segmentId == "seg-4"
+
+    class HangingEmbeddingRetriever:
+        class _Embedder:
+            async def embed_texts(self, texts, *, task_type="RETRIEVAL_DOCUMENT"):
+                await asyncio.sleep(2.0)
+                return [[] for _ in texts]
+
+        embedding_provider = _Embedder()
+
+    class CapturingProvider(Provider):
+        def __init__(self):
+            super().__init__(quotes=[{"segmentId": "seg-4", "text": "Avoid therapy when eGFR is below 30."}])
+            self.seen_segment_ids = []
+
+        async def bari_chat(self, request, conversation_history):
+            self.seen_segment_ids = [seg.segmentId for seg in request.evidence]
+            return await super().bari_chat(request, conversation_history)
+
+    provider = CapturingProvider()
+    orchestrator = GenerationOrchestrator(provider, retriever=HangingEmbeddingRetriever(), request_budget_seconds=1.0)
+    response = await orchestrator.bari_chat(
+        BariChatRequest(message="Renal contraindicated eGFR threshold?", evidence=segments),
+        "user",
+    )
+    assert "seg-4" in provider.seen_segment_ids
+    assert response.warnings == ["source-excerpts-only"]

@@ -1,7 +1,37 @@
 import { runWriteTransaction } from '@/storage/transactions';
+import type { BariChatSourceSegment } from '@/ai/types';
 import { createId, nowIso } from '@/domain/ids';
 import type { BariStoredMessage, SourceSegment } from '@/domain/types';
 import { getDatabase } from '@/storage/database';
+
+const LIBRARY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'what', 'when',
+  'where', 'which', 'why', 'how', 'are', 'was', 'were', 'can', 'does', 'about',
+  'your', 'have', 'has', 'had', 'not', 'but', 'all', 'use', 'used', 'using',
+]);
+
+function stemLibraryToken(token: string): string {
+  const lower = token.toLowerCase();
+  if (lower.length >= 6 && lower.endsWith('ations')) return lower.slice(0, -6);
+  if (lower.length >= 6 && lower.endsWith('ation')) return lower.slice(0, -5);
+  if (lower.length >= 5 && lower.endsWith('ies')) return `${lower.slice(0, -3)}y`;
+  if (lower.length >= 5 && lower.endsWith('ing')) return lower.slice(0, -3);
+  if (lower.length >= 5 && lower.endsWith('es')) return lower.slice(0, -2);
+  if (lower.length >= 4 && lower.endsWith('ed')) return lower.slice(0, -2);
+  if (lower.length >= 4 && lower.endsWith('s')) return lower.slice(0, -1);
+  return lower;
+}
+
+function tokenizeLibraryText(value: string): Set<string> {
+  const tokens = value.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+  const stemmed = new Set<string>();
+  for (const token of tokens) {
+    if (!LIBRARY_STOPWORDS.has(token)) {
+      stemmed.add(stemLibraryToken(token));
+    }
+  }
+  return stemmed;
+}
 
 export async function getOrCreateBariConversation(
   contextType: 'card' | 'deck' | 'general',
@@ -143,6 +173,75 @@ export async function getSourceSegmentsForDeck(deckId: string): Promise<SourceSe
     deckId,
   );
   return rows;
+}
+
+/** Retrieve top matching source segments across all active local sources for library-wide Bari chat. */
+export async function searchLocalLibraryEvidence(
+  query: string,
+  limit = 8,
+): Promise<BariChatSourceSegment[]> {
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    segmentId: string;
+    locator: string;
+    sectionPath: string;
+    sourceTitle: string;
+    text: string;
+  }>(
+    `SELECT source_segments.id AS segmentId,
+            source_segments.locator AS locator,
+            source_segments.section_path AS sectionPath,
+            sources.title AS sourceTitle,
+            source_segments.text AS text
+     FROM source_segments
+     JOIN sources ON sources.id = source_segments.source_id
+     WHERE sources.deleted_at IS NULL
+       AND sources.archived_at IS NULL
+     ORDER BY sources.created_at DESC, source_segments.created_at ASC
+     LIMIT 200`,
+  );
+
+  if (!rows.length) return [];
+
+  const queryTerms = tokenizeLibraryText(query);
+  if (!queryTerms.size) {
+    return rows.slice(0, safeLimit).map(({ segmentId, locator, sectionPath, sourceTitle, text }) => ({
+      segmentId,
+      locator: `${sourceTitle} · ${locator}`,
+      sectionPath,
+      text,
+    }));
+  }
+
+  const scored = rows.map((row, idx) => {
+    const headerTerms = tokenizeLibraryText(`${row.sourceTitle} ${row.sectionPath} ${row.locator}`);
+    const bodyTerms = tokenizeLibraryText(row.text);
+    let score = 0;
+    for (const term of queryTerms) {
+      if (headerTerms.has(term)) score += 2.5;
+      if (bodyTerms.has(term)) score += 1.0;
+    }
+    return {
+      score,
+      recencyTieBreak: rows.length - idx,
+      segment: {
+        segmentId: row.segmentId,
+        locator: `${row.sourceTitle} · ${row.locator}`,
+        sectionPath: row.sectionPath,
+        text: row.text,
+      },
+    };
+  });
+
+  const matched = scored
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || right.recencyTieBreak - left.recencyTieBreak)
+    .slice(0, safeLimit)
+    .map((entry) => entry.segment);
+
+  if (matched.length > 0) return matched;
+  return scored.slice(0, safeLimit).map((entry) => entry.segment);
 }
 
 export type { BariStoredMessage };

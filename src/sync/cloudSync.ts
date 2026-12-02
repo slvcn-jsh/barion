@@ -111,6 +111,7 @@ async function pushAuthorizedSnapshot(
   userId: string,
   direction: 'push' | 'sync',
   pulledCount: number,
+  remoteChecksum?: string | null,
 ): Promise<CloudSyncResult> {
   const backup = await (deps.createBackup ?? createBarionBackup)();
   if (backup.serialized.length > MAX_CLOUD_SYNC_BYTES) {
@@ -122,6 +123,19 @@ async function pushAuthorizedSnapshot(
     throw new Error('Prepared backup envelope is invalid for cloud sync.');
   }
   const syncedAt = (deps.now ?? (() => new Date().toISOString()))();
+  if (direction === 'sync' && pulledCount === 0 && remoteChecksum && checksumValue === remoteChecksum) {
+    await (deps.saveMeta ?? saveCloudSyncMeta)({
+      lastSyncedAt: syncedAt,
+      lastChecksum: checksumValue,
+    });
+    return {
+      direction,
+      pulledCount: 0,
+      pushed: false,
+      checksum: checksumValue,
+      syncedAt,
+    };
+  }
   const { error } = await client
     .from(CLOUD_SYNC_TABLE)
     .upsert(
@@ -195,29 +209,42 @@ export async function pullAndMergeCloudSyncSnapshot(deps: CloudSyncDeps = {}): P
   };
 }
 
-/** Pull and merge remote changes when checksum differs, then push the merged local snapshot. */
+/** Pull and merge remote changes when checksum differs, skipping unchanged uploads and downloads. */
 export async function syncCloudLibrary(deps: CloudSyncDeps = {}): Promise<CloudSyncResult> {
   const { client, userId } = await resolveAuthorizedSyncContext(deps);
   const localMeta = await (deps.getMeta ?? getCloudSyncMeta)();
 
-  const { data, error } = await client
+  const { data: metaRow, error: metaError } = await client
     .from(CLOUD_SYNC_TABLE)
-    .select('backup_version, checksum_sha256, payload_json, updated_at')
+    .select('checksum_sha256, updated_at')
     .eq('user_id', userId)
     .maybeSingle();
 
-  if (error) {
-    throw new Error(error.message || 'Could not check remote cloud sync state.');
+  if (metaError) {
+    throw new Error(metaError.message || 'Could not check remote cloud sync state.');
   }
 
+  const remoteChecksum =
+    metaRow && typeof (metaRow as { checksum_sha256?: unknown }).checksum_sha256 === 'string'
+      ? (metaRow as { checksum_sha256: string }).checksum_sha256
+      : null;
+
   let pulledCount = 0;
-  if (data) {
-    const row = data as RemoteSnapshotRow;
-    if (!localMeta.lastChecksum || row.checksum_sha256 !== localMeta.lastChecksum) {
-      const merged = await mergeRemoteSnapshotRow(row, deps);
+  if (remoteChecksum && (!localMeta.lastChecksum || remoteChecksum !== localMeta.lastChecksum)) {
+    const { data: payloadRow, error: payloadError } = await client
+      .from(CLOUD_SYNC_TABLE)
+      .select('backup_version, checksum_sha256, payload_json, updated_at')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (payloadError) {
+      throw new Error(payloadError.message || 'Could not download changed cloud sync snapshot.');
+    }
+    if (payloadRow) {
+      const merged = await mergeRemoteSnapshotRow(payloadRow as RemoteSnapshotRow, deps);
       pulledCount = merged.insertedCount;
     }
   }
 
-  return pushAuthorizedSnapshot(deps, client, userId, 'sync', pulledCount);
+  return pushAuthorizedSnapshot(deps, client, userId, 'sync', pulledCount, remoteChecksum);
 }

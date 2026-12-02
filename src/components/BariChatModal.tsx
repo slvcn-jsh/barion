@@ -45,6 +45,7 @@ type Props = {
   contextId?: string;
   contextTitle?: string;
   evidence?: BariChatSourceSegment[];
+  resolveEvidence?: (query: string) => Promise<BariChatSourceSegment[]>;
   initialPrompt?: string;
 };
 
@@ -164,6 +165,7 @@ export function BariChatModal({
   contextId,
   contextTitle,
   evidence = [],
+  resolveEvidence,
   initialPrompt,
 }: Props) {
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -291,12 +293,18 @@ export function BariChatModal({
     }
   }
 
-  async function requestAnswer(targetConversation: string, text: string, history: { role: 'user' | 'bari'; text: string }[], version: number) {
+  async function requestAnswer(
+    targetConversation: string,
+    text: string,
+    history: { role: 'user' | 'bari'; text: string }[],
+    activeEvidence: BariChatSourceSegment[],
+    version: number,
+  ) {
     if (version !== epoch.current) return;
     const controller = new AbortController(); requestController.current = controller;
     setBariState('thinking');
     try {
-      const response = await sendBariChatMessage({ conversationId: targetConversation, message: text, history, evidence, mode: 'source-strict' }, {
+      const response = await sendBariChatMessage({ conversationId: targetConversation, message: text, history, evidence: activeEvidence, mode: 'source-strict' }, {
         accessTokenProvider: createSupabaseAccessTokenProvider(), signal: controller.signal,
       });
       if (version !== epoch.current || controller.signal.aborted) return;
@@ -331,15 +339,24 @@ export function BariChatModal({
   async function handleSend(promptText?: string) {
     const text = (promptText || input).trim();
     if (!text || sendLock.current || initializing || !visible || !conversationId) return;
-    if (!evidence.length) { setNotice('Choose a card or source with linked evidence before asking a study question.'); return; }
+    if (!evidence.length && !resolveEvidence) { setNotice('Choose a card or source with linked evidence before asking a study question.'); return; }
     sendLock.current = true; setLoading(true); setNotice(null);
     const version = epoch.current;
-    const message: ChatMessage = { id: createId('msg'), role: 'user', text, createdAt: new Date().toISOString(), saveState: 'saving' };
-    const history = messages.filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed').slice(-10).map((item) => ({ role: item.role, text: item.text }));
-    const answer = () => requestAnswer(conversationId, text, history, version);
-    pendingAnswers.current.set(message.id, answer);
-    autoScroll.current = true; setMessages((previous) => [...previous, message]); setInput('');
     try {
+      let activeEvidence = evidence;
+      if (!activeEvidence.length && resolveEvidence) {
+        activeEvidence = await resolveEvidence(text).catch(() => []);
+        if (version !== epoch.current) return;
+      }
+      if (!activeEvidence.length) {
+        setNotice('Choose a card or source with linked evidence before asking a study question.');
+        return;
+      }
+      const message: ChatMessage = { id: createId('msg'), role: 'user', text, createdAt: new Date().toISOString(), saveState: 'saving' };
+      const history = messages.filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed').slice(-10).map((item) => ({ role: item.role, text: item.text }));
+      const answer = () => requestAnswer(conversationId, text, history, activeEvidence, version);
+      pendingAnswers.current.set(message.id, answer);
+      autoScroll.current = true; setMessages((previous) => [...previous, message]); setInput('');
       if (!await persistMessage(message, conversationId, version)) return;
       pendingAnswers.current.delete(message.id);
       await answer();
