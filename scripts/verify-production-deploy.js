@@ -151,8 +151,10 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl }, fetchIm
     const cleanIngestion = ingestionUrl.replace(/\/$/, '');
     const health = await fetchImpl(`${cleanIngestion}/health`);
     if (health.status !== 200) throw new Error(`Ingestion /health returned HTTP ${health.status}`);
-    const unauth = await fetchImpl(`${cleanIngestion}/v1/extract`, { method: 'POST' });
-    if (unauth.status === 200) throw new Error('Ingestion /v1/extract accepted an unauthenticated request.');
+    for (const protectedRoute of ['/v1/extract', '/v1/extract-image']) {
+      const unauth = await fetchImpl(`${cleanIngestion}${protectedRoute}`, { method: 'POST' });
+      if (unauth.status === 200) throw new Error(`Ingestion ${protectedRoute} accepted an unauthenticated request.`);
+    }
     checks.push({ check: 'ingestion-security', status: 'pass' });
   }
 

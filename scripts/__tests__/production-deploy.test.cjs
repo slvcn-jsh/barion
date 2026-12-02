@@ -89,7 +89,7 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
     if (url.endsWith('/v1/health') || url.endsWith('/health')) {
       return { status: 200, headers: new Headers() };
     }
-    if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/metrics') || url.endsWith('/v1/extract')) {
+    if (url.endsWith('/v1/auth-check') || url.endsWith('/v1/quota') || url.endsWith('/v1/metrics') || url.endsWith('/v1/extract') || url.endsWith('/v1/extract-image')) {
       return { status: 401, headers: new Headers() };
     }
     if (url.endsWith('/v1/card-generation') || url.endsWith('/v1/clinical-vignettes')) {
@@ -116,6 +116,19 @@ test('verifyLiveEndpoints enforces gateway auth-check, quota 401, and clinical-v
   assert.ok(routes.includes('https://gw.barion.example/v1/quota'));
   assert.ok(routes.includes('https://gw.barion.example/v1/metrics'));
   assert.ok(routes.includes('https://gw.barion.example/v1/clinical-vignettes'));
+  assert.ok(routes.includes('https://ing.barion.example/v1/extract-image'));
+
+  await assert.rejects(
+    () =>
+      verifyLiveEndpoints(
+        { ingestionUrl: 'https://ing.barion.example' },
+        async (url) => ({
+          status: url.endsWith('/health') || url.endsWith('/v1/extract-image') ? 200 : 401,
+          headers: new Headers(),
+        }),
+      ),
+    /\/v1\/extract-image/,
+  );
 
   await assert.rejects(
     () =>

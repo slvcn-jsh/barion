@@ -32,9 +32,9 @@ Owner approved M0–M8 in `docs/engineering/RECOVERY_AUDIT_AND_COMPLETION_PLAN_2
 Evidence root: `tmp/implementation-2026-12-01/` (ignored).
 
 - Clean npm ci/postinstall, typecheck, compatibility and production web export pass; sequential pipeline manifest `local-verification.json`.
-- Jest **78 suites / 432 tests pass**. Node script tests **23 pass**. Python all four service areas **369 pass / 2 explicit frozen-artifact skips** (`test_phase5_run.py`, `test_verifier_forensics.py`).
+- Jest **79 suites / 437 tests pass**. Node script tests **23 pass**. Python all four service areas **372 pass / 2 explicit frozen-artifact skips** (`test_phase5_run.py`, `test_verifier_forensics.py`).
 - ESLint **0 errors / 0 warnings**. TypeScript **0 errors**. `npm run native:readiness` passes (`ok: true`, `com.barion.medstudy`). `npm run export:web && npm run deploy:verify && npm run test:vercel-dist` pass (`0` leaked keys across `dist/`, `crossOriginIsolated: true`, 7 direct SPA routes HTTP 200 in Chromium). Default browser **17/17**, 320×700 **17/17** (incl. 10-route zero-overflow, modal focus, library tools, generation history, rich Test Mode, clinical vignettes & source-direct Bari chat), mocked AI fallback **4/4** (incl. default local-only block).
-- Hosted GitHub Actions CI passed `fast-ci`, `docker-containers`, and `browser-acceptance` on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), PR #4 (`46790136997`), PR #5 (`46794144956`), and PR #6 (`46826274814`).
+- Hosted GitHub Actions CI passed `fast-ci`, `docker-containers`, and `browser-acceptance` on PR #1 (`46692764612`), `master` (`46694155652`), PR #2 (`46704425929`), PR #3 (`46787385012`), PR #4 (`46790136997`), PR #5 (`46794144956`), PR #6 (`46826274814`), PR #7 (`46828189777`), and PR #8 (`46836831398`).
 - Export actual-value scan (`tmp/verification-web-export/`): provider key absent, gateway token absent (`0` hits).
 - npm production audit **0 critical / 3 high / 3 moderate** metadata entries; URI high paths execute reviewed upstream patch, not hidden metadata. No Python/container vulnerability pass claimed.
 - Gitleaks delivery scan (`tmp/gitleaks-latest.json`, ~6.70 MB): two reviewed synthetic/reference findings (`services/ai_gateway/tests/test_gateway.py:878` and `.agents/skills/write-a-test/references/advanced/authentication-flows.md:46`); zero real credentials.
@@ -54,6 +54,8 @@ Evidence root: `tmp/implementation-2026-12-01/` (ignored).
 5. Real-device acceptance plus large text/tablet/landscape/screen readers and measured performance budgets. No emulator on this resource-constrained host is required to manufacture evidence.
 6. Independent learner and clinical/education review, adjudication and predefined thresholds.
 7. PR #6 (`fbbd934`, CI `46826274814`) shipped live production polish (Options 1–2): `AQ.` key redaction, Render Free 8s cold-start banner, optional ingestion URL in `live-deploy-verify.yml`, and opt-in Supabase RLS snapshot sync.
-8. Branch `slvcn-jsh/native-ocr-pilot-eval` (PR #7) implements Options 3–5: native release readiness CLI + runbook, multimodal slide-image / opt-in scanned-PDF OCR, and de-identified clinical review export + adjudication harness.
+8. PR #7 (`04e0ebf`, CI `46828189777`) shipped Options 3–5: native release readiness CLI + runbook, multimodal slide-image / opt-in scanned-PDF OCR, and de-identified clinical review export + adjudication harness.
+9. PR #8 (`181150f`, CI `46836831398`) hardened Bari `source-strict` chat grounding (`temperature <= 0.1`, normalized/bullet/colon spans, client `evidenceText`), preserved Gemini questions instead of overwriting with raw target terms, excluded generic headings, and bumped `/privacy` probe timeout to 45s.
+10. Branch `slvcn-jsh/ocr-ui-sync-polish` (PR #9) wires slide-image OCR upload UI (`app/sources.tsx`), 6s cold-start wakeup status (`app/privacy.tsx`), post-study cloud sync (`app/study.tsx`), and `/v1/extract-image` deploy verification.
 
 Read `docs/engineering/IMPLEMENTATION_RESULTS_2026-12-01.md` and `docs/engineering/PRODUCTION_READINESS_REPORT.md` for current status. Historical handoffs/counts do not supersede these results. Do not rerun passing large suites without relevant code changes or unresolved failures.

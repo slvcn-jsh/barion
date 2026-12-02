@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import { extractTextFromSlideImage } from './ocr';
 import { requestPdfExtraction, resolveIngestionServiceUrl } from './service';
 
 import { SourceActionRequiredError, type ExtractedPage, type SourceAssetInput } from './types';
@@ -8,9 +9,19 @@ export async function readSourceAsset(asset: SourceAssetInput): Promise<Extracte
     return extractPdfWithService(asset);
   }
 
+  if (isSlideImage(asset)) {
+    const ocr = await extractTextFromSlideImage({
+      name: asset.name,
+      mimeType: asset.mimeType || inferImageMime(asset.name),
+      sizeBytes: asset.size ?? undefined,
+      uri: asset.uri,
+    });
+    return ocr.pages;
+  }
+
   if (!isPlainText(asset)) {
     throw new SourceActionRequiredError(
-      'This file type is saved safely, but local extraction currently supports PDF, plain text, and Markdown.',
+      'This file type is saved safely, but local extraction currently supports PDF, plain text, Markdown, and PNG/JPEG/WEBP slide images.',
     );
   }
 
@@ -58,6 +69,18 @@ async function extractPdfWithService(asset: SourceAssetInput) {
 
 function isPdf(asset: SourceAssetInput) {
   return asset.mimeType === 'application/pdf' || asset.name.toLowerCase().endsWith('.pdf');
+}
+
+function isSlideImage(asset: SourceAssetInput) {
+  const mime = asset.mimeType?.toLowerCase() ?? '';
+  return mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || /\.(png|jpe?g|webp)$/i.test(asset.name);
+}
+
+function inferImageMime(filename: string): 'image/png' | 'image/jpeg' | 'image/webp' {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/png';
 }
 
 function isPlainText(asset: SourceAssetInput) {

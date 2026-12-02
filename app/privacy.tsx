@@ -27,6 +27,8 @@ export default function PrivacyScreen() {
   const [readiness, setReadiness] = useState<CloudAiReadiness | null>(null);
   const [connectionResult, setConnectionResult] = useState<CloudConnectionDiagnostic | null>(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
+  const [slowWake, setSlowWake] = useState(false);
+  const wakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [choice, setChoice] = useState<CloudChoice | null>(null);
@@ -36,6 +38,12 @@ export default function PrivacyScreen() {
   const authorizationSubject = useRef<string | null>(subject);
   const requestChoice = (next: CloudChoice) => { authorizationSubject.current = subject; setChoice(next); };
   const focused = useRef(false);
+  const clearWakeTimer = useCallback(() => {
+    if (wakeTimer.current) {
+      clearTimeout(wakeTimer.current);
+      wakeTimer.current = null;
+    }
+  }, []);
   const reload = useCallback(async () => {
     try {
       const [value, nextReadiness] = await Promise.all([
@@ -46,7 +54,14 @@ export default function PrivacyScreen() {
     }
     catch { if (focused.current) setError('Privacy settings could not be loaded. Cloud access remains blocked until settings are available.'); }
   }, []);
-  useFocusEffect(useCallback(() => { focused.current = true; void reload(); return () => { focused.current = false; }; }, [reload]));
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    void reload();
+    return () => {
+      focused.current = false;
+      clearWakeTimer();
+    };
+  }, [clearWakeTimer, reload]));
 
   async function save(patch: Partial<Preferences>) {
     if (lock.current) return;
@@ -65,13 +80,22 @@ export default function PrivacyScreen() {
   async function checkConnection() {
     if (lock.current || checkingConnection) return;
     setCheckingConnection(true);
+    setSlowWake(false);
+    clearWakeTimer();
+    wakeTimer.current = setTimeout(() => {
+      if (focused.current) setSlowWake(true);
+    }, 6000);
     try {
       const diagnostic = await probeCloudAiConnection({
         accessTokenProvider: createSupabaseAccessTokenProvider(),
       });
       if (focused.current) setConnectionResult(diagnostic);
     } finally {
-      if (focused.current) setCheckingConnection(false);
+      clearWakeTimer();
+      if (focused.current) {
+        setSlowWake(false);
+        setCheckingConnection(false);
+      }
     }
   }
   function authorize() {
@@ -122,6 +146,11 @@ export default function PrivacyScreen() {
         disabled={busy || checkingConnection || !preferences.aiEnabled || accountChanged}
         onPress={() => void checkConnection()}
       />
+      {checkingConnection && slowWake ? (
+        <Text accessibilityLiveRegion="polite" style={styles.body}>
+          Waking cloud server (first request on Render Free can take 30–50 seconds)…
+        </Text>
+      ) : null}
       {connectionResult ? (
         <Text accessibilityLiveRegion="polite" style={connectionResult.authVerified ? styles.statusSuccess : styles.body}>
           {connectionResult.detail}

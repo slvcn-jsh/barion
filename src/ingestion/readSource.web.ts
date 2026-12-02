@@ -1,3 +1,4 @@
+import { extractTextFromSlideImage } from './ocr';
 import { SourceActionRequiredError, type ExtractedPage, type SourceAssetInput } from './types';
 import { structurePdfText, type PdfLayoutTextItem } from './pdfLayout';
 import { readPersistedSourceBytes } from '@/storage/files';
@@ -6,6 +7,18 @@ const MAX_PDF_BYTES = 30 * 1024 * 1024;
 const MAX_PDF_PAGES = 160;
 
 export async function readSourceAsset(asset: SourceAssetInput): Promise<ExtractedPage[]> {
+  if (isSlideImage(asset)) {
+    const mimeType = asset.mimeType || inferImageMime(asset.name);
+    const blob = asset.file ?? new Blob([await readBytes(asset)], { type: mimeType });
+    const ocr = await extractTextFromSlideImage({
+      name: asset.name,
+      mimeType,
+      sizeBytes: asset.size ?? blob.size,
+      file: blob,
+    });
+    return ocr.pages;
+  }
+
   const bytes = await readBytes(asset);
 
   if (isPdf(asset)) {
@@ -18,7 +31,7 @@ export async function readSourceAsset(asset: SourceAssetInput): Promise<Extracte
 
   if (!isPlainText(asset)) {
     throw new SourceActionRequiredError(
-      'This file type is saved, but local extraction currently supports PDF, plain text, and Markdown.',
+      'This file type is saved, but local extraction currently supports PDF, plain text, Markdown, and PNG/JPEG/WEBP slide images.',
     );
   }
 
@@ -100,6 +113,18 @@ async function extractPdfPages(buffer: ArrayBuffer): Promise<ExtractedPage[]> {
 
 function isPdf(asset: SourceAssetInput) {
   return asset.mimeType === 'application/pdf' || asset.name.toLowerCase().endsWith('.pdf');
+}
+
+function isSlideImage(asset: SourceAssetInput) {
+  const mime = asset.mimeType?.toLowerCase() ?? '';
+  return mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || /\.(png|jpe?g|webp)$/i.test(asset.name);
+}
+
+function inferImageMime(filename: string): 'image/png' | 'image/jpeg' | 'image/webp' {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/png';
 }
 
 function isPlainText(asset: SourceAssetInput) {
