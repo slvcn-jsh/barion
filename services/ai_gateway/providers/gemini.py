@@ -24,6 +24,7 @@ from ..models import (
     CardGenerationRequest,
     ClinicalVignetteOutput,
     ClinicalVignetteRequest,
+    GeneratedCard,
     GeneratedCardOutput,
     ProviderUsage,
 )
@@ -348,7 +349,7 @@ class GeminiGenerationProvider:
             _raise_for_generation_stop(payload, response, started, attempt)
             text = _response_text(payload)
             raw_output = json.loads(text)
-            output = GeneratedCardOutput.model_validate(raw_output)
+            output = _parse_card_output(raw_output)
         except (ValueError, KeyError, TypeError, ValidationError) as error:
             raise GatewayError(
                 "invalid_provider_response",
@@ -682,6 +683,31 @@ class GeminiGenerationProvider:
             model_id=self.model,
             diagnostics=_success_retry_diagnostics(attempt, self._max_attempts, retry_history),
         )
+
+
+def _parse_card_output(raw_output: object) -> GeneratedCardOutput:
+    """Validate card output per candidate so one minor field glitch does not drop a valid batch."""
+    if not isinstance(raw_output, dict) or not isinstance(raw_output.get("candidates"), list):
+        return GeneratedCardOutput.model_validate(raw_output)
+    raw_candidates = raw_output["candidates"]
+    if not raw_candidates:
+        return GeneratedCardOutput(candidates=[])
+    valid: list[GeneratedCard] = []
+    last_error: ValidationError | None = None
+    for item in raw_candidates:
+        candidate = dict(item) if isinstance(item, dict) else item
+        if isinstance(candidate, dict):
+            if isinstance(candidate.get("targetId"), str) and not candidate["targetId"].strip():
+                candidate["targetId"] = None
+            if candidate.get("frontStyle") not in {"term", "question"}:
+                candidate["frontStyle"] = None
+        try:
+            valid.append(GeneratedCard.model_validate(candidate))
+        except ValidationError as error:
+            last_error = error
+    if not valid and last_error is not None:
+        raise last_error
+    return GeneratedCardOutput(candidates=valid)
 
 
 def _response_text(payload: dict[str, Any]) -> str:

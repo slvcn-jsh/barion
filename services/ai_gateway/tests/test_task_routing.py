@@ -69,12 +69,14 @@ def test_gateway_builds_independent_provider_chains_from_task_policies(monkeypat
         "chat-model",
         "chat-fallback",
     ]
-    card_primary, _, chat_primary, _ = RecordingProvider.instances
+    card_primary, card_fallback, chat_primary, chat_fallback = RecordingProvider.instances
     assert card_primary.configuration["temperature"] == .2
     assert card_primary.configuration["thinking_level"] == "medium"
+    assert card_fallback.configuration["max_attempts"] == 2
     assert chat_primary.configuration["temperature"] == .7
     assert chat_primary.timeout_seconds == 9
     assert chat_primary.configuration["max_attempts"] == 2
+    assert chat_fallback.configuration["max_attempts"] == 2
 
 
 def test_health_reports_effective_logical_and_physical_task_policy(monkeypatch):

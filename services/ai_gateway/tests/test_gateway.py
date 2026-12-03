@@ -218,8 +218,8 @@ def test_provider_retry_defaults_fit_inside_client_generation_deadline(monkeypat
 
     configured = GatewaySettings.from_env()
 
-    assert configured.provider_timeout_seconds == 20
-    assert configured.provider_max_attempts == 3
+    assert configured.provider_timeout_seconds == 35
+    assert configured.provider_max_attempts == 2
 
 
 def test_card_success_telemetry_uses_effective_policy_provenance(monkeypatch):
@@ -1438,3 +1438,64 @@ def test_gateway_extract_image_requires_auth_rejects_bad_magic_and_returns_pages
         "extractionMethod": "ocr",
         "pages": [{"locator": "Slide 1", "text": "Furosemide inhibits NKCC2."}],
     }
+
+
+def test_gateway_accepts_retired_client_model_ids_during_upgrade_and_blocks_unknown():
+    upgraded_settings = replace(
+        settings(),
+        generation_model="gemini-3.8-flash",
+        fallback_generation_model="gemini-3.5-flash-lite",
+    )
+    client = TestClient(create_app(upgraded_settings, GenerationOrchestrator(FakeProvider())))
+
+    compat = client.post(
+        "/v1/card-generation",
+        headers={"Authorization": "Bearer test-token"},
+        json={**request_body(), "model": "gemini-2.5-flash"},
+    )
+    assert compat.status_code == 200
+
+    blocked = client.post(
+        "/v1/card-generation",
+        headers={"Authorization": "Bearer test-token"},
+        json={**request_body(), "model": "unauthorized-model"},
+    )
+    assert blocked.status_code == 422
+    assert blocked.json()["error"]["code"] == "model_not_allowed"
+
+
+def test_gemini_adapter_coerces_empty_optional_fields_and_preserves_valid_candidates():
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"x-goog-request-id": "partial-valid-req"},
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps({
+                    "candidates": [
+                        {
+                            "targetId": "",
+                            "frontStyle": "",
+                            "segmentId": "segment-1",
+                            "cardType": "mechanism",
+                            "learningObjective": "Recall how metformin affects glucose handling.",
+                            "question": "How does metformin lower blood glucose?",
+                            "answer": "Answer: Metformin reduces hepatic glucose production.",
+                            "evidenceText": "Metformin reduces hepatic glucose production.",
+                        },
+                        {"segmentId": "segment-1", "evidenceText": "incomplete candidate"},
+                    ],
+                })}]}}],
+                "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 14},
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            provider = GeminiGenerationProvider("provider-secret", "gemini-3.5-flash-lite", 30, http_client)
+            result = await provider.generate_cards(CardGenerationRequest.model_validate(request_body()))
+            assert len(result.output.candidates) == 1
+            assert result.output.candidates[0].targetId is None
+            assert result.output.candidates[0].frontStyle is None
+            assert result.output.candidates[0].question == "How does metformin lower blood glucose?"
+
+    asyncio.run(run())

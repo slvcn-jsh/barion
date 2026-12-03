@@ -166,7 +166,7 @@ class GatewaySettings:
             "BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS", 1, 0, 60
         )
         retry_max_delay_seconds = _bounded_float(
-            "BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS", 16, 0, 300
+            "BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS", 8, 0, 300
         )
         if retry_base_delay_seconds > retry_max_delay_seconds:
             raise GatewayError(
@@ -174,8 +174,8 @@ class GatewaySettings:
                 "BARION_AI_PROVIDER_RETRY_BASE_DELAY_SECONDS must not exceed BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS.",
                 503,
             )
-        provider_timeout_seconds = _bounded_float("BARION_AI_PROVIDER_TIMEOUT_SECONDS", 20, 1, 120)
-        provider_max_attempts = _bounded_int("BARION_AI_PROVIDER_MAX_ATTEMPTS", 3, 1, 10)
+        provider_timeout_seconds = _bounded_float("BARION_AI_PROVIDER_TIMEOUT_SECONDS", 35, 1, 120)
+        provider_max_attempts = _bounded_int("BARION_AI_PROVIDER_MAX_ATTEMPTS", 2, 1, 10)
         chat_timeout_seconds = _bounded_float(
             "BARI_CHAT_PROVIDER_TIMEOUT_SECONDS", provider_timeout_seconds, 1, 120
         )
