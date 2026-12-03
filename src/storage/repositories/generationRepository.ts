@@ -81,8 +81,11 @@ export async function generateLocalFirstStudySetForSource(sourceId: string): Pro
   return localCardCount;
 }
 
-export async function enhanceDraftsForSource(sourceId: string): Promise<number> {
-  return runSourceGeneration(sourceId, 'smart-enhancement');
+export async function enhanceDraftsForSource(
+  sourceId: string,
+  options?: { force?: boolean },
+): Promise<number> {
+  return runSourceGeneration(sourceId, 'smart-enhancement', options);
 }
 
 export async function queueSmartEnhancementForSource(sourceId: string): Promise<boolean> {
@@ -167,11 +170,15 @@ export async function queueSmartEnhancementForSource(sourceId: string): Promise<
   return queued;
 }
 
-function runSourceGeneration(sourceId: string, strategy: GenerationStrategy): Promise<number> {
+function runSourceGeneration(
+  sourceId: string,
+  strategy: GenerationStrategy,
+  options?: { force?: boolean },
+): Promise<number> {
   const active = inFlightGeneration.get(sourceId);
   if (active) return active;
 
-  const promise = generateDraftsForSourceInternal(sourceId, strategy).finally(() => {
+  const promise = generateDraftsForSourceInternal(sourceId, strategy, options).finally(() => {
     inFlightGeneration.delete(sourceId);
   });
   inFlightGeneration.set(sourceId, promise);
@@ -181,6 +188,7 @@ function runSourceGeneration(sourceId: string, strategy: GenerationStrategy): Pr
 async function generateDraftsForSourceInternal(
   sourceId: string,
   strategy: GenerationStrategy,
+  options?: { force?: boolean },
 ): Promise<number> {
   const db = await getDatabase();
   const source = await db.getFirstAsync<{ title: string; sha256: string; defaultDeckId: string | null; sourceCardCount: number }>(
@@ -284,7 +292,7 @@ async function generateDraftsForSourceInternal(
        LIMIT 1`,
       generationKey,
     );
-    if (equivalentJob?.status === 'completed' && (strategy === 'smart-enhancement' || source.sourceCardCount > 0)) {
+    if (equivalentJob?.status === 'completed' && !options?.force && (strategy === 'smart-enhancement' || source.sourceCardCount > 0)) {
       skipGeneration = true;
       return;
     }
@@ -755,6 +763,7 @@ async function generateDraftsForSourceInternal(
           source.title,
           localBaseline || !conceptTargets.length ? undefined : [...selectedTargetIds],
           localBaseline || !conceptTargets.length ? undefined : selectedSegmentIds,
+          !localBaseline && candidateIds.length >= 3,
         );
       }
       for (const candidateId of candidateIds) {
@@ -1839,32 +1848,38 @@ async function trashUntouchedAutoCardsForRegeneration(
   sourceTitle: string,
   replacementTargetIds?: string[],
   replacementSegmentIds?: string[],
+  replaceAllLocalBaseline = false,
 ) {
-  if (replacementTargetIds && replacementTargetIds.length === 0) return 0;
+  if (replacementTargetIds && replacementTargetIds.length === 0 && !replaceAllLocalBaseline) return 0;
   const targetPlaceholders = replacementTargetIds?.map(() => '?').join(',');
   const segmentPlaceholders = replacementSegmentIds?.map(() => '?').join(',');
   const replacementParams: string[] = [];
   let targetReplacementClause = '';
-  if (targetPlaceholders) {
-    const sourceExtractedCondition = segmentPlaceholders
+  if (targetPlaceholders || replaceAllLocalBaseline) {
+    const sourceExtractedCondition = !replaceAllLocalBaseline && segmentPlaceholders
       ? `(cards.status = 'source_extracted' AND EXISTS (
            SELECT 1 FROM card_evidence replacement_evidence
            WHERE replacement_evidence.card_id = cards.id
              AND replacement_evidence.segment_id IN (${segmentPlaceholders})
          ))`
       : "cards.status = 'source_extracted'";
-    targetReplacementClause = `AND (
-         ${sourceExtractedCondition}
-         OR EXISTS (
+    const candidateClause = targetPlaceholders
+      ? `OR EXISTS (
            SELECT 1 FROM generated_candidates replacement_candidates
            WHERE replacement_candidates.published_card_id = cards.id
              AND replacement_candidates.target_id IN (${targetPlaceholders})
-         )
+         )`
+      : '';
+    targetReplacementClause = `AND (
+         ${sourceExtractedCondition}
+         ${candidateClause}
        )`;
-    if (segmentPlaceholders && replacementSegmentIds) {
+    if (!replaceAllLocalBaseline && segmentPlaceholders && replacementSegmentIds) {
       replacementParams.push(...replacementSegmentIds);
     }
-    replacementParams.push(...(replacementTargetIds ?? []));
+    if (targetPlaceholders && replacementTargetIds) {
+      replacementParams.push(...replacementTargetIds);
+    }
   }
   const rows = await db.getAllAsync<{ id: string; noteId: string }>(
     `SELECT cards.id, cards.note_id AS noteId

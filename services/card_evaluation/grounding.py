@@ -164,7 +164,11 @@ def _assess(
 
 def _candidate_windows(text: str) -> list[str]:
     lines = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+|;\s*", text) if part.strip()]
-    return lines + [f"{lines[index]} {lines[index + 1]}" for index in range(len(lines) - 1)] or [text]
+    windows = lines + [f"{lines[index]} {lines[index + 1]}" for index in range(len(lines) - 1)]
+    full = text.strip()
+    if full and len(full) <= 650 and full not in windows:
+        windows.append(full)
+    return windows or [text]
 
 
 _CANONICAL_POLARITY_STEMS: dict[str, str] = {
@@ -183,6 +187,14 @@ _CANONICAL_POLARITY_STEMS: dict[str, str] = {
     "caus": "caus",
     "contraindicat": "avoid",
     "avoid": "avoid",
+    "inhibit": "inhibit",
+    "block": "inhibit",
+    "prevent": "prevent",
+    "protect": "prevent",
+    "treat": "treat",
+    "manag": "treat",
+    "manifest": "present",
+    "present": "present",
 }
 
 

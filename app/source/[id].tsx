@@ -131,7 +131,7 @@ export default function SourceDetailScreen() {
     let failed = false;
     try {
       await (source.sourceCardCount > 0
-        ? enhanceDraftsForSource(source.id)
+        ? enhanceDraftsForSource(source.id, { force: true })
         : generateLocalFirstStudySetForSource(source.id));
     } catch {
       failed = true;

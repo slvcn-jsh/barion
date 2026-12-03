@@ -2,7 +2,7 @@ import { buildGroundedCardRequest, GROUNDED_CARD_PROMPT } from '@/ai/prompts';
 
 describe('grounded card prompt', () => {
   it('requires active recall, structured answers, learning objectives, and verbatim evidence', () => {
-    expect(GROUNDED_CARD_PROMPT.version).toBe('1.4.0');
+    expect(GROUNDED_CARD_PROMPT.version).toBe('1.5.0');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('active-recall');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Answer:');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Why it matters:');
@@ -22,7 +22,7 @@ describe('grounded card prompt', () => {
       segments: [{ segmentId: 'segment-1', locator: 'Page 2', sectionPath: 'Metformin', text: evidence }],
     });
 
-    expect(request.promptVersion).toBe('1.4.0');
+    expect(request.promptVersion).toBe('1.5.0');
     expect(request.minCandidates).toBe(1);
     expect(JSON.parse(request.userPrompt)).toEqual(expect.objectContaining({
       targetCandidates: 1,
@@ -133,6 +133,6 @@ describe('grounded card prompt', () => {
 
   it('system prompt instructs model to prioritize named concept targets', () => {
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('conceptTargets');
-    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('create exactly one concise anchor');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('priority anchors');
   });
 });

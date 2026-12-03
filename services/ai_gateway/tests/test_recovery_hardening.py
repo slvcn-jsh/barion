@@ -579,3 +579,82 @@ async def test_generate_cards_coalesces_inflight_and_caches_duplicate_request_id
     assert provider.calls == 1
     assert third == first
     assert metrics_snapshot()["operations"]["card-generation"]["idempotencyHits"] == 1
+
+
+
+@pytest.mark.asyncio
+async def test_gemini_thinking_config_adapts_per_model_family():
+    captured_configs = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        captured_configs.append(body["generationConfig"])
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps({"candidates": []})}]}}]})
+
+    req = generation_request()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"):
+            provider = GeminiGenerationProvider("synthetic-key", model_name, 5.0, client, thinking_level="medium")
+            await provider.generate_cards(req)
+
+    assert captured_configs[0]["thinkingConfig"] == {"thinkingBudget": 2048}
+    assert captured_configs[1].get("thinkingConfig") is None
+    assert "thinkingConfig" not in captured_configs[1]
+    assert captured_configs[2]["thinkingConfig"] == {"thinkingLevel": "medium"}
+
+
+@pytest.mark.asyncio
+async def test_gemini_chat_payload_uses_flat_strict_schema_and_explain_prompt():
+    captured_bodies = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        captured_bodies.append(body)
+        text = json.dumps({"quotes": [], "cannotAnswer": True}) if len(captured_bodies) == 1 else "Helpful tutor walkthrough."
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "gemini-2.5-flash", 5.0, client, temperature=0.7)
+        await provider.bari_chat(
+            BariChatRequest(message="How does metformin work?", mode="source-strict", evidence=[EVIDENCE]),
+            [],
+        )
+        await provider.bari_chat(
+            BariChatRequest(message="Explain metformin simply", mode="explain", evidence=[EVIDENCE]),
+            [],
+        )
+
+    strict_schema_json = json.dumps(captured_bodies[0]["generationConfig"]["responseJsonSchema"])
+    assert "$defs" not in strict_schema_json
+    assert "$ref" not in strict_schema_json
+    assert captured_bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 1024}
+    assert "AI study tutor" in captured_bodies[1]["systemInstruction"]["parts"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_failover_cascades_on_provider_rejected_request_400():
+    from services.ai_gateway.providers.failover import FailoverGenerationProvider
+
+    class _RejectedPrimary(Provider):
+        model = "gemini-3.8-flash"
+
+        async def generate_cards(self, request):
+            self.calls += 1
+            raise GatewayError("provider_rejected_request", "Unsupported parameter for model.", 502, False, "gemini")
+
+    class _HealthyFallback(Provider):
+        model = "gemini-3.5-flash-lite"
+
+        async def generate_cards(self, request):
+            self.calls += 1
+            return ProviderResult("fallback-ok", GeneratedCardOutput(candidates=[]), None, "gemini", self.model)
+
+    primary = _RejectedPrimary()
+    fallback = _HealthyFallback()
+    chain = FailoverGenerationProvider([primary, fallback])
+    res = await chain.generate_cards(generation_request())
+    assert primary.calls == 1
+    assert fallback.calls == 1
+    assert res.model_id == "gemini-3.5-flash-lite"
+    assert res.diagnostics["fallbackUsed"] is True
+    assert res.diagnostics["fallbackReason"] == "provider_rejected_request"

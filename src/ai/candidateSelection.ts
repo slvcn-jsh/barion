@@ -98,14 +98,13 @@ export function candidateValue(item: ScoredStudyCandidate) {
   return (item.qualityScore * 0.5) + (grounding * 0.3) + (coverage * 0.2);
 }
 
-function sourceCardBudget(candidates: GroundedCardCandidate[], targets: ConceptTarget[]) {
+function sourceCardBudget(candidates: GroundedCardCandidate[], _targets: ConceptTarget[]) {
   const pages = new Set<number>();
   for (const candidate of candidates) {
     const match = candidate.locator.match(/\bpage\s+(\d+)\b/i);
     if (match) pages.add(Number(match[1]));
   }
-  const pageBudget = pages.size ? Math.min(ABSOLUTE_MAX_CARDS, pages.size * CARDS_PER_PAGE) : ABSOLUTE_MAX_CARDS;
-  return targets.length ? Math.min(pageBudget, targets.length) : pageBudget;
+  return pages.size ? Math.min(ABSOLUTE_MAX_CARDS, pages.size * CARDS_PER_PAGE) : ABSOLUTE_MAX_CARDS;
 }
 
 function factSimilarity(left: GroundedCardCandidate, right: GroundedCardCandidate) {

@@ -443,4 +443,70 @@ describe('Bari Chat Client', () => {
     expect(result.message).toBe('Fallback non-stream answer.');
     expect(result.generation.requestId).toBe('req-fallback-1');
   });
+
+  it('falls back to POST /v1/bari/chat when stream endpoint returns 503', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/v1/bari/chat/stream')) {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: { code: 'provider_unavailable', message: 'Upstream busy', recoverable: true } }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message: 'Online answer from non-stream fallback.',
+          citations: [],
+          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-503-recover' },
+        }),
+      } as unknown as Response;
+    };
+
+    const result = await sendBariChatMessageStream(
+      { message: 'Explain preload reduction.', mode: 'explain', evidence: [] },
+      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+    );
+
+    expect(requestedUrls).toEqual([
+      'http://gateway.test/v1/bari/chat/stream',
+      'http://gateway.test/v1/bari/chat',
+    ]);
+    expect(result.message).toBe('Online answer from non-stream fallback.');
+  });
+
+  it('retries once on transient 503 before succeeding', async () => {
+    let calls = 0;
+    const mockFetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: { code: 'provider_unavailable', message: 'Transient 503', recoverable: true } }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message: 'Recovered on retry.',
+          citations: [],
+          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-retry-ok' },
+        }),
+      } as unknown as Response;
+    };
+
+    const result = await sendBariChatMessage(
+      { message: 'Explain NKCC2', evidence: [] },
+      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+    );
+
+    expect(calls).toBe(2);
+    expect(result.message).toBe('Recovered on retry.');
+  });
 });

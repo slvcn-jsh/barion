@@ -82,6 +82,7 @@ export async function sendBariChatMessageStream(
   options.signal?.addEventListener('abort', cancel, { once: true });
   if (options.signal?.aborted) cancel();
   const timeout = setTimeout(cancel, config.timeoutMs);
+  let receivedDelta = false;
 
   try {
     const response = await postGatewayChatJson(
@@ -94,7 +95,13 @@ export async function sendBariChatMessageStream(
       options.signal,
     );
 
-    if (response.status === 404 || response.status === 405) {
+    if (
+      response.status === 404
+      || response.status === 405
+      || response.status === 502
+      || response.status === 503
+      || response.status === 504
+    ) {
       return await sendBariChatMessage(payload, options);
     }
     if (!response.ok) {
@@ -138,6 +145,7 @@ export async function sendBariChatMessageStream(
         const mappedEvidence = mapEvidenceSegments(eventData.evidence);
         callbacks.onMeta?.(mappedEvidence);
       } else if (eventName === 'delta' && typeof eventData.text === 'string') {
+        if (eventData.text.length > 0) receivedDelta = true;
         accumulated += eventData.text;
         callbacks.onDelta?.(accumulated);
       } else if (eventName === 'error') {
@@ -181,6 +189,17 @@ export async function sendBariChatMessageStream(
   } catch (error) {
     if (options.signal?.aborted || (error instanceof BarionAIError && error.code === 'cancelled')) {
       throw error instanceof BarionAIError ? error : new BarionAIError('cancelled', 'Chat cancelled.');
+    }
+    const isNonTransientAuthOrQuota = error instanceof BarionAIError && (
+      error.code === 'cloud_disabled'
+      || error.code === 'authentication_error'
+      || error.code === 'rate_limited'
+      || error.code === 'quota_exhausted'
+      || error.code === 'billing_required'
+      || !error.recoverable
+    );
+    if (!receivedDelta && !abortController.signal.aborted && !isNonTransientAuthOrQuota) {
+      return await sendBariChatMessage(payload, options);
     }
     const normalizedError = error instanceof BarionAIError
       ? error
@@ -330,6 +349,21 @@ function parseGatewayChatResponsePayload(data: unknown, model: string): BariChat
   };
 }
 
+async function sleepWithSignal(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (delayMs <= 0 || signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function requestGatewayChat(
   config: PublicGatewayConfig,
   payload: BariChatRequestPayload,
@@ -342,24 +376,55 @@ async function requestGatewayChat(
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) cancel();
   const timeout = setTimeout(cancel, config.timeoutMs);
+  const retryDelayMs = Math.min(400, Math.max(50, Math.floor(config.timeoutMs / 5)));
 
   try {
-    const response = await postGatewayChatJson(
-      `${config.gatewayUrl}/v1/bari/chat`,
-      config,
-      payload,
-      fetchImplementation,
-      accessTokenProvider,
-      abortController.signal,
-      signal,
-    );
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await postGatewayChatJson(
+          `${config.gatewayUrl}/v1/bari/chat`,
+          config,
+          payload,
+          fetchImplementation,
+          accessTokenProvider,
+          abortController.signal,
+          signal,
+        );
 
-    if (!response.ok) {
-      throw await readGatewayFailure(response, config.model);
+        if (
+          attempt === 0
+          && (response.status === 502 || response.status === 503 || response.status === 504)
+          && !abortController.signal.aborted
+        ) {
+          await response.body?.cancel?.().catch(() => undefined);
+          await sleepWithSignal(retryDelayMs, abortController.signal);
+          continue;
+        }
+
+        if (!response.ok) {
+          throw await readGatewayFailure(response, config.model);
+        }
+
+        const data: unknown = await response.json();
+        return parseGatewayChatResponsePayload(data, config.model);
+      } catch (innerError) {
+        if (
+          attempt === 0
+          && !(innerError instanceof BarionAIError)
+          && !signal?.aborted
+          && !abortController.signal.aborted
+        ) {
+          await sleepWithSignal(retryDelayMs, abortController.signal);
+          continue;
+        }
+        throw innerError;
+      }
     }
-
-    const data: unknown = await response.json();
-    return parseGatewayChatResponsePayload(data, config.model);
+    throw new BarionAIError('network_error', 'Unable to reach Bari AI gateway.', {
+      recoverable: true,
+      providerId: 'barion-gateway',
+      modelId: config.model,
+    });
   } catch (error) {
     if (error instanceof BarionAIError) throw error;
     if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
@@ -565,8 +630,11 @@ export function generateLocalBariFallback(
   if (!best || best.score === 0) {
     const primary = evidence[0];
     const excerpt = extractBestCompleteSentences(primary.text, [], 420);
+    const leadLine = error instanceof BarionAIError && error.code !== 'cloud_disabled'
+      ? `Cloud AI is temporarily unavailable right now. Here is the closest excerpt from ${primary.locator}:`
+      : `I'm in offline mode. Here is the relevant note from ${primary.locator}:`;
     return {
-      message: `I'm in offline mode. Here is the relevant note from ${primary.locator}:\n\n"${excerpt}"\n\nLet me know if you want to review another topic!`,
+      message: `${leadLine}\n\n"${excerpt}"\n\nLet me know if you want to review another topic!`,
       citations: [{ segmentId: primary.segmentId, locator: primary.locator, sectionPath: primary.sectionPath, text: excerpt }],
       evidence: [primary],
       actions: [],

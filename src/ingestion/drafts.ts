@@ -360,7 +360,6 @@ function contentWords(value: string) {
 }
 
 function targetQuestion(target: ConceptTarget) {
-  if (target.frontStyle === 'term') return target.term;
   const cannot = target.term.match(/^you can(?:not|'t)\s+(.+)$/i);
   if (cannot) return `Can you ${cannot[1].replace(/[.!?]+$/, '')}?`;
   const negative = target.detail.match(/^(.{3,100}?)\s+(?:do|does) not\s+(.{5,180})[.!]?$/i);
@@ -371,7 +370,25 @@ function targetQuestion(target: ConceptTarget) {
       return `Why does ${subject} not ${predicate}?`;
     }
   }
-  return `What should you recall about ${target.term}?`;
+  if (target.frontStyle === 'term') {
+    if (target.targetType === 'safety') {
+      return `What contraindication or safety precaution applies to ${target.term}?`;
+    }
+    if (target.emphasis === 'mechanism') {
+      return `How does ${target.term} work?`;
+    }
+    if (target.emphasis === 'treatment') {
+      return `How is ${target.term} used clinically?`;
+    }
+    if (target.emphasis === 'clinical') {
+      return `What key clinical points define ${target.term}?`;
+    }
+    return `What defines ${target.term}?`;
+  }
+  if (target.targetType === 'myth') {
+    return target.term.endsWith('?') ? target.term : `${target.term}?`;
+  }
+  return `What safety precaution applies to ${target.term}?`;
 }
 
 function targetCardType(target: ConceptTarget): MedicalCardType {
@@ -458,7 +475,7 @@ function createDefinitionSeeds(segment: ParsedSegment, sentences: string[], inde
       sourceIndex: index,
       question: `What is ${questionConcept(subject)}?`,
       directAnswer: `${capitalize(subject)} ${definitionVerb(match[2])} ${definition}`,
-      whyItMatters: 'This gives the learner a stable anchor before connecting mechanisms, findings, and management.',
+      whyItMatters: '',
       learningObjective: `Define ${subject} and connect it to the section "${sectionLabel(segment)}".`,
     },
   ];
@@ -480,7 +497,7 @@ function createClassificationSeeds(sentences: string[], index: number): DraftSee
     sourceIndex: index,
     question: `How is ${questionConcept(entity)} classified in this source?`,
     directAnswer: `${capitalize(entity)} is grouped under ${category}; ${detail}`,
-    whyItMatters: 'Classification cards provide a clean category anchor before deeper mechanism or management recall.',
+    whyItMatters: '',
     learningObjective: `Classify ${entity} under ${category}.`,
   }];
 }
@@ -508,10 +525,7 @@ function createActionSeeds(segment: ParsedSegment, sentences: string[], index: n
       sourceIndex: index,
       question: `How does ${questionConcept(subject)} affect ${focus}?`,
       directAnswer: `${capitalize(subject)} ${verb} ${object}`,
-      whyItMatters:
-        cardType === 'mechanism'
-          ? 'Mechanism cards help the learner explain cause and effect instead of memorizing isolated facts.'
-          : 'Treatment-reasoning cards connect an action to the practical decision a learner may need later.',
+      whyItMatters: '',
       learningObjective: `Explain the effect of ${subject} on ${focus}.`,
     });
   }
@@ -535,7 +549,7 @@ function createFindingSeeds(segment: ParsedSegment, sentences: string[], index: 
       sourceIndex: index,
       question: `Which findings should make you think of ${questionConcept(subject)}?`,
       directAnswer: `Look for ${findings}`,
-      whyItMatters: 'Finding cards train recognition of patterns while still requiring active recall.',
+      whyItMatters: '',
       learningObjective: `Recall the key findings linked to ${subject} in "${sectionLabel(segment)}".`,
     },
   ];
@@ -567,7 +581,7 @@ function createContraindicationSeeds(sentences: string[], index: number): DraftS
         ? `Why should ${cleanedSubject} be avoided ${conditionPrefix(condition)}?`
         : `When should ${cleanedSubject} be avoided?`,
       directAnswer: direct,
-      whyItMatters: 'Contraindication cards protect against unsafe recall by tying the rule to its reason.',
+      whyItMatters: '',
       learningObjective: `Identify when ${cleanedSubject} should not be used.`,
     },
   ];
@@ -589,7 +603,7 @@ function createComparisonSeeds(sentences: string[], index: number): DraftSeed[] 
       sourceIndex: index,
       question: `How do ${left.subject} and ${right.subject} differ?`,
       directAnswer: `${capitalize(left.subject)} ${left.action}; ${right.subject} ${right.action}`,
-      whyItMatters: 'Comparison cards stop look-alike concepts from blending together during review.',
+      whyItMatters: '',
       learningObjective: `Differentiate ${left.subject} from ${right.subject}.`,
     },
   ];
@@ -620,7 +634,7 @@ function createRiskSeeds(sentences: string[], index: number): DraftSeed[] {
           sourceIndex: index,
           question: `Which risk factors are linked to ${outcome}?`,
           directAnswer: `The linked risk factors are ${factors}`,
-          whyItMatters: 'Risk-factor cards help the learner predict who is more likely to develop a condition.',
+          whyItMatters: '',
           learningObjective: `Recall risk factors for ${outcome}.`,
         },
       ];
@@ -641,7 +655,7 @@ function createRiskSeeds(sentences: string[], index: number): DraftSeed[] {
       sourceIndex: index,
       question: `What condition or outcome is more likely with ${questionConcept(factor)}?`,
       directAnswer: `${capitalize(factor)} increases the risk of ${outcome}`,
-      whyItMatters: 'Risk-factor cards connect patient context to likely outcomes.',
+      whyItMatters: '',
       learningObjective: `Connect ${factor} with its associated risk.`,
     },
   ];
@@ -667,7 +681,7 @@ function createTreatmentSeeds(segment: ParsedSegment, sentences: string[], index
       sourceIndex: index,
       question: `What treatment or management point matters for ${topic}?`,
       directAnswer: direct,
-      whyItMatters: 'Management cards turn source text into a decision-oriented recall task.',
+      whyItMatters: '',
       learningObjective: `Recall a management point from ${sectionLabel(segment)}.`,
     },
   ];
@@ -692,7 +706,7 @@ function createDiagnosticSeeds(segment: ParsedSegment, sentences: string[], inde
     sourceIndex: index,
       question: `What are the diagnostic criteria for ${questionConcept(topic)}?`,
     directAnswer: `${capitalize(topic)} is supported by ${criteria}`,
-    whyItMatters: 'Diagnostic cards connect findings to a conclusion without inventing facts beyond the source.',
+    whyItMatters: '',
     learningObjective: `Recall the source criteria used to identify ${topic}.`,
   }];
 }
@@ -711,7 +725,7 @@ function createAlgorithmSeeds(segment: ParsedSegment, sentences: string[], index
     sourceIndex: index,
     question: `What sequence should you recall for ${questionConcept(topic)}?`,
     directAnswer: summarizeSentence(sentence, 250),
-    whyItMatters: 'Sequence cards preserve order for multi-step clinical reasoning and management.',
+    whyItMatters: '',
     learningObjective: `Recall the ordered steps described in ${sectionLabel(segment)}.`,
   }];
 }
@@ -733,7 +747,7 @@ function createClozeSeeds(sentences: string[], index: number): DraftSeed[] {
       sourceIndex: index,
       question: `Fill in the missing concept: ${cloze}`,
       directAnswer: term,
-      whyItMatters: 'Cloze cards force exact term retrieval while preserving the clinical context around it.',
+      whyItMatters: '',
       learningObjective: `Recall the missing concept in context: ${term}.`,
     },
   ];

@@ -251,3 +251,38 @@ def test_frequency_decimal_and_short_clinical_entity_do_not_falsely_reject():
     assert classify_claim_type("Exercise lasts 60 minutes daily.", "core_answer", extract_claims(
         normalize_card(Card("c-dur", "Phys", "s1", "Page 1", "definition", "How long?", "60 minutes", "60 minutes"))
     )[0][0].numericValues) == "duration"
+
+
+def test_concise_multi_sentence_synthesis_within_evidence_passes():
+    evidence = "Metformin inhibits hepatic gluconeogenesis. It also increases peripheral insulin sensitivity."
+    seg = Segment("s-multi", "Page 2", "Pharmacology", evidence, 0, len(evidence))
+    good = evaluate_once(
+        Card(
+            cardId="c-multi-ok",
+            system="Pharm",
+            segmentId="s-multi",
+            locator="Page 2",
+            cardType="mechanism",
+            question="How does metformin lower blood glucose?",
+            answer="Metformin inhibits hepatic gluconeogenesis and increases peripheral insulin sensitivity.",
+            evidenceText=evidence,
+        ),
+        [seg],
+    )
+    assert all(g.sourceSupport == "supported_by_citation" for g in good["grounding"])
+    assert good["policy"].decision != "REJECT"
+
+    bad = evaluate_once(
+        Card(
+            cardId="c-multi-bad",
+            system="Pharm",
+            segmentId="s-multi",
+            locator="Page 2",
+            cardType="mechanism",
+            question="How does metformin affect insulin sensitivity?",
+            answer="Metformin decreases peripheral insulin sensitivity.",
+            evidenceText=evidence,
+        ),
+        [seg],
+    )
+    assert bad["policy"].decision == "REJECT"
