@@ -286,3 +286,57 @@ def test_concise_multi_sentence_synthesis_within_evidence_passes():
         [seg],
     )
     assert bad["policy"].decision == "REJECT"
+
+
+def test_general_pharmacology_cards_publish_while_numeric_doses_remain_held():
+    """Mechanism/drug cards without numeric doses or lab thresholds should PUBLISH; literal dose cards must still hold REVIEW."""
+    mech_evidence = "Beta blockers are medications that reduce cardiac workload and diagnostic chest pain episodes."
+    mech_seg = Segment("s-pharm-mech", "Page 2", "Cardiology", mech_evidence, 0, len(mech_evidence))
+    verifier = VerificationCoordinator()
+    mech_card = Card(
+        cardId="c-pharm-mech",
+        system="Cardio",
+        segmentId="s-pharm-mech",
+        locator="Page 2",
+        cardType="mechanism",
+        question="How do beta blockers improve symptoms in ischemic heart disease?",
+        answer="Answer: Beta blockers are medications that reduce cardiac workload.",
+        evidenceText=mech_evidence,
+    )
+    _effective, mech_eval = evaluate_production_candidate(mech_card, [mech_seg], verifier)
+    assert mech_eval["publicationDisposition"] == "PUBLISH"
+    assert "HIGH_RISK_UNVERIFIED" not in mech_eval["reasonCodes"]
+
+    dose_evidence = "Lithium dose is 300 mg."
+    dose_seg = Segment("s-lithium-dose", "Page 3", "Psychiatry", dose_evidence, 0, len(dose_evidence))
+    dose_card = Card(
+        cardId="c-lithium-dose",
+        system="Psych",
+        segmentId="s-lithium-dose",
+        locator="Page 3",
+        cardType="dose",
+        question="What is the lithium dose?",
+        answer="Answer: Lithium dose is 300 mg.",
+        evidenceText=dose_evidence,
+    )
+    _effective_dose, dose_eval = evaluate_production_candidate(dose_card, [dose_seg], verifier)
+    assert dose_eval["publicationDisposition"] == "REVIEW"
+    assert "HIGH_RISK_UNVERIFIED" in dose_eval["reasonCodes"]
+
+
+def test_clinical_anatomical_synonym_pairs_ground_without_false_rejection():
+    evidence = "ACE inhibitors decrease renal efferent arteriolar tone and lower intraglomerular pressure."
+    seg = Segment("s-renal", "Page 4", "Pharmacology", evidence, 0, len(evidence))
+    card = Card(
+        cardId="c-renal-syn",
+        system="Renal",
+        segmentId="s-renal",
+        locator="Page 4",
+        cardType="mechanism",
+        question="How do ACE inhibitors affect kidney hemodynamics?",
+        answer="Answer: ACE inhibitors decrease kidney efferent arteriolar tone.",
+        evidenceText=evidence,
+    )
+    result = evaluate_once(card, [seg])
+    assert all(item.sourceSupport == "supported_by_citation" for item in result["grounding"])
+    assert result["policy"].decision == "PUBLISH"

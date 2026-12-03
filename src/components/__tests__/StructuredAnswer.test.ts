@@ -1,4 +1,4 @@
-import { learnerAnswer, parseAnswerSections } from '@/cards/answerView';
+import { learnerAnswer, parseAnswerSections, studyAnswerSections } from '@/cards/answerView';
 
 describe('parseAnswerSections', () => {
   it('keeps generated medical answer sections readable', () => {
@@ -40,5 +40,21 @@ describe('parseAnswerSections', () => {
         'Source linked: Page 4.',
       ].join('\n')),
     ).toBe('Metformin reduces hepatic glucose production.');
+  });
+
+  it('preserves primary answer, Why it matters, and Study note in studyAnswerSections while hiding internal metadata', () => {
+    expect(
+      studyAnswerSections([
+        'Answer: Metformin reduces hepatic glucose production.',
+        'Recall focus: Internal debug tag.',
+        'Why it matters: First-line diabetes drug.',
+        'Study note: Contraindicated in eGFR < 30.',
+        'Source linked: Page 4.',
+      ].join('\n')),
+    ).toEqual([
+      { label: 'Answer', body: 'Metformin reduces hepatic glucose production.' },
+      { label: 'Why it matters', body: 'First-line diabetes drug.' },
+      { label: 'Study note', body: 'Contraindicated in eGFR < 30.' },
+    ]);
   });
 });

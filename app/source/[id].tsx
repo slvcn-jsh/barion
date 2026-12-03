@@ -306,16 +306,22 @@ export default function SourceDetailScreen() {
               {source.status === 'ready'
                 ? 'READY TO REVIEW'
                 : isWaitingForGeneration
-                  ? isEnhancing ? 'BARI AI IMPROVING CARDS' : 'SMART GENERATION QUEUED'
+                  ? isEnhancing
+                    ? (readyCardCount > 0 ? 'BARI AI IMPROVING CARDS' : 'CREATING AI STUDY SET')
+                    : (readyCardCount > 0 ? 'SMART GENERATION QUEUED' : 'AI GENERATION QUEUED')
                   : isBusy
-                    ? 'GENERATING STUDY SET'
+                    ? (source.status === 'generating' && readyCardCount === 0 ? 'CREATING AI STUDY SET' : 'GENERATING STUDY SET')
                     : readyCardCount > 0
                       ? 'STUDY SET ACTIVE'
                       : 'DECK NEEDS REPROCESSING'}
             </Text>
             <Text style={styles.studySetTitle}>{source.defaultDeckTitle || source.title}</Text>
             <Text style={styles.bodyText}>
-              {readyCardCount} source-matched card{readyCardCount === 1 ? '' : 's'} in this set
+              {readyCardCount > 0
+                ? `${readyCardCount} source-matched card${readyCardCount === 1 ? '' : 's'} in this set`
+                : isEnhancing || isBusy
+                  ? 'Preparing high-yield AI study cards from your material…'
+                  : '0 study cards in this set'}
             </Text>
           </View>
           {generationExperience.notice ? (
@@ -368,15 +374,6 @@ export default function SourceDetailScreen() {
             variant="secondary"
             onPress={() => setShowBari(true)}
           />
-          {source.sha256 !== 'built-in-curated-demo-v1' && source.segmentCount > 0 && !isBusy ? (
-            <AppButton
-              disabled={actionId === 'generate'}
-              icon="sparkles-outline"
-              label={actionId === 'generate' ? 'Rebuilding with AI…' : 'Rebuild cards with AI'}
-              variant="secondary"
-              onPress={() => void runGeneration(true)}
-            />
-          ) : null}
         </View>
       ) : null}
 

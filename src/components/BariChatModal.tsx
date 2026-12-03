@@ -56,11 +56,24 @@ const STRICT_SUGGESTIONS = [
   'Summarize the mechanism from notes',
 ];
 
-const EXPLAIN_SUGGESTIONS = [
-  'Explain the mechanism simply',
-  'Why does this matter clinically?',
+const CARD_EXPLAIN_SUGGESTIONS = [
+  'Break down why this is right',
   'Give me a memory hook',
-  'Compare key differences',
+  'Quiz me with a harder twist',
+  'Compare with similar concepts',
+];
+
+const DECK_EXPLAIN_SUGGESTIONS = [
+  'Summarize the highest-yield topics',
+  'Quiz me with 3 exam questions',
+  'Compare the key concepts here',
+  'What are the biggest exam traps?',
+];
+
+const REPLY_FOLLOWUPS = [
+  'Give me a mnemonic',
+  'Quiz me on this',
+  'Explain simpler',
 ];
 
 const EMPTY_EVIDENCE: BariChatSourceSegment[] = [];
@@ -128,12 +141,19 @@ const BARI_STATE_MESSAGE: Record<Bari3DState, string> = {
 };
 
 function renderMarkdownInline(line: string, keyPrefix: string) {
-  const parts = line.split(/(\*\*[^*\n]+\*\*)/g);
+  const parts = line.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <Text key={`${keyPrefix}-b-${idx}`} style={{ fontFamily: fonts.bold }}>
           {part.slice(2, -2)}
+        </Text>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <Text key={`${keyPrefix}-c-${idx}`} style={styles.inlineCode}>
+          {` ${part.slice(1, -1)} `}
         </Text>
       );
     }
@@ -148,7 +168,10 @@ function FormattedMessageText({
   text: string;
   style: object[];
 }) {
-  const hasFormatting = text.includes('**') || /(?:^|\n)[ \t]*[-*][ \t]+/.test(text);
+  const hasFormatting =
+    text.includes('**')
+    || text.includes('`')
+    || /(?:^|\n)[ \t]*(?:#{1,4}[ \t]+|[-*][ \t]+)/.test(text);
   if (!hasFormatting) {
     return (
       <Text selectable style={style}>
@@ -160,6 +183,15 @@ function FormattedMessageText({
   return (
     <Text selectable style={style}>
       {lines.map((rawLine, lineIdx) => {
+        const headingMatch = rawLine.match(/^[ \t]*#{1,4}[ \t]+(.+)$/);
+        if (headingMatch) {
+          return (
+            <React.Fragment key={`ln-${lineIdx}`}>
+              {lineIdx > 0 ? '\n' : null}
+              <Text style={styles.markdownHeading}>{headingMatch[1].trim()}</Text>
+            </React.Fragment>
+          );
+        }
         const formattedLine = rawLine.replace(/^[ \t]*[-*][ \t]+/, '• ');
         return (
           <React.Fragment key={`ln-${lineIdx}`}>
@@ -881,25 +913,44 @@ export function BariChatModal({
           />
 
           {/* Suggested Prompts */}
-          {messages.length <= 2 && !loading && !initializing && hasEvidenceContext ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.suggestionRow}
-            >
-              {(chatMode === 'explain' ? EXPLAIN_SUGGESTIONS : STRICT_SUGGESTIONS).map((sugg, i) => (
-                <Pressable
-                  key={`sugg-${i}`}
-                  accessibilityRole="button"
-                  onPress={() => void handleSend(sugg)}
-                  style={styles.suggestionChip}
-                >
-                  <Ionicons name="sparkles-outline" size={12} color={colors.blueDark} />
-                  <Text style={styles.suggestionText}>{sugg}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          ) : null}
+          {(() => {
+            if (loading || initializing || !hasEvidenceContext) return null;
+            const lastMessage = messages[messages.length - 1];
+            const showFollowUps =
+              messages.length > 2
+              && chatMode === 'explain'
+              && !streamingText
+              && lastMessage?.role === 'bari'
+              && !lastMessage.id.startsWith('msg-greeting')
+              && lastMessage.provenanceLabel !== 'Offline source excerpt';
+            const chips = showFollowUps
+              ? REPLY_FOLLOWUPS
+              : messages.length <= 2
+                ? (chatMode === 'explain'
+                    ? (contextType === 'card' ? CARD_EXPLAIN_SUGGESTIONS : DECK_EXPLAIN_SUGGESTIONS)
+                    : STRICT_SUGGESTIONS)
+                : [];
+            if (!chips.length) return null;
+            return (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.suggestionRow}
+              >
+                {chips.map((sugg, i) => (
+                  <Pressable
+                    key={`sugg-${i}`}
+                    accessibilityRole="button"
+                    onPress={() => void handleSend(sugg)}
+                    style={styles.suggestionChip}
+                  >
+                    <Ionicons name="sparkles-outline" size={12} color={colors.blueDark} />
+                    <Text style={styles.suggestionText}>{sugg}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            );
+          })()}
 
           {/* Input Row */}
           <View style={styles.inputContainer}>
@@ -1195,6 +1246,17 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 12,
     color: colors.blueDark,
+  },
+  inlineCode: {
+    backgroundColor: colors.canvas,
+    color: colors.tealDark,
+    fontFamily: Platform.OS === 'web' ? 'monospace' : fonts.bold,
+    fontSize: 13,
+  },
+  markdownHeading: {
+    color: colors.ink,
+    fontFamily: fonts.bold,
+    fontSize: 15,
   },
   inputContainer: {
     flexDirection: 'row',
