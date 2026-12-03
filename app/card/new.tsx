@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile } from 'expo-file-system';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
@@ -64,13 +64,20 @@ function buildDynamicSampleImport(
 }
 
 export default function NewCardScreen() {
-  const params = useLocalSearchParams<{ deckId?: string; mode?: string }>();
+  const params = useLocalSearchParams<{ deckId?: string; mode?: string; prompt?: string; answer?: string; cardType?: string }>();
   const [decks, setDecks] = useState<DeckSummary[]>([]);
   const [selectedDeckId, setSelectedDeckId] = useState(params.deckId ?? '');
   const [mode, setMode] = useState<BuilderMode>(params.mode === 'bulk' ? 'bulk' : 'single');
-  const [prompt, setPrompt] = useState('');
-  const [answer, setAnswer] = useState('');
-  const [cardType, setCardType] = useState('basic');
+  const [prompt, setPrompt] = useState(params.prompt ?? '');
+  const [answer, setAnswer] = useState(params.answer ?? '');
+  const [cardType, setCardType] = useState(params.cardType || 'basic');
+
+  useEffect(() => {
+    if (typeof params.prompt === 'string') setPrompt(params.prompt);
+    if (typeof params.answer === 'string') setAnswer(params.answer);
+    if (typeof params.cardType === 'string' && params.cardType.trim()) setCardType(params.cardType);
+    if (typeof params.deckId === 'string' && params.deckId.trim()) setSelectedDeckId(params.deckId);
+  }, [params.answer, params.cardType, params.deckId, params.prompt]);
   const [bulkCardType, setBulkCardType] = useState('basic');
   const [importText, setImportText] = useState('');
   const [fieldSeparator, setFieldSeparator] = useState<CardImportFieldSeparator>('tab');

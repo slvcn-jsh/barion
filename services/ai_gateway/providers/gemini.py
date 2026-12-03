@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
@@ -322,13 +322,11 @@ class GeminiGenerationProvider:
             ),
         )
 
-    async def bari_chat(self, request: BariChatRequest, conversation_history: list[dict[str, str]]) -> BariChatResult:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{quote(self.model, safe='')}:generateContent"
-        )
-
-        # Build evidence context from source segments
+    def _build_bari_chat_payload(
+        self,
+        request: BariChatRequest,
+        conversation_history: list[dict[str, str]],
+    ) -> dict[str, Any]:
         evidence_context = ""
         if request.evidence:
             evidence_parts = []
@@ -340,20 +338,17 @@ class GeminiGenerationProvider:
                 )
             evidence_context = "\n\n".join(evidence_parts)
 
-        # Build user prompt with evidence
         user_prompt = f"Question: {request.message}"
         if evidence_context:
             user_prompt = f"{evidence_context}\n\n{user_prompt}"
 
-        generation_config = {
+        generation_config: dict[str, Any] = {
             "temperature": self._temperature,
             "thinkingConfig": {"thinkingLevel": self._thinking_level},
             "maxOutputTokens": self.max_output_tokens or 2048,
         }
         system_prompt = BARI_CHAT_SYSTEM_PROMPT
         if request.mode == "source-strict":
-            # The gateway proves exact/normalized source excerpts before returning
-            # them to learners. Use deterministic sampling for verbatim quote spans.
             generation_config["temperature"] = min(self._temperature, 0.1)
             system_prompt += (
                 " In source-strict mode return only the structured quote response."
@@ -376,15 +371,23 @@ class GeminiGenerationProvider:
             user_prompt = f"{user_prompt_segments}\n\nQuestion: {request.message}"
 
         contents = _normalize_chat_contents(conversation_history, user_prompt)
+        return {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": generation_config,
+        }
+
+    async def bari_chat(self, request: BariChatRequest, conversation_history: list[dict[str, str]]) -> BariChatResult:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{quote(self.model, safe='')}:generateContent"
+        )
+        body = self._build_bari_chat_payload(request, conversation_history)
 
         started = monotonic()
         response, attempt, retry_history = await self._post_with_retry(
             url,
-            {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "generationConfig": generation_config,
-            },
+            body,
             started,
             "Chat provider timed out.",
             "Chat provider is unavailable.",
@@ -432,6 +435,110 @@ class GeminiGenerationProvider:
                 retry_history,
             ),
         )
+
+    async def stream_bari_chat(
+        self,
+        request: BariChatRequest,
+        conversation_history: list[dict[str, str]],
+    ) -> AsyncIterator[dict[str, Any]]:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{quote(self.model, safe='')}:streamGenerateContent?alt=sse"
+        )
+        body = self._build_bari_chat_payload(request, conversation_history)
+        started = monotonic()
+        remaining = remaining_seconds()
+        if remaining is not None and remaining <= .001:
+            raise GatewayError(
+                "provider_timeout",
+                "Chat provider timed out.",
+                504,
+                True,
+                self.id,
+                {"requestId": logical_request_id(), "model": self.model, "timeoutPhase": "provider-budget"},
+            )
+        timeout = min(self.timeout_seconds, remaining) if remaining is not None else self.timeout_seconds
+        try:
+            async with self._client.stream(
+                "POST",
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": self._api_key,
+                },
+                json=body,
+                timeout=timeout,
+            ) as response:
+                if not response.is_success:
+                    await response.aread()
+                    raise _provider_http_error(response, started, 1)
+
+                provider_request_id = (
+                    _first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid")
+                    or f"bari-{uuid4()}"
+                )
+                last_usage: dict[str, Any] = {}
+                accumulated_text: list[str] = []
+                async for raw_line in response.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or line.startswith(":") or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        chunk_payload = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk_payload, dict):
+                        continue
+                    if isinstance(chunk_payload.get("usageMetadata"), dict):
+                        last_usage = chunk_payload["usageMetadata"]
+                    try:
+                        _raise_for_generation_stop(chunk_payload, response, started, 1)
+                        delta_text = _response_text(chunk_payload)
+                    except (ValueError, KeyError, TypeError):
+                        delta_text = ""
+                    if delta_text:
+                        accumulated_text.append(delta_text)
+                        yield {"type": "delta", "text": delta_text}
+
+                if not accumulated_text:
+                    raise GatewayError(
+                        "invalid_provider_response",
+                        "Chat provider returned empty stream response.",
+                        502,
+                        True,
+                        self.id,
+                    )
+                yield {
+                    "type": "done",
+                    "provider": self.id,
+                    "model": self.model,
+                    "requestId": provider_request_id,
+                    "usage": ProviderUsage(
+                        inputTokens=_non_negative_int(last_usage.get("promptTokenCount")),
+                        outputTokens=_non_negative_int(last_usage.get("candidatesTokenCount")),
+                    ),
+                }
+        except (httpx.TimeoutException, TimeoutError) as error:
+            raise GatewayError(
+                "provider_timeout",
+                "Chat provider timed out.",
+                504,
+                True,
+                self.id,
+                _transport_diagnostics(error, started, 1),
+            ) from error
+        except httpx.TransportError as error:
+            raise GatewayError(
+                "provider_unavailable",
+                "Chat provider is unavailable.",
+                503,
+                True,
+                self.id,
+                _transport_diagnostics(error, started, 1),
+            ) from error
 
     async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
         url = (

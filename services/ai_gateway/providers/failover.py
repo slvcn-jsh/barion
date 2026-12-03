@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from time import monotonic
 from dataclasses import replace
 
@@ -62,6 +62,102 @@ class FailoverGenerationProvider:
 
     async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
         return await self._execute(lambda provider: provider.generate_vignettes(request), request.requestId)
+
+    async def stream_bari_chat(
+        self,
+        request: BariChatRequest,
+        conversation_history: list[dict[str, str]],
+    ) -> AsyncIterator[dict[str, object]]:
+        total = ACTIVE_BUDGET.get() or RequestBudget(request.requestId or "chat-stream", self._clock() + 105, self._clock)
+        now = self._clock()
+        for idx, (expires_at, _) in list(self._cooldowns.items()):
+            if expires_at <= now:
+                del self._cooldowns[idx]
+
+        active_indices = [idx for idx in range(len(self.providers)) if idx not in self._cooldowns]
+        cooled_indices = [idx for idx in range(len(self.providers)) if idx in self._cooldowns]
+        skipped_models = [self.providers[idx].model for idx in cooled_indices] if active_indices else []
+        skipped_reason = self._cooldowns[cooled_indices[0]][1] if (active_indices and cooled_indices) else None
+        attempt_order = active_indices + cooled_indices if active_indices else list(range(len(self.providers)))
+
+        last_error: GatewayError | None = None
+        attempted_models: list[str] = []
+        for attempt_pos, idx in enumerate(attempt_order):
+            provider = self.providers[idx]
+            remaining = total.remaining()
+            if remaining <= .001:
+                raise last_error or GatewayError("provider_timeout", "Provider chain deadline exceeded.", 504, True,
+                    diagnostics={"requestId": total.request_id})
+            later = [self.providers[later_idx] for later_idx in attempt_order[attempt_pos + 1:]]
+            requested_reserve = sum(float(getattr(item, "timeout_seconds", 20)) for item in later)
+            reserve = min(requested_reserve, remaining / 2) if later else 0
+            stage = RequestBudget(total.request_id, total.clock() + remaining - reserve, total.clock)
+            attempted_models.append(provider.model)
+            emitted_delta = False
+            try:
+                with use_budget(stage):
+                    if hasattr(provider, "stream_bari_chat"):
+                        async for event in provider.stream_bari_chat(request, conversation_history):
+                            if event.get("type") == "delta":
+                                emitted_delta = True
+                                yield event
+                            elif event.get("type") == "done":
+                                self._cooldowns.pop(idx, None)
+                                effective_skipped = skipped_models if idx not in cooled_indices else []
+                                yield {
+                                    **event,
+                                    "provider": event.get("provider") or provider.id,
+                                    "model": event.get("model") or provider.model,
+                                    "diagnostics": _success_failover_diagnostics(
+                                        event.get("diagnostics") if isinstance(event.get("diagnostics"), dict) else None,
+                                        attempted_models,
+                                        attempt_pos,
+                                        last_error,
+                                        skipped_models=effective_skipped,
+                                        skipped_reason=skipped_reason if effective_skipped else None,
+                                    ),
+                                }
+                                return
+                    else:
+                        result = await asyncio.wait_for(
+                            provider.bari_chat(request, conversation_history),
+                            timeout=max(.001, stage.remaining()),
+                        )
+                        self._cooldowns.pop(idx, None)
+                        effective_skipped = skipped_models if idx not in cooled_indices else []
+                        if result.message:
+                            emitted_delta = True
+                            yield {"type": "delta", "text": result.message}
+                        yield {
+                            "type": "done",
+                            "provider": result.provider_id or provider.id,
+                            "model": result.model_id or provider.model,
+                            "requestId": result.request_id,
+                            "usage": result.usage,
+                            "diagnostics": _success_failover_diagnostics(
+                                result.diagnostics,
+                                attempted_models,
+                                attempt_pos,
+                                last_error,
+                                skipped_models=effective_skipped,
+                                skipped_reason=skipped_reason if effective_skipped else None,
+                            ),
+                        }
+                        return
+            except GatewayError as error:
+                last_error = error
+                if (
+                    error.code in _COOLDOWN_ERROR_CODES
+                    and len(self.providers) > 1
+                    and self.cooldown_seconds > 0
+                ):
+                    self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
+                _attach_failover_diagnostics(error, provider.model, attempted_models)
+                if emitted_delta or not error.recoverable or error.code not in RECOVERABLE_ERROR_CODES or not later:
+                    raise
+                logger.warning("Streaming provider %s (%s) failed with %s; trying configured fallback.",
+                               provider.id, provider.model, error.code)
+        raise last_error or RuntimeError("No provider succeeded.")
 
     async def _execute(self, invoke, request_id: str):
         total = ACTIVE_BUDGET.get() or RequestBudget(request_id, self._clock() + 105, self._clock)

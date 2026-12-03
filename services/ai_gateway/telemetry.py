@@ -39,6 +39,9 @@ class _OperationStats:
     succeeded: int = 0
     failed: int = 0
     fallback_used: int = 0
+    cooldown_skips: int = 0
+    idempotency_hits: int = 0
+    streaming_requests: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     latencies_ms: deque[int] = field(default_factory=lambda: deque(maxlen=500))
@@ -67,7 +70,11 @@ class GatewayMetricsCollector:
             self._operations.clear()
 
     def observe(self, event: TelemetryEvent) -> None:
-        fallback = bool((event.diagnostics or {}).get("fallbackUsed"))
+        diagnostics = event.diagnostics or {}
+        fallback = bool(diagnostics.get("fallbackUsed"))
+        cooldown_skipped = bool(diagnostics.get("skippedModels"))
+        idempotency_hit = bool(diagnostics.get("idempotencyHit"))
+        streaming = bool(diagnostics.get("streaming"))
         with self._lock:
             stats = self._operations.get(event.operation)
             if stats is None:
@@ -80,6 +87,12 @@ class GatewayMetricsCollector:
                 stats.failed += 1
             if fallback:
                 stats.fallback_used += 1
+            if cooldown_skipped:
+                stats.cooldown_skips += 1
+            if idempotency_hit:
+                stats.idempotency_hits += 1
+            if streaming:
+                stats.streaming_requests += 1
             if isinstance(event.inputTokens, int) and event.inputTokens >= 0:
                 stats.input_tokens += event.inputTokens
             if isinstance(event.outputTokens, int) and event.outputTokens >= 0:
@@ -110,6 +123,9 @@ class GatewayMetricsCollector:
                     "succeeded": stats.succeeded,
                     "failed": stats.failed,
                     "fallbackRate": fallback_rate,
+                    "cooldownSkips": stats.cooldown_skips,
+                    "idempotencyHits": stats.idempotency_hits,
+                    "streamingRequests": stats.streaming_requests,
                     "p50LatencyMs": p50,
                     "p95LatencyMs": p95,
                     "inputTokens": stats.input_tokens,
