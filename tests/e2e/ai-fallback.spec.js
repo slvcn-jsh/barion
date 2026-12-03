@@ -226,7 +226,7 @@ async function importSource(
     buffer: Buffer.from(content),
   });
 
-  await expect(page.getByText(waitForText)).toBeVisible();
+  await expect(page.getByText(waitForText).first()).toBeVisible();
 }
 
 function createGroundedCandidates(segments, count, requestIndex) {

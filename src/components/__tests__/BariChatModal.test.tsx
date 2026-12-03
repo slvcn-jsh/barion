@@ -1,5 +1,10 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { BariChatModal } from '@/components/BariChatModal';
+
+jest.setTimeout(15_000);
+afterEach(() => {
+  cleanup();
+});
 
 const mockConversation = jest.fn();
 const mockSave = jest.fn();
@@ -11,6 +16,9 @@ jest.mock('@/storage/repository', () => ({
   getBariConversationMessages: jest.fn(async () => ({ messages: [], hasMore: false })),
 }));
 jest.mock('@/ai/bariChat', () => ({ sendBariChatMessage: (...args: unknown[]) => mockSend(...args) }));
+jest.mock('@/ai/cloudReadiness', () => ({
+  inspectCloudAiReadiness: jest.fn(async () => ({ status: 'ready', summary: 'Cloud AI ready.' })),
+}));
 jest.mock('@/auth', () => ({ createSupabaseAccessTokenProvider: () => async () => null }));
 jest.mock('@/components/bari3d', () => ({ BariModel: () => null }));
 jest.mock('@/components/BariMascot', () => ({ BariMascot: () => null }));

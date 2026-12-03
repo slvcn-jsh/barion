@@ -310,7 +310,7 @@ export default function SourceDetailScreen() {
                     ? (readyCardCount > 0 ? 'BARI AI IMPROVING CARDS' : 'CREATING AI STUDY SET')
                     : (readyCardCount > 0 ? 'SMART GENERATION QUEUED' : 'AI GENERATION QUEUED')
                   : isBusy
-                    ? 'GENERATING STUDY SET'
+                    ? (source.status === 'generating' && readyCardCount === 0 ? 'CREATING AI STUDY SET' : 'GENERATING STUDY SET')
                     : readyCardCount > 0
                       ? 'STUDY SET ACTIVE'
                       : 'DECK NEEDS REPROCESSING'}
