@@ -182,4 +182,48 @@ describe('selectCandidatesForAutomaticStudy', () => {
     };
     expect(candidateValue(strong)).toBeGreaterThan(candidateValue(weak));
   });
+
+  it('keeps high-value cards beyond sparse regex target count on multi-page sources', () => {
+    const sparseTargets: ConceptTarget[] = [
+      {
+        id: 'target-0',
+        term: 'Concept 0',
+        detail: 'Concept 0 detail.',
+        importance: 'high',
+        emphasis: 'definition',
+        segmentIds: ['s0'],
+        locator: 'Page 1',
+        targetType: 'named-concept',
+        frontStyle: 'term',
+        primary: true,
+      },
+      {
+        id: 'target-1',
+        term: 'Concept 1',
+        detail: 'Concept 1 detail.',
+        importance: 'high',
+        emphasis: 'mechanism',
+        segmentIds: ['s1'],
+        locator: 'Page 2',
+        targetType: 'named-concept',
+        frontStyle: 'term',
+        primary: true,
+      },
+    ];
+    const richCandidates = Array.from({ length: 10 }, (_, index) => ({
+      candidate: candidate({
+        targetId: index < 2 ? `target-${index}` : undefined,
+        segmentId: `s${index}`,
+        locator: index % 2 === 0 ? 'Page 1' : 'Page 2',
+        question: `What mechanism distinguishes marker ${index}?`,
+        answer: `Answer: Marker ${index} regulates pathway ${index}.`,
+        evidenceText: `Topic ${index}: Marker ${index} regulates pathway ${index}.`,
+      }),
+      qualityScore: 0.94,
+    }));
+
+    const selection = selectCandidatesForAutomaticStudy(richCandidates, 0.82, sparseTargets);
+    expect(selection.selected).toHaveLength(10);
+    expect(selection.dropped).toHaveLength(0);
+  });
 });

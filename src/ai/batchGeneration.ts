@@ -281,7 +281,9 @@ export async function runBatchedGeneration(
     const waveResults = await Promise.all(
       runnableWave.map(async ({ batch, segments: batchSegments }) => {
         const batchRequestId = `${requestId}-b${batch.batchIndex}`;
-        const batchMaxCandidates = Math.min(batch.concepts.length, 18);
+        const batchWords = batchSegments.reduce((total, seg) => total + (seg.text.match(/\S+/g)?.length ?? 0), 0);
+        const segmentCapacity = Math.max(batchSegments.length, Math.ceil(batchWords / 80));
+        const batchMaxCandidates = Math.min(18, Math.max(batch.concepts.length, Math.min(12, segmentCapacity)));
         const genResult = await generateCompleteBatch(
           provider,
           { requestId: batchRequestId, sourceId, sourceTitle },

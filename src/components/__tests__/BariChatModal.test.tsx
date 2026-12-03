@@ -165,6 +165,7 @@ it('switches to Explain mode on insufficient strict support and renders referenc
   await waitFor(() => expect(screen.getByLabelText('Message Bari').props.editable).toBe(true));
   expect(screen.getByText('Ask a question across your saved study library.')).toBeTruthy();
 
+  await fireEvent.press(screen.getByLabelText('Strict excerpts mode'));
   await fireEvent.changeText(screen.getByLabelText('Message Bari'), 'Give me a clinical hook');
   await fireEvent.press(screen.getByLabelText('Send message'));
 

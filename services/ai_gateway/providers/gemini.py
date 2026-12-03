@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+import logging
 import math
 import random
 import re
@@ -26,12 +27,59 @@ from ..models import (
     GeneratedCardOutput,
     ProviderUsage,
 )
-from ..prompts import BARI_CHAT_SYSTEM_PROMPT, CARD_GENERATION_SYSTEM_PROMPT, CLINICAL_VIGNETTE_SYSTEM_PROMPT
+from ..prompts import (
+    BARI_CHAT_SYSTEM_PROMPT,
+    BARI_EXPLAIN_CHAT_SYSTEM_PROMPT,
+    CARD_GENERATION_SYSTEM_PROMPT,
+    CLINICAL_VIGNETTE_SYSTEM_PROMPT,
+)
 from ..request_context import logical_request_id, remaining_seconds
 from .base import BariChatResult, ProviderResult, VignetteResult
 
+logger = logging.getLogger(__name__)
+
 CARD_GENERATION_MAX_OUTPUT_TOKENS = 32_768
 CARD_GENERATION_THINKING_LEVEL = "low"
+_GEMINI_25_THINKING_BUDGET: dict[str, int] = {
+    "none": 0,
+    "off": 0,
+    "minimal": 512,
+    "low": 1024,
+    "medium": 2048,
+    "high": 4096,
+}
+
+
+def _thinking_config(model: str, thinking_level: str) -> dict[str, Any] | None:
+    normalized = (model or "").strip().lower()
+    if "gemini-2.5" in normalized:
+        budget = _GEMINI_25_THINKING_BUDGET.get((thinking_level or "low").strip().lower(), 1024)
+        return {"thinkingBudget": budget}
+    if "gemini-2.0" in normalized or "gemini-1." in normalized:
+        return None
+    return {"thinkingLevel": thinking_level}
+
+
+_BARI_GROUNDED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["quotes", "cannotAnswer"],
+    "properties": {
+        "quotes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["segmentId", "text"],
+                "properties": {
+                    "segmentId": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+            },
+        },
+        "cannotAnswer": {"type": "boolean"},
+    },
+}
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_BASE_DELAY_SECONDS = 1.0
 DEFAULT_RETRY_MAX_DELAY_SECONDS = 16.0
@@ -259,18 +307,21 @@ class GeminiGenerationProvider:
             f"{quote(self.model, safe='')}:generateContent"
         )
         started = monotonic()
+        generation_config: dict[str, Any] = {
+            "temperature": self._temperature,
+            "maxOutputTokens": self.max_output_tokens or CARD_GENERATION_MAX_OUTPUT_TOKENS,
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _card_schema(request),
+        }
+        thinking = _thinking_config(self.model, self._thinking_level)
+        if thinking is not None:
+            generation_config["thinkingConfig"] = thinking
         response, attempt, retry_history = await self._post_with_retry(
             url,
             {
                 "systemInstruction": {"parts": [{"text": CARD_GENERATION_SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": [{"text": request.userPrompt}]}],
-                "generationConfig": {
-                    "temperature": self._temperature,
-                    "maxOutputTokens": self.max_output_tokens or CARD_GENERATION_MAX_OUTPUT_TOKENS,
-                    "thinkingConfig": {"thinkingLevel": self._thinking_level},
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": _card_schema(request),
-                },
+                "generationConfig": generation_config,
             },
             started,
             "Generation provider timed out.",
@@ -344,10 +395,12 @@ class GeminiGenerationProvider:
 
         generation_config: dict[str, Any] = {
             "temperature": self._temperature,
-            "thinkingConfig": {"thinkingLevel": self._thinking_level},
             "maxOutputTokens": self.max_output_tokens or 2048,
         }
-        system_prompt = BARI_CHAT_SYSTEM_PROMPT
+        thinking = _thinking_config(self.model, self._thinking_level)
+        if thinking is not None:
+            generation_config["thinkingConfig"] = thinking
+        system_prompt = BARI_CHAT_SYSTEM_PROMPT if request.mode == "source-strict" else BARI_EXPLAIN_CHAT_SYSTEM_PROMPT
         if request.mode == "source-strict":
             generation_config["temperature"] = min(self._temperature, 0.1)
             system_prompt += (
@@ -361,7 +414,7 @@ class GeminiGenerationProvider:
             )
             generation_config.update({
                 "responseMimeType": "application/json",
-                "responseJsonSchema": BariGroundedAnswer.model_json_schema(),
+                "responseJsonSchema": _BARI_GROUNDED_SCHEMA,
             })
             user_prompt_segments = "\n\n".join(
                 f"segmentId: {segment.segmentId}\nlocator: {segment.locator}\n"
@@ -565,18 +618,21 @@ class GeminiGenerationProvider:
                 "cards": cards_payload,
             }
         )
+        vignette_config: dict[str, Any] = {
+            "temperature": min(self._temperature, 0.2),
+            "maxOutputTokens": 8_192,
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _VIGNETTE_SCHEMA,
+        }
+        thinking = _thinking_config(self.model, self._thinking_level)
+        if thinking is not None:
+            vignette_config["thinkingConfig"] = thinking
         response, attempt, retry_history = await self._post_with_retry(
             url,
             {
                 "systemInstruction": {"parts": [{"text": CLINICAL_VIGNETTE_SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "temperature": min(self._temperature, 0.2),
-                    "maxOutputTokens": 8_192,
-                    "thinkingConfig": {"thinkingLevel": self._thinking_level},
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": _VIGNETTE_SCHEMA,
-                },
+                "generationConfig": vignette_config,
             },
             started,
             "Clinical vignette generation timed out.",
@@ -707,6 +763,17 @@ def _provider_http_error(response: httpx.Response, started: float, attempt: int)
             "gemini",
             diagnostics,
         )
+    if rpc_status:
+        diagnostics["providerRpcStatus"] = rpc_status[:80]
+    sanitized_msg = _sanitize_text(raw.get("message"))
+    if sanitized_msg:
+        diagnostics["providerErrorMessage"] = sanitized_msg[:240]
+    logger.warning(
+        "Gemini rejected request (status=%s, rpc=%s): %s",
+        status,
+        rpc_status or "unknown",
+        (sanitized_msg or "no error detail")[:240],
+    )
     return GatewayError(
         "provider_rejected_request",
         "Generation provider rejected the request.",

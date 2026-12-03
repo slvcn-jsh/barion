@@ -15,7 +15,7 @@ from services.ai_gateway.policies import (
 
 def test_card_generation_policy_uses_logical_models_and_versioned_contracts():
     assert CARD_GENERATION_POLICY.policy_id == "bari-cardgen-v1"
-    assert CARD_GENERATION_POLICY.prompt_version == "1.4.0"
+    assert CARD_GENERATION_POLICY.prompt_version == "1.5.0"
     assert CARD_GENERATION_POLICY.schema_version == "gateway-card-schema-1.2.0"
     assert CARD_GENERATION_POLICY.preferred_model == "gemini-3.8-flash/base"
     assert CARD_GENERATION_POLICY.evaluation_suite == "bari-cardgen-eval-v1"

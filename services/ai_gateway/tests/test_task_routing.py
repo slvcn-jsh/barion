@@ -71,7 +71,7 @@ def test_gateway_builds_independent_provider_chains_from_task_policies(monkeypat
     ]
     card_primary, _, chat_primary, _ = RecordingProvider.instances
     assert card_primary.configuration["temperature"] == .2
-    assert card_primary.configuration["thinking_level"] == "low"
+    assert card_primary.configuration["thinking_level"] == "medium"
     assert chat_primary.configuration["temperature"] == .7
     assert chat_primary.timeout_seconds == 9
     assert chat_primary.configuration["max_attempts"] == 2

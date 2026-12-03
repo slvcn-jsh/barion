@@ -28,8 +28,16 @@ const URL_QUESTION = /^\s*https?:\/\/\S+\s*$|^\s*https?$/i;
 const HEADING_ONLY_QUESTION = /^\s*(?:(?:\d+[\.\)]|[A-Z][\.\)])\s*[A-Z][a-z0-9\s-]{2,40}|(?:overview|introduction|background|summary|conclusion|conclusions|objectives|learning objectives|references|discussion|key points|takeaways|pathophysiology|epidemiology|etiology|diagnosis|management|treatment|clinical features|presentation|prognosis|complications|pharmacology|mechanism|mechanism of action|side effects|adverse effects|contraindications|indications|classification|notes))\s*$/i;
 const BROKEN_GRAMMAR_QUESTION = /(?:\bdoes\s+[a-z0-9\s-]+\s+prove\s+that\s+[a-z0-9-]+\s*\?\s*$|\bwhy should\s+.+\s+is avoided\b|\bbe avoided\s+by choosing\s+not\s+be avoided\b)/i;
 
+function isBareTermPrompt(draft: GroundedCardCandidate): boolean {
+  if (draft.cardType === 'cloze-recall') return false;
+  const trimmed = draft.question.trim();
+  if (!trimmed || trimmed.includes('?') || trimmed.includes('{{')) return false;
+  return trimmed.split(/\s+/).length <= 3;
+}
+
 export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number {
   const structuredLabelCount = STRUCTURED_ANSWER_LABELS.filter((pattern) => pattern.test(draft.answer)).length;
+  const hasCoreAnswerLabel = STRUCTURED_ANSWER_LABELS[0].test(draft.answer);
   const safelySanitized = draft.evaluation?.sanitization?.finalDisposition === 'PUBLISH';
   const safelyGroundedCore = draft.evaluation?.publicationDisposition === 'PUBLISH'
     && draft.evaluation.sourceClaimSupported === 'supported'
@@ -42,6 +50,8 @@ export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number
     score += 0.18;
   } else if (safelySanitized || safelyGroundedCore) {
     score += 0.15;
+  } else if (hasCoreAnswerLabel && draft.answer.trim().length >= 25) {
+    score += 0.12;
   } else {
     score += structuredLabelCount * 0.03;
     score -= 0.10;
@@ -54,6 +64,7 @@ export function evaluateGatewayCardQuality(draft: GroundedCardCandidate): number
   if (COMPOUND_QUESTION.test(draft.question)) score -= 0.20;
   if (MECHANICAL_TRANSFORM.test(draft.question)) score -= 0.20;
   if (GENERIC_STUB_QUESTION.test(draft.question)) score -= 0.22;
+  if (isBareTermPrompt(draft)) score -= 0.22;
   if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) return 0.20;
   if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) return 0.20;
   if (HEADING_ONLY_QUESTION.test(draft.question)) return 0.25;
@@ -68,6 +79,7 @@ export function describeGatewayCardQuality(draft: GroundedCardCandidate, score: 
   if (COMPOUND_QUESTION.test(draft.question)) issues.push('question is compound rather than atomic');
   if (MECHANICAL_TRANSFORM.test(draft.question)) issues.push('question is mechanically transformed from source text');
   if (GENERIC_STUB_QUESTION.test(draft.question)) issues.push('question is a generic non-specific stub');
+  if (isBareTermPrompt(draft)) issues.push('question is a bare term rather than an active-recall prompt');
   if (METADATA_QUESTION.test(draft.question) || METADATA_QUESTION.test(draft.answer)) issues.push('card contains source or benchmark metadata');
   if (URL_QUESTION.test(draft.question) || URL_QUESTION.test(draft.answer)) issues.push('card contains a bare URL');
   if (HEADING_ONLY_QUESTION.test(draft.question)) issues.push('question is merely a section heading');

@@ -22,7 +22,7 @@ class SourceSegment(StrictModel):
 class CardGenerationRequest(StrictModel):
     requestId: str = Field(min_length=1, max_length=200)
     promptId: Literal["grounded-card-generation"]
-    promptVersion: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"]
+    promptVersion: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"]
     systemPrompt: str = Field(min_length=1, max_length=8_000)
     userPrompt: str = Field(min_length=1, max_length=200_000)
     minCandidates: int = Field(default=1, ge=1, le=100)

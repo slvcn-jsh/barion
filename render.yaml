@@ -23,6 +23,18 @@ services:
         value: gemini-3.8-flash
       - key: BARI_CHAT_FALLBACK_MODEL
         value: gemini-3.5-flash-lite
+      - key: BARION_AI_PROVIDER_TIMEOUT_SECONDS
+        value: "25"
+      - key: BARION_AI_PROVIDER_MAX_ATTEMPTS
+        value: "2"
+      - key: BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS
+        value: "8"
+      - key: BARI_CHAT_PROVIDER_TIMEOUT_SECONDS
+        value: "25"
+      - key: BARI_CHAT_PROVIDER_MAX_ATTEMPTS
+        value: "2"
+      - key: BARI_CHAT_PROVIDER_RETRY_MAX_DELAY_SECONDS
+        value: "8"
       - key: BARION_AI_JWT_AUDIENCE
         value: authenticated
       - key: BARION_AI_MAX_ACCESS_TOKEN_LIFETIME_SECONDS

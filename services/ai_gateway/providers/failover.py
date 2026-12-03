@@ -153,7 +153,11 @@ class FailoverGenerationProvider:
                 ):
                     self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
                 _attach_failover_diagnostics(error, provider.model, attempted_models)
-                if emitted_delta or not error.recoverable or error.code not in RECOVERABLE_ERROR_CODES or not later:
+                can_failover = bool(later) and (
+                    error.code == "provider_rejected_request"
+                    or (error.recoverable and error.code in RECOVERABLE_ERROR_CODES)
+                )
+                if emitted_delta or not can_failover:
                     raise
                 logger.warning("Streaming provider %s (%s) failed with %s; trying configured fallback.",
                                provider.id, provider.model, error.code)
@@ -219,7 +223,11 @@ class FailoverGenerationProvider:
                 ):
                     self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
                 _attach_failover_diagnostics(error, provider.model, attempted_models)
-                if not error.recoverable or error.code not in RECOVERABLE_ERROR_CODES or not later:
+                can_failover = bool(later) and (
+                    error.code == "provider_rejected_request"
+                    or (error.recoverable and error.code in RECOVERABLE_ERROR_CODES)
+                )
+                if not can_failover:
                     raise
                 logger.warning("Provider %s (%s) failed with %s; trying configured fallback.",
                                provider.id, provider.model, error.code)

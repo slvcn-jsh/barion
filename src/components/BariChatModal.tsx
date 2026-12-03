@@ -351,7 +351,7 @@ export function BariChatModal({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [initializing, setInitializing] = useState(true);
-  const [chatMode, setChatMode] = useState<'source-strict' | 'explain'>('source-strict');
+  const [chatMode, setChatMode] = useState<'source-strict' | 'explain'>('explain');
   const [suggestExplainMode, setSuggestExplainMode] = useState(false);
   const [canRetryLast, setCanRetryLast] = useState(false);
   const epoch = useRef(0);
@@ -803,7 +803,7 @@ export function BariChatModal({
                 style={[styles.modePill, chatMode === 'source-strict' && styles.modePillActive]}
               >
                 <Text style={[styles.modePillText, chatMode === 'source-strict' && styles.modePillTextActive]}>
-                  Strict excerpts
+                  Strict quotes
                 </Text>
               </Pressable>
               <Pressable
@@ -815,7 +815,7 @@ export function BariChatModal({
                 style={[styles.modePill, chatMode === 'explain' && styles.modePillActive]}
               >
                 <Text style={[styles.modePillText, chatMode === 'explain' && styles.modePillTextActive]}>
-                  Explain
+                  Smart Tutor
                 </Text>
               </Pressable>
             </View>
