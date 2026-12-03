@@ -368,6 +368,15 @@ export default function SourceDetailScreen() {
             variant="secondary"
             onPress={() => setShowBari(true)}
           />
+          {source.sha256 !== 'built-in-curated-demo-v1' && source.segmentCount > 0 && !isBusy ? (
+            <AppButton
+              disabled={actionId === 'generate'}
+              icon="sparkles-outline"
+              label={actionId === 'generate' ? 'Rebuilding with AI…' : 'Rebuild cards with AI'}
+              variant="secondary"
+              onPress={() => void runGeneration(true)}
+            />
+          ) : null}
         </View>
       ) : null}
 
@@ -528,15 +537,6 @@ export default function SourceDetailScreen() {
           </View>
         </View>
         <View style={styles.manageActions}>
-          {source.sha256 !== 'built-in-curated-demo-v1' && source.sourceCardCount > 0 ? (
-            <AppButton
-              disabled={actionId === 'generate'}
-              icon="sparkles-outline"
-              label={actionId === 'generate' ? 'Rebuilding…' : 'Rebuild cards with AI'}
-              variant="secondary"
-              onPress={() => void runGeneration(true)}
-            />
-          ) : null}
           <AppButton
             disabled={actionId === 'archive'}
             icon="archive-outline"

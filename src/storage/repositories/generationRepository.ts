@@ -763,7 +763,7 @@ async function generateDraftsForSourceInternal(
           source.title,
           localBaseline || !conceptTargets.length ? undefined : [...selectedTargetIds],
           localBaseline || !conceptTargets.length ? undefined : selectedSegmentIds,
-          !localBaseline && candidateIds.length >= 3,
+          !localBaseline && (Boolean(options?.force) || candidateIds.length >= 3),
         );
       }
       for (const candidateId of candidateIds) {

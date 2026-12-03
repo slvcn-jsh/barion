@@ -99,6 +99,35 @@ export async function getDeck(deckId: string) {
   };
 }
 
+export async function getLinkedSourceForDeck(
+  deckId: string,
+): Promise<{ id: string; title: string; sha256: string } | null> {
+  const db = await getDatabase();
+  const direct = await db.getFirstAsync<{ id: string; title: string; sha256: string }>(
+    `SELECT id, title, sha256
+     FROM sources
+     WHERE default_deck_id = ? AND deleted_at IS NULL AND archived_at IS NULL
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    deckId,
+  );
+  if (direct) return direct;
+
+  const fromNotes = await db.getFirstAsync<{ id: string; title: string; sha256: string }>(
+    `SELECT sources.id, sources.title, sources.sha256
+     FROM notes
+     JOIN sources ON sources.id = notes.source_id
+     WHERE notes.deck_id = ?
+       AND notes.deleted_at IS NULL
+       AND sources.deleted_at IS NULL
+       AND sources.archived_at IS NULL
+     ORDER BY sources.created_at DESC
+     LIMIT 1`,
+    deckId,
+  );
+  return fromNotes ?? null;
+}
+
 
 export async function searchCards(query: string): Promise<StudyCard[]> {
   const db = await getDatabase();

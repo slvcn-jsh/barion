@@ -126,4 +126,32 @@ describe('gateway card quality', () => {
     expect(score).toBeGreaterThanOrEqual(0.82);
     expect(describeGatewayCardQuality(clozeCandidate, score)).not.toContain('card type is unsupported');
   });
+
+  it('rewards crisp short Quizlet answers and longer grounded evidence spans', () => {
+    const crispCard: GroundedCardCandidate = {
+      segmentId: 'seg-crisp-1',
+      locator: 'Toxicology · Page 2',
+      cardType: 'treatment-reasoning',
+      learningObjective: 'Identify the specific antidote for acute opioid overdose.',
+      question: 'Which medication is the competitive antagonist used to reverse acute opioid overdose?',
+      answer: 'Answer: Naloxone.',
+      evidenceText: `${'Naloxone is a competitive opioid receptor antagonist used to reverse respiratory depression in acute opioid overdose. '.repeat(5).trim()}`.slice(0, 640),
+    };
+
+    const score = evaluateGatewayCardQuality(crispCard);
+    expect(score).toBeGreaterThanOrEqual(0.82);
+  });
+
+  it('penalizes self-answering questions that give away the core answer verbatim', () => {
+    const leakyCard: GroundedCardCandidate = {
+      ...strongCard,
+      question: 'Why does metformin cause lactic acidosis in severe renal failure?',
+      answer: 'Answer: Metformin causes lactic acidosis in severe renal failure.\nWhy it matters: Accumulation impairs lactate clearance.\nStudy note: Check eGFR before starting metformin.',
+      evidenceText: 'Metformin causes lactic acidosis in severe renal failure because reduced renal clearance leads to drug accumulation.',
+    };
+
+    const score = evaluateGatewayCardQuality(leakyCard);
+    expect(score).toBeLessThan(0.82);
+    expect(describeGatewayCardQuality(leakyCard, score)).toContain('question gives away the core answer');
+  });
 });
