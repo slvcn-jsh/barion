@@ -196,7 +196,7 @@ export async function sendBariChatMessageStream(
       || error.code === 'rate_limited'
       || error.code === 'quota_exhausted'
       || error.code === 'billing_required'
-      || !error.recoverable
+      || error.code === 'safety_refusal'
     );
     if (!receivedDelta && !abortController.signal.aborted && !isNonTransientAuthOrQuota) {
       return await sendBariChatMessage(payload, options);

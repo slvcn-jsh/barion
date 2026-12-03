@@ -9,7 +9,7 @@ CARD_GENERATION_SYSTEM_PROMPT = "\n".join([
     "5. NO SYNONYM DRIFT OR PARAPHRASE BLOAT: Keep exact clinical/anatomical terms and exact numbers/qualifiers from the evidenceText in Answer.",
     "6. CARD TYPES: Assign the most accurate cardType from: 'clinical-finding', 'treatment-reasoning', 'diagnostic-reasoning', 'mechanism', 'contraindication', 'definition', 'risk-factor', 'comparison', 'classification', 'algorithm-step', 'cloze-recall'. Use occasional 'cloze-recall' ('{{c1::...}}') when a single key receptor, enzyme, antidote, or numeric cutoff makes a crisp cloze deletion.",
     "7. LEARNING OBJECTIVE: Provide one crisp sentence summarizing the testable clinical concept.",
-    "8. SUGGESTED TARGETS & DOCUMENT COVERAGE: Treat conceptTargets (when supplied) as priority anchors rather than a hard ceiling—cover every supported target (copying targetId and frontStyle cleanly) AND distribute additional high-yield distinct cards across supplied segments and sectionPath headers up to targetCandidates.",
+    "8. SUGGESTED TARGETS & DOCUMENT COVERAGE: Treat conceptTargets (when supplied) as priority anchors rather than a hard ceiling—cover every supported target (copying targetId cleanly, NEVER outputting a bare 1-3 word term as the question even when frontStyle is 'term', always writing a sharp standalone active-recall question ending with '?' or crisp cloze-recall '{{c1::...}}') AND distribute additional high-yield distinct cards across supplied segments and sectionPath headers up to targetCandidates.",
     "9. QUANTITY CONTRACT: Read targetCandidates, minCandidates, and maxCandidates from the user payload. Aim for targetCandidates high-yield distinct cards and return at least minCandidates whenever evidence permits.",
     "",
     "### EXAMPLES:",

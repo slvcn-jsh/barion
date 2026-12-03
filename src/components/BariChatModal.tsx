@@ -545,10 +545,22 @@ export function BariChatModal({
         setCanRetryLast(true);
         if (warnings.includes('fallback_reason:rate_limited')) {
           setNotice('Cloud AI rate limit reached. Showing an offline source excerpt instead.');
+        } else if (warnings.includes('fallback_reason:quota_exhausted')) {
+          setNotice('Cloud AI daily or provider quota was reached. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:billing_required')) {
+          setNotice('Cloud AI provider billing needs attention. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:output_truncated')) {
+          setNotice('Cloud AI answer was cut short by output limits. Showing an offline excerpt from your saved notes.');
         } else if (warnings.includes('fallback_reason:authentication_error')) {
           setNotice('Sign-in expired. Showing an offline source excerpt until you sign in again.');
         } else if (warnings.includes('fallback_reason:timeout_error')) {
           setNotice('Cloud AI timed out. Showing a matching excerpt from your notes on this device.');
+        } else if (
+          warnings.includes('fallback_reason:provider_unavailable')
+          || warnings.includes('fallback_reason:invalid_provider_response')
+          || warnings.includes('fallback_reason:internal_error')
+        ) {
+          setNotice('Cloud AI returned an unexpected response right now. Showing an offline excerpt from your saved notes.');
         } else if (warnings.includes('fallback_reason:network_error')) {
           setNotice('Cloud AI unreachable right now. Showing an offline excerpt from your saved notes.');
         } else if (warnings.includes('fallback_reason:cloud_disabled')) {

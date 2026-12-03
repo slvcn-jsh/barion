@@ -509,4 +509,51 @@ describe('Bari Chat Client', () => {
     expect(calls).toBe(2);
     expect(result.message).toBe('Recovered on retry.');
   });
+
+  it('falls back to POST /v1/bari/chat when SSE stream emits non-recoverable internal_error before deltas', async () => {
+    const requestedUrls: string[] = [];
+    const encoder = new TextEncoder();
+    const sseBody = [
+      'event: meta\ndata: {"requestId":"req-stream-err","evidence":[],"mode":"explain"}\n\n',
+      'event: error\ndata: {"code":"internal_error","message":"AI service could not complete this request.","recoverable":false}\n\n',
+    ].join('');
+
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/v1/bari/chat/stream')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream' }),
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sseBody));
+              controller.close();
+            },
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message: 'Recovered via non-streaming endpoint.',
+          citations: [],
+          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-recover-sse' },
+        }),
+      } as unknown as Response;
+    };
+
+    const result = await sendBariChatMessageStream(
+      { message: 'Explain furosemide.', mode: 'explain', evidence: [] },
+      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+    );
+
+    expect(requestedUrls).toEqual([
+      'http://gateway.test/v1/bari/chat/stream',
+      'http://gateway.test/v1/bari/chat',
+    ]);
+    expect(result.message).toBe('Recovered via non-streaming endpoint.');
+  });
 });

@@ -395,9 +395,14 @@ class GeminiGenerationProvider:
 
         generation_config: dict[str, Any] = {
             "temperature": self._temperature,
-            "maxOutputTokens": self.max_output_tokens or 2048,
+            "maxOutputTokens": self.max_output_tokens or 4096,
         }
-        thinking = _thinking_config(self.model, self._thinking_level)
+        is_gemini_25 = "gemini-2.5" in (self.model or "").strip().lower()
+        thinking = (
+            {"thinkingBudget": 0}
+            if request.mode != "source-strict" and is_gemini_25
+            else _thinking_config(self.model, self._thinking_level)
+        )
         if thinking is not None:
             generation_config["thinkingConfig"] = thinking
         system_prompt = BARI_CHAT_SYSTEM_PROMPT if request.mode == "source-strict" else BARI_EXPLAIN_CHAT_SYSTEM_PROMPT
@@ -549,14 +554,14 @@ class GeminiGenerationProvider:
                         last_usage = chunk_payload["usageMetadata"]
                     try:
                         _raise_for_generation_stop(chunk_payload, response, started, 1)
-                        delta_text = _response_text(chunk_payload)
+                        delta_text = _stream_delta_text(chunk_payload)
                     except (ValueError, KeyError, TypeError):
                         delta_text = ""
                     if delta_text:
                         accumulated_text.append(delta_text)
                         yield {"type": "delta", "text": delta_text}
 
-                if not accumulated_text:
+                if not "".join(accumulated_text).strip():
                     raise GatewayError(
                         "invalid_provider_response",
                         "Chat provider returned empty stream response.",
@@ -684,10 +689,28 @@ def _response_text(payload: dict[str, Any]) -> str:
     if not isinstance(candidates, list) or not candidates:
         raise KeyError("candidates")
     parts = candidates[0].get("content", {}).get("parts", [])
-    text = "".join(part.get("text", "") for part in parts if isinstance(part, dict)).strip()
+    text = "".join(
+        part.get("text", "")
+        for part in parts
+        if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought")
+    ).strip()
     if not text:
         raise KeyError("text")
     return text
+
+
+def _stream_delta_text(payload: dict[str, Any]) -> str:
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts", [])
+    if not isinstance(parts, list):
+        return ""
+    return "".join(
+        part.get("text", "")
+        for part in parts
+        if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought")
+    )
 
 
 def _provider_usage(payload: dict[str, Any]) -> ProviderUsage:
@@ -722,7 +745,7 @@ def _generation_response_diagnostics(
 def _provider_http_error(response: httpx.Response, started: float, attempt: int) -> GatewayError:
     status = response.status_code
     diagnostics = _response_diagnostics(response, started, attempt)
-    raw = _raw_error(response)
+    raw = _raw_error(response) if response.status_code >= 400 else {}
     rpc_status = str(raw.get("status", raw.get("code", ""))).upper()
     message = str(raw.get("message", "")).lower()
     reasons = _error_reasons(raw)
@@ -787,7 +810,7 @@ def _provider_http_error(response: httpx.Response, started: float, attempt: int)
 def _raw_error(response: httpx.Response) -> dict[str, Any]:
     try:
         payload = response.json()
-    except ValueError:
+    except (ValueError, httpx.StreamError):
         return {}
     return payload["error"] if isinstance(payload, dict) and isinstance(payload.get("error"), dict) else {}
 
@@ -821,21 +844,26 @@ def _raise_for_generation_stop(payload: object, response: httpx.Response, starte
     candidates = payload.get("candidates")
     first = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
     finish = first.get("finishReason")
+    safety = {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT"}
+    is_max_tokens = finish in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS"}
+    is_safety = finish in safety or bool(block and block != "BLOCK_REASON_UNSPECIFIED")
+    is_unexpected_finish = bool(finish and finish not in {"STOP", "FINISH_REASON_UNSPECIFIED"})
+    if not (is_max_tokens or is_safety or is_unexpected_finish):
+        return
+
     diagnostics = _response_diagnostics(response, started, attempt)
     if isinstance(finish, str):
         diagnostics["finishReason"] = finish[:80]
     if isinstance(block, str):
         diagnostics["blockReason"] = block[:80]
-    if finish in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS"}:
+    if is_max_tokens:
         raise GatewayError("provider_output_truncated", "Provider output reached its token limit. Reduce the batch or review the output budget.",
                             502, False, "gemini", diagnostics)
-    safety = {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT"}
-    if finish in safety or (block and block != "BLOCK_REASON_UNSPECIFIED"):
+    if is_safety:
         raise GatewayError("provider_safety_refusal", "Provider declined this content. Review the source and request.",
                             422, False, "gemini", diagnostics)
-    if finish and finish not in {"STOP", "FINISH_REASON_UNSPECIFIED"}:
-        raise GatewayError("invalid_provider_response", "Provider stopped without a complete supported answer.",
-                            502, False, "gemini", diagnostics)
+    raise GatewayError("invalid_provider_response", "Provider stopped without a complete supported answer.",
+                        502, False, "gemini", diagnostics)
 
 
 def _add_retry_diagnostics(
@@ -941,7 +969,7 @@ def _response_diagnostics(response: httpx.Response, started: float, attempt: int
         "providerStatus": response.status_code,
         "requestId": logical_request_id(),
     }
-    raw = _raw_error(response)
+    raw = _raw_error(response) if response.status_code >= 400 else {}
     status = raw.get("status")
     if isinstance(status, str) and re.fullmatch(r"[A-Za-z_]{1,80}", status):
         diagnostics["providerErrorStatus"] = status
@@ -962,8 +990,11 @@ def _response_diagnostics(response: httpx.Response, started: float, attempt: int
 def _safe_error_payload(response: httpx.Response) -> dict[str, Any] | None:
     try:
         payload = response.json()
-    except ValueError:
-        text = _sanitize_text(response.text)
+    except (ValueError, httpx.StreamError):
+        try:
+            text = _sanitize_text(response.text)
+        except httpx.StreamError:
+            return None
         return {"message": text} if text else None
 
     raw_error = payload.get("error") if isinstance(payload, dict) else None

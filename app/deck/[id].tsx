@@ -16,16 +16,19 @@ import { StructuredAnswer } from '@/components/StructuredAnswer';
 import { SourceProvenance } from '@/components/SourceProvenance';
 import type { DeckSummary, SourceSegment, StudyCard } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
+import { cloudTransmissionAllowed } from '@/privacy/preferences';
 import {
   archiveDeck,
   copyDeck,
   deleteCardsToTrash,
   deleteDeckToTrash,
+  enhanceDraftsForSource,
   exportDeckToCsv,
   getCardDeletionImpact,
   getDashboard,
   getDeck,
   getDeckDeletionImpact,
+  getLinkedSourceForDeck,
   getSourceSegmentsForDeck,
   getTagsForCards,
   markCardNeedsSourceReview,
@@ -49,6 +52,8 @@ export default function DeckScreen() {
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [rebuildingAi, setRebuildingAi] = useState(false);
+  const [linkedSource, setLinkedSource] = useState<{ id: string; title: string; sha256: string } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [editPrompt, setEditPrompt] = useState('');
@@ -77,13 +82,18 @@ export default function DeckScreen() {
     try {
       if (!params.id) { if (focused.current) setDeck(null); return; }
       await initializeDatabase();
-      const [result, dashboard] = await Promise.all([getDeck(params.id), getDashboard()]);
+      const [result, dashboard, nextSource] = await Promise.all([
+        getDeck(params.id),
+        getDashboard(),
+        getLinkedSourceForDeck(params.id),
+      ]);
       const nextTags = await getTagsForCards(result.cards.map((card) => card.id));
       if (focused.current && version === loadVersion.current) {
         setDeck(result.deck);
         setCards(result.cards);
         setTagsByCard(nextTags);
         setAllDecks(dashboard.decks);
+        setLinkedSource(nextSource);
         setLoadError(null);
       }
     } catch { if (focused.current && version === loadVersion.current) setLoadError('This deck could not be loaded. Your saved cards remain unchanged.'); }
@@ -146,6 +156,31 @@ export default function DeckScreen() {
     } finally {
       actionLock.current = false;
       setBusy(false);
+    }
+  }
+
+  async function rebuildDeckWithAi() {
+    if (!linkedSource || rebuildingAi || actionLock.current) return;
+    actionLock.current = true;
+    setRebuildingAi(true);
+    try {
+      if (!await cloudTransmissionAllowed()) {
+        Alert.alert('Cloud AI is off', 'Turn on Cloud AI in Privacy & AI settings before rebuilding cards with AI.');
+        return;
+      }
+      const count = await enhanceDraftsForSource(linkedSource.id, { force: true });
+      await refresh();
+      Alert.alert(
+        'Smart AI rebuild finished',
+        count > 0
+          ? `Published ${count} fresh AI cards for ${linkedSource.title}.`
+          : 'Rebuild finished. Open source to review held drafts.',
+      );
+    } catch (error) {
+      Alert.alert('Rebuild did not finish', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      actionLock.current = false;
+      setRebuildingAi(false);
     }
   }
 
@@ -421,6 +456,23 @@ export default function DeckScreen() {
           variant="secondary"
           onPress={() => void openBariChat()}
         />
+        {linkedSource && linkedSource.sha256 !== 'built-in-curated-demo-v1' ? (
+          <>
+            <AppButton
+              disabled={busy || rebuildingAi}
+              label={rebuildingAi ? 'Rebuilding with AI…' : 'Rebuild cards with AI'}
+              icon="sparkles-outline"
+              variant="secondary"
+              onPress={() => void rebuildDeckWithAi()}
+            />
+            <AppButton
+              label="Open source"
+              icon="document-text-outline"
+              variant="secondary"
+              onPress={() => router.push({ pathname: '/source/[id]', params: { id: linkedSource.id } })}
+            />
+          </>
+        ) : null}
         <AppButton
           label="Test This Set"
           icon="school-outline"

@@ -628,6 +628,9 @@ async def test_gemini_chat_payload_uses_flat_strict_schema_and_explain_prompt():
     assert "$defs" not in strict_schema_json
     assert "$ref" not in strict_schema_json
     assert captured_bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 1024}
+    assert captured_bodies[0]["generationConfig"]["maxOutputTokens"] == 4096
+    assert captured_bodies[1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert captured_bodies[1]["generationConfig"]["maxOutputTokens"] == 4096
     assert "AI study tutor" in captured_bodies[1]["systemInstruction"]["parts"][0]["text"]
 
 
@@ -658,3 +661,80 @@ async def test_failover_cascades_on_provider_rejected_request_400():
     assert res.model_id == "gemini-3.5-flash-lite"
     assert res.diagnostics["fallbackUsed"] is True
     assert res.diagnostics["fallbackReason"] == "provider_rejected_request"
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_bari_chat_skips_thought_parts_and_avoids_response_not_read():
+    class _SseByteStream(httpx.AsyncByteStream):
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self._chunks:
+                yield chunk
+
+    sse_chunks = [
+        b'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"Internal reasoning tokens"}]}}]}\n\n',
+        b'data: {"candidates":[{"content":{"parts":[{"text":"Metformin "}]}}]}\n\n',
+        b'data: {"candidates":[{"content":{"parts":[{"text":"reduces glucose."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":5}}\n\n',
+    ]
+
+    def respond(_request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_SseByteStream(sse_chunks))
+
+    events = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "gemini-2.5-flash", 5.0, client, temperature=0.7)
+        async for event in provider.stream_bari_chat(
+            BariChatRequest(message="How does metformin work?", mode="explain", evidence=[EVIDENCE]),
+            [],
+        ):
+            events.append(event)
+
+    deltas = [event["text"] for event in events if event.get("type") == "delta"]
+    assert "".join(deltas) == "Metformin reduces glucose."
+    assert all("Internal reasoning" not in delta for delta in deltas)
+    done = next(event for event in events if event.get("type") == "done")
+    assert done["model"] == "gemini-2.5-flash"
+    assert done["usage"].outputTokens == 5
+
+
+@pytest.mark.asyncio
+async def test_gemini_generate_cards_ignores_thought_parts():
+    card_payload = {
+        "candidates": [
+            {
+                "segmentId": EVIDENCE.segmentId,
+                "cardType": "mechanism",
+                "learningObjective": "Explain how metformin lowers blood glucose.",
+                "question": "How does metformin lower hepatic glucose output?",
+                "answer": "Answer: Metformin reduces hepatic glucose production.",
+                "evidenceText": EVIDENCE.text,
+            }
+        ]
+    }
+
+    def respond(_request):
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "Let me analyze the best card candidate first."},
+                                {"text": json.dumps(card_payload)},
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "gemini-2.5-flash", 5.0, client, thinking_level="medium")
+        result = await provider.generate_cards(generation_request())
+
+    assert len(result.output.candidates) == 1
+    assert result.output.candidates[0].question == "How does metformin lower hepatic glucose output?"
