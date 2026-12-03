@@ -39,7 +39,32 @@ type ConceptEntry = {
 const MAX_CONCEPTS = 20;
 const CRITICAL_SIGNALS = ['contraindicated','contraindication','fatal','toxicity','overdose','emergency','anaphylaxis','life-threatening','do not','never','avoid','black box'];
 const HIGH_SIGNALS = ['diagnosis','diagnostic criteria','treatment','management','first-line','hallmark','mechanism','pathophysiology','risk factor','side effect','adverse','indication','nursing action','priority'];
-const MEDICAL_TERMS = ['aldosterone','anhedonia','antipsychotic','benzodiazepine','beta blocker','bipolar','clozapine','cortisol','delirium','delusion','dementia','depression','diabetes','dopamine','dyskinesia','epinephrine','extrapyramidal','flumazenil','glucose','hallucination','hypertension','hyperthyroidism','hypothyroidism','insulin','lithium','mania','metformin','naloxone','neuroleptic','norepinephrine','olanzapine','pcos','quetiapine','risperidone','schizoaffective','schizophrenia','serotonin','tardive dyskinesia','thyroid','warfarin','contraception','contraceptive','abstinence','sterilization','vasectomy','ligation','progestin','estrogen','hormonal','barrier','condom','spermicide','iud','nexplanon','ovulation','pregnancy','fertilization'];
+const MEDICAL_TERMS = [
+  'ace inhibitor', 'aldosterone', 'amiodarone', 'anaphylaxis', 'angiotensin', 'anhedonia', 'anticoagulant',
+  'antipsychotic', 'aortic stenosis', 'arrhythmia', 'aspirin', 'asthma', 'atrial fibrillation', 'atropine',
+  'benzodiazepine', 'beta blocker', 'bicarbonate', 'bipolar', 'bradycardia', 'calcium channel blocker',
+  'carbamazepine', 'cardiomyopathy', 'celiac', 'cholecystitis', 'cirrhosis', 'ckd', 'clopidogrel', 'clozapine',
+  'copd', 'cortisol', 'creatinine', 'crohn', 'cushing', 'deep vein thrombosis', 'delirium', 'delusion',
+  'dementia', 'depression', 'diabetes', 'diabetic ketoacidosis', 'digoxin', 'diuretic', 'dka', 'dopamine',
+  'dyskinesia', 'egfr', 'embolism', 'encephalopathy', 'endocarditis', 'epinephrine', 'extrapyramidal',
+  'flumazenil', 'furosemide', 'gastroesophageal', 'glaucoma', 'glomerulonephritis', 'glucagon', 'glucose',
+  'graves', 'guillain barre', 'hallucination', 'heart failure', 'hematuria', 'hemoglobin', 'heparin',
+  'hepatitis', 'hypercalcemia', 'hyperkalemia', 'hyperlipidemia', 'hypernatremia', 'hypertension',
+  'hyperthyroidism', 'hypocalcemia', 'hypoglycemia', 'hypokalemia', 'hyponatremia', 'hypotension',
+  'hypothyroidism', 'hypoxia', 'immunoglobulin', 'infarction', 'insulin', 'ischemia', 'isoniazid', 'ketoacidosis',
+  'lactate', 'levodopa', 'levothyroxine', 'lithium', 'loop diuretic', 'lupus', 'mania', 'meningitis',
+  'metabolic acidosis', 'metabolic alkalosis', 'metformin', 'methotrexate', 'myasthenia gravis', 'myocardial',
+  'naloxone', 'nephritis', 'nephrotic', 'neuroleptic', 'neutropenia', 'norepinephrine', 'nsaid', 'olanzapine',
+  'osteoporosis', 'pancreatitis', 'parkinson', 'pcos', 'peptic ulcer', 'pericarditis', 'phenytoin', 'pneumonia',
+  'pneumothorax', 'potassium', 'preeclampsia', 'prednisone', 'pulmonary edema', 'pulmonary embolism',
+  'quetiapine', 'respiratory acidosis', 'respiratory alkalosis', 'rheumatoid', 'rifampin', 'risperidone',
+  'schizoaffective', 'schizophrenia', 'seizure', 'sepsis', 'serotonin', 'shock', 'sickle cell', 'spironolactone',
+  'statin', 'stroke', 'tachycardia', 'tardive dyskinesia', 'thiazide', 'thrombocytopenia', 'thrombosis',
+  'thyroid', 'troponin', 'ulcerative colitis', 'uremia', 'valproate', 'vancomycin', 'vasopressin', 'warfarin',
+  'contraception', 'contraceptive', 'abstinence', 'sterilization', 'vasectomy', 'ligation', 'progestin',
+  'estrogen', 'hormonal', 'barrier', 'condom', 'spermicide', 'iud', 'nexplanon', 'ovulation', 'pregnancy',
+  'fertilization',
+];
 const DEFINITION_PATTERN = /^(.{3,90}?)\s+(?:is|are|refers to|means|is defined as|are defined as)\s+(.{12,240})$/i;
 const CRITERIA_PATTERN = /^(?:diagnostic criteria for\s+)?(.{3,90}?)\s+(?:include|includes|require|requires)\s+(.{12,240})$/i;
 const COLON_PATTERN = /^([^:]{3,80}):\s*(.{12,240})$/;
@@ -178,6 +203,15 @@ function extractLineTargets(segment: ParsedSegment): ExtractedTarget[] {
   const targets: ExtractedTarget[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const raw = lines[index];
+    const dashBullet = raw.match(/^[•▪*-]\s+([^:–—-]{3,70}?)\s+[–—-]\s+(.{12,240})$/);
+    if (dashBullet) {
+      const dashTerm = cleanTerm(dashBullet[1]);
+      const dashDetail = cleanSentence(dashBullet[2]);
+      if (isUsefulTerm(dashTerm) && isUsefulDetail(dashDetail)) {
+        targets.push({ term: dashTerm, detail: dashDetail, sourceText: raw, targetType: 'named-concept', frontStyle: 'term' });
+      }
+      continue;
+    }
     const bullet = raw.match(/^[•▪*-]\s+(.{3,90}?)(?:\s*\*)?$/);
     const colon = raw.match(/^([^:]{3,80}):\s*(.*)$/);
     const label = cleanTerm((bullet?.[1] ?? colon?.[1] ?? '').replace(/\s*\*$/, ''));

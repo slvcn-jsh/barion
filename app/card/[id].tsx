@@ -1,15 +1,19 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { retrieveRelevantSegmentsForQuery } from '@/ai/bariChat';
+import type { BariChatSourceSegment } from '@/ai/types';
 import { AppButton } from '@/components/AppButton';
+import { BariChatModal } from '@/components/BariChatModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
-import type { DeckSummary } from '@/domain/types';
+import type { DeckSummary, SourceSegment } from '@/domain/types';
 import { initializeDatabase } from '@/storage/database';
 import {
   getCardHistory,
   getDashboard,
+  getSourceSegmentsForDeck,
   moveCardsToDeck,
   normalizeTag,
   restoreCardRevision,
@@ -31,6 +35,41 @@ export default function CardHistoryScreen() {
   const [tagInput, setTagInput] = useState('');
   const [moveTarget, setMoveTarget] = useState<DeckSummary | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<CardRevisionEntry | null>(null);
+  const [bariChatOpen, setBariChatOpen] = useState(false);
+  const deckSegmentsCache = useRef<{ deckId: string; segments: SourceSegment[] } | null>(null);
+
+  const cardEvidence = useMemo<BariChatSourceSegment[]>(() => {
+    if (!detail) return [];
+    const text = `Question: ${detail.card.prompt}\nAnswer: ${detail.card.answer}`.trim();
+    if (!text) return [];
+    return [{
+      segmentId: `card-${detail.card.id}`,
+      locator: detail.card.deckTitle || 'Card Context',
+      sectionPath: 'Current Card',
+      text,
+    }];
+  }, [detail]);
+
+  const resolveCardEvidence = useCallback(async (query: string) => {
+    if (!detail) return [];
+    let segments: SourceSegment[] = [];
+    if (deckSegmentsCache.current?.deckId === detail.card.deckId) {
+      segments = deckSegmentsCache.current.segments;
+    } else {
+      segments = await getSourceSegmentsForDeck(detail.card.deckId);
+      deckSegmentsCache.current = { deckId: detail.card.deckId, segments };
+    }
+    const relevant = retrieveRelevantSegmentsForQuery(segments, query, 6);
+    const seen = new Set<string>();
+    const combined: BariChatSourceSegment[] = [];
+    for (const item of [...cardEvidence, ...relevant]) {
+      if (!item.segmentId || seen.has(item.segmentId)) continue;
+      seen.add(item.segmentId);
+      combined.push(item);
+      if (combined.length >= 8) break;
+    }
+    return combined;
+  }, [detail, cardEvidence]);
 
   const refresh = useCallback(async () => {
     const version = ++loadVersion.current;
@@ -113,6 +152,12 @@ export default function CardHistoryScreen() {
           <Text accessibilityRole="header" style={styles.title}>{detail.card.prompt}</Text>
           <Text style={styles.body}>{detail.card.answer}</Text>
           <View style={styles.actions}>
+            <AppButton
+              icon="chatbubbles-outline"
+              label="Ask Bari"
+              variant="secondary"
+              onPress={() => setBariChatOpen(true)}
+            />
             <AppButton
               icon="arrow-back"
               label="Back to deck"
@@ -263,6 +308,16 @@ export default function CardHistoryScreen() {
         onConfirm={() => {
           if (restoreTarget) void runAction(() => restoreCardRevision(detail.card.id, restoreTarget.id));
         }}
+      />
+
+      <BariChatModal
+        visible={bariChatOpen}
+        onClose={() => setBariChatOpen(false)}
+        contextType="card"
+        contextId={detail.card.id}
+        contextTitle={detail.card.prompt}
+        evidence={cardEvidence}
+        resolveEvidence={resolveCardEvidence}
       />
     </>
   );

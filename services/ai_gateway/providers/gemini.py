@@ -345,12 +345,6 @@ class GeminiGenerationProvider:
         if evidence_context:
             user_prompt = f"{evidence_context}\n\n{user_prompt}"
 
-        # Build conversation contents with history
-        contents = []
-        for msg in conversation_history:
-            contents.append({"role": msg["role"], "parts": [{"text": msg["content"]}]})
-        contents.append({"role": "user", "parts": [{"text": user_prompt}]})
-
         generation_config = {
             "temperature": self._temperature,
             "thinkingConfig": {"thinkingLevel": self._thinking_level},
@@ -379,8 +373,9 @@ class GeminiGenerationProvider:
                 f"SOURCE_CONTENT_BEGIN\n{segment.text}\nSOURCE_CONTENT_END"
                 for segment in request.evidence
             )
-            contents[-1] = {"role": "user", "parts": [{"text":
-                f"{user_prompt_segments}\n\nQuestion: {request.message}"}]}
+            user_prompt = f"{user_prompt_segments}\n\nQuestion: {request.message}"
+
+        contents = _normalize_chat_contents(conversation_history, user_prompt)
 
         started = monotonic()
         response, attempt, retry_history = await self._post_with_retry(
@@ -904,3 +899,34 @@ def _sanitize_text(value: object) -> str | None:
 
 def _non_negative_int(value: object) -> int | None:
     return value if isinstance(value, int) and value >= 0 else None
+
+
+def _normalize_chat_contents(
+    conversation_history: list[dict[str, str]],
+    current_user_prompt: str,
+) -> list[dict[str, object]]:
+    """Build strictly alternating user/model turns ending with the current prompt."""
+    normalized: list[tuple[str, str]] = []
+    for msg in conversation_history:
+        text = (msg.get("content") or "").strip()
+        if not text:
+            continue
+        role = "user" if msg.get("role") == "user" else "model"
+        if not normalized and role == "model":
+            continue
+        if normalized and normalized[-1][0] == role:
+            normalized[-1] = (role, f"{normalized[-1][1]}\n\n{text}")
+        else:
+            normalized.append((role, text))
+
+    prompt = current_user_prompt.strip() or current_user_prompt
+    if normalized and normalized[-1][0] == "user":
+        prev_text = normalized[-1][1]
+        if prev_text == prompt:
+            normalized[-1] = ("user", prompt)
+        else:
+            normalized[-1] = ("user", f"{prev_text}\n\n{prompt}")
+    else:
+        normalized.append(("user", prompt))
+
+    return [{"role": role, "parts": [{"text": text}]} for role, text in normalized]

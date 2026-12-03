@@ -127,6 +127,51 @@ const BARI_STATE_MESSAGE: Record<Bari3DState, string> = {
   error: 'Bari hit a problem. Your chat and notes remain safe.',
 };
 
+function renderMarkdownInline(line: string, keyPrefix: string) {
+  const parts = line.split(/(\*\*[^*\n]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <Text key={`${keyPrefix}-b-${idx}`} style={{ fontFamily: fonts.bold }}>
+          {part.slice(2, -2)}
+        </Text>
+      );
+    }
+    return part;
+  });
+}
+
+function FormattedMessageText({
+  text,
+  style,
+}: {
+  text: string;
+  style: object[];
+}) {
+  const hasFormatting = text.includes('**') || /(?:^|\n)[ \t]*[-*][ \t]+/.test(text);
+  if (!hasFormatting) {
+    return (
+      <Text selectable style={style}>
+        {text}
+      </Text>
+    );
+  }
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  return (
+    <Text selectable style={style}>
+      {lines.map((rawLine, lineIdx) => {
+        const formattedLine = rawLine.replace(/^[ \t]*[-*][ \t]+/, '• ');
+        return (
+          <React.Fragment key={`ln-${lineIdx}`}>
+            {lineIdx > 0 ? '\n' : null}
+            {renderMarkdownInline(formattedLine, `ln-${lineIdx}`)}
+          </React.Fragment>
+        );
+      })}
+    </Text>
+  );
+}
+
 const ChatMessageBubble = React.memo(function ChatMessageBubble({
   msg,
   expandedLocator,
@@ -138,6 +183,21 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
   onToggleCitation: (locator: string) => void;
   evidence: BariChatSourceSegment[];
 }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      const clipboard = (globalThis as { navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } } }).navigator?.clipboard;
+      if (clipboard?.writeText) {
+        await clipboard.writeText(msg.text);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+  }
+
   return (
     <View
       style={[
@@ -156,18 +216,27 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
               </Text>
             </View>
           ) : null}
+          {!msg.id.startsWith('msg-greeting') ? (
+            <Pressable
+              accessibilityLabel="Copy Bari reply"
+              accessibilityRole="button"
+              onPress={() => void handleCopy()}
+              style={styles.copyButton}
+            >
+              <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={13} color={colors.inkSoft} />
+              {copied ? <Text style={styles.copyLabel}>Copied</Text> : null}
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
-      <Text
-        selectable
+      <FormattedMessageText
+        text={msg.text}
         style={[
           styles.messageText,
           msg.role === 'user' ? styles.userMessageText : styles.bariMessageText,
         ]}
-      >
-        {msg.text}
-      </Text>
+      />
 
       {msg.citations && msg.citations.length > 0 ? (
         <View style={styles.citationsContainer}>
@@ -490,10 +559,18 @@ export function BariChatModal({
         return;
       }
       const message: ChatMessage = { id: createId('msg'), role: 'user', text, createdAt: new Date().toISOString(), saveState: 'saving' };
-      const history = messages
+      const rawHistory = messages
         .filter((item) => !item.id.startsWith('msg-greeting') && item.saveState !== 'failed')
-        .slice(-12)
-        .map((item) => ({ role: item.role, text: item.text }));
+        .slice(-12);
+      const history: { role: 'user' | 'bari'; text: string }[] = [];
+      for (const item of rawHistory) {
+        const last = history[history.length - 1];
+        if (last && last.role === item.role) {
+          last.text = `${last.text}\n\n${item.text}`;
+        } else {
+          history.push({ role: item.role, text: item.text });
+        }
+      }
       const answer = () => requestAnswer(conversationId, text, history, activeEvidence, version);
       pendingAnswers.current.set(message.id, answer);
       autoScroll.current = true; setMessages((previous) => [...previous, message]); setInput('');
@@ -1108,6 +1185,20 @@ const styles = StyleSheet.create({
   modePillTextActive: {
     color: colors.surface,
     fontFamily: fonts.semibold,
+  },
+  copyButton: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radii.sm,
+  },
+  copyLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 10,
+    color: colors.tealDark,
   },
   groundedFooter: {
     color: colors.muted,

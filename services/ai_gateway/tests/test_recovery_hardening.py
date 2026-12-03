@@ -398,3 +398,32 @@ async def test_bm25_uses_prior_user_turn_for_short_followup_and_matches_short_cl
         max_segments=1,
     )
     assert [seg.segmentId for seg in followup_ranked] == ["seg-mi"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_bari_chat_normalizes_consecutive_user_turns_into_alternating_contents():
+    captured = {}
+
+    def respond(request):
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Concise mechanism explanation."}]}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GeminiGenerationProvider("synthetic-key", "test-model", 2.0, client)
+        result = await provider.bari_chat(
+            BariChatRequest(message="Follow up question", mode="explain", evidence=[EVIDENCE]),
+            [
+                {"role": "model", "content": "Stray leading greeting"},
+                {"role": "user", "content": "First failed attempt"},
+                {"role": "user", "content": "Second question"},
+                {"role": "model", "content": "Prior model answer"},
+                {"role": "user", "content": "Cancelled turn"},
+            ],
+        )
+
+    assert result.message == "Concise mechanism explanation."
+    roles = [item["role"] for item in captured["payload"]["contents"]]
+    assert roles == ["user", "model", "user"]
+    assert "First failed attempt" in captured["payload"]["contents"][0]["parts"][0]["text"]
+    assert "Cancelled turn" in captured["payload"]["contents"][2]["parts"][0]["text"]
+    assert "Follow up question" in captured["payload"]["contents"][2]["parts"][0]["text"]

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections import OrderedDict
 import hashlib, json, re
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -7,7 +8,7 @@ from xml.etree import ElementTree as ET
 from ..models import RiskRoute, SourceVerificationContext, VerificationResult
 from ..network import AllowlistedHttpClient, SecureRetrievalError
 
-DAILYMED_ADAPTER_VERSION = "1.0.0"
+DAILYMED_ADAPTER_VERSION = "1.1.0"
 _HOST = "dailymed.nlm.nih.gov"
 _NS = {"v3": "urn:hl7-org:v3"}
 
@@ -17,12 +18,24 @@ class DailyMedAdapter:
     authority_type = "official_drug_label"
     authority_name = "NIH National Library of Medicine DailyMed"
 
-    def __init__(self, client: AllowlistedHttpClient | None = None, now=lambda: datetime.now(timezone.utc),
-                 clock=monotonic) -> None:
+    def __init__(
+        self,
+        client: AllowlistedHttpClient | None = None,
+        now=lambda: datetime.now(timezone.utc),
+        clock=monotonic,
+        *,
+        max_cache_entries: int = 128,
+        cache_ttl_seconds: float = 900.0,
+        negative_cache_ttl_seconds: float = 120.0,
+    ) -> None:
         self.client = client or AllowlistedHttpClient((_HOST,))
         self._owns_client = client is None
         self._now = now
         self._clock = clock
+        self._max_cache_entries = max(1, max_cache_entries)
+        self._cache_ttl_seconds = max(1.0, cache_ttl_seconds)
+        self._negative_cache_ttl_seconds = max(1.0, negative_cache_ttl_seconds)
+        self._label_cache: OrderedDict[str, tuple[float, dict[str, str] | None, list[tuple[str, str]]]] = OrderedDict()
 
     def close(self) -> None:
         if self._owns_client: self.client.close()
@@ -39,19 +52,43 @@ class DailyMedAdapter:
                      *, deadline: float | None = None) -> VerificationResult:
         retrieved = self._now()
         try:
-            query = quote(context.authorityQuery.strip(), safe="")
-            search_url = f"https://{_HOST}/dailymed/services/v2/spls.json?drug_name={query}&pagesize=20"
-            search = json.loads(self.client.get(search_url, timeout_seconds=self._remaining(deadline)).decode("utf-8"))
-            candidates = [item for item in search.get("data", []) if isinstance(item, dict)]
-            if not candidates:
-                return self._unavailable(claim_id, claim, route, context, cache_key, "No matching official label was found.")
-            label = candidates[0]
-            set_id = str(label["setid"])
-            label_url = f"https://{_HOST}/dailymed/services/v2/spls/{quote(set_id, safe='')}.xml"
-            location, evidence, score = _best_evidence(
-                claim,
-                _sections(ET.fromstring(self.client.get(label_url, timeout_seconds=self._remaining(deadline)))),
-            )
+            now_mono = self._clock()
+            for key, (expires_at, _, _) in list(self._label_cache.items()):
+                if expires_at <= now_mono:
+                    del self._label_cache[key]
+
+            raw_query = context.authorityQuery.strip()
+            norm_query = raw_query.lower()
+            cached_entry = self._label_cache.get(norm_query)
+            if cached_entry is not None:
+                self._label_cache.move_to_end(norm_query)
+                _, label_meta, sections = cached_entry
+                if label_meta is None:
+                    return self._unavailable(claim_id, claim, route, context, cache_key, "No matching official label was found.")
+            else:
+                query = quote(raw_query, safe="")
+                search_url = f"https://{_HOST}/dailymed/services/v2/spls.json?drug_name={query}&pagesize=20"
+                search = json.loads(self.client.get(search_url, timeout_seconds=self._remaining(deadline)).decode("utf-8"))
+                candidates = [item for item in search.get("data", []) if isinstance(item, dict)]
+                if not candidates:
+                    self._store_cache_entry(norm_query, self._clock() + self._negative_cache_ttl_seconds, None, [])
+                    return self._unavailable(claim_id, claim, route, context, cache_key, "No matching official label was found.")
+                label = next(
+                    (item for item in candidates if norm_query in str(item.get("title", "")).lower()),
+                    candidates[0],
+                )
+                set_id = str(label["setid"])
+                label_url = f"https://{_HOST}/dailymed/services/v2/spls/{quote(set_id, safe='')}.xml"
+                sections = _sections(ET.fromstring(self.client.get(label_url, timeout_seconds=self._remaining(deadline))))
+                label_meta = {
+                    "setid": set_id,
+                    "spl_version": str(label.get("spl_version", "")),
+                    "published_date": str(label.get("published_date", "")),
+                    "label_url": label_url,
+                }
+                self._store_cache_entry(norm_query, self._clock() + self._cache_ttl_seconds, label_meta, sections)
+
+            location, evidence, score = _best_evidence(claim, sections)
             if not evidence:
                 return self._unavailable(claim_id, claim, route, context, cache_key, "Official label contained no comparable text.")
             status, confidence, reason = _compare(claim, evidence)
@@ -59,9 +96,9 @@ class DailyMedAdapter:
                 claimId=claim_id, claimNormalized=_normalize(claim), verificationStatus=status,
                 triggerReason=route.reason, riskCategory=route.category,
                 authorityType=self.authority_type, authorityName=self.authority_name,
-                authorityDocumentId=set_id, authorityVersion=str(label.get("spl_version", "")),
-                authorityDate=str(label.get("published_date", "")), retrievedAt=retrieved.isoformat(),
-                evidenceText=evidence, evidenceLocation=location, evidenceUrl=label_url,
+                authorityDocumentId=label_meta["setid"], authorityVersion=label_meta["spl_version"],
+                authorityDate=label_meta["published_date"], retrievedAt=retrieved.isoformat(),
+                evidenceText=evidence, evidenceLocation=location, evidenceUrl=label_meta["label_url"],
                 evidenceHash=hashlib.sha256(evidence.encode()).hexdigest(), sourceClaim=context.sourceClaim,
                 sourceEvidence=context.sourceEvidence, sourceSupport=context.sourceSupport,
                 agreesWithSource=status in {"verified", "likely_correct"}, confidence=confidence,
@@ -71,6 +108,18 @@ class DailyMedAdapter:
             )
         except (SecureRetrievalError, ValueError, KeyError, TypeError, ET.ParseError, UnicodeDecodeError):
             return self._unavailable(claim_id, claim, route, context, cache_key, "Official authority was unavailable or malformed.")
+
+    def _store_cache_entry(
+        self,
+        key: str,
+        expires_at: float,
+        label_meta: dict[str, str] | None,
+        sections: list[tuple[str, str]],
+    ) -> None:
+        self._label_cache[key] = (expires_at, label_meta, sections)
+        self._label_cache.move_to_end(key)
+        while len(self._label_cache) > self._max_cache_entries:
+            self._label_cache.popitem(last=False)
 
     def _remaining(self, deadline: float | None) -> float | None:
         if deadline is None:

@@ -214,3 +214,27 @@ it('expands citation snippet independently per message without colliding on matc
   expect(screen.getByText('Quote A only.')).toBeTruthy();
   expect(screen.queryByText('Quote B only.')).toBeNull();
 });
+
+it('formats markdown bold lines cleanly and renders Copy Bari reply button', async () => {
+  mockSend.mockReset(); mockSave.mockReset(); mockSave.mockResolvedValue(undefined);
+  mockConversation.mockResolvedValue({
+    id: 'conv-md',
+    messages: [{
+      id: 'm-md',
+      role: 'bari',
+      text: '- **Mechanism**: Blocks NKCC2 in loop of Henle.',
+      citations: [],
+      evidence,
+      provenanceLabel: 'Cloud AI · Explain',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    }],
+    hasMore: false,
+  });
+
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="card" contextId="c1" evidence={evidence} />,
+  );
+  await waitFor(() => expect(screen.getByText('Mechanism')).toBeTruthy());
+  expect(screen.queryByText(/\*\*/)).toBeNull();
+  expect(screen.getByLabelText('Copy Bari reply')).toBeTruthy();
+});
