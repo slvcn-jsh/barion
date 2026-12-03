@@ -238,3 +238,24 @@ it('formats markdown bold lines cleanly and renders Copy Bari reply button', asy
   expect(screen.queryByText(/\*\*/)).toBeNull();
   expect(screen.getByLabelText('Copy Bari reply')).toBeTruthy();
 });
+
+it('shows Make card action on non-greeting Bari reply', async () => {
+  mockConversation.mockResolvedValue({
+    id: 'conv-card-action',
+    messages: [{
+      id: 'm-card-action',
+      role: 'bari',
+      text: 'Loop diuretics inhibit NKCC2 in the thick ascending limb of Henle.',
+      citations: [],
+      evidence,
+      provenanceLabel: 'Cloud AI · Explain',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    }],
+    hasMore: false,
+  });
+
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="card" contextId="c1" evidence={evidence} />,
+  );
+  await waitFor(() => expect(screen.getByLabelText('Create flashcard from Bari reply')).toBeTruthy());
+});

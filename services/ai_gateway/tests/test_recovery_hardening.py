@@ -427,3 +427,155 @@ async def test_gemini_bari_chat_normalizes_consecutive_user_turns_into_alternati
     assert "First failed attempt" in captured["payload"]["contents"][0]["parts"][0]["text"]
     assert "Cancelled turn" in captured["payload"]["contents"][2]["parts"][0]["text"]
     assert "Follow up question" in captured["payload"]["contents"][2]["parts"][0]["text"]
+
+
+def _parse_sse_frames(raw_text: str) -> list[tuple[str, dict]]:
+    frames: list[tuple[str, dict]] = []
+    for block in raw_text.replace("\r\n", "\n").split("\n\n"):
+        block = block.strip()
+        if not block:
+            continue
+        event_name = "message"
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines:
+            frames.append((event_name, json.loads("\n".join(data_lines))))
+    return frames
+
+
+def test_bari_chat_stream_sse_explain_and_strict_fail_closed():
+    from fastapi.testclient import TestClient
+    from services.ai_gateway.config import GatewaySettings
+    from services.ai_gateway.main import create_app
+
+    class _StreamingProvider(Provider):
+        async def stream_bari_chat(self, request, history):
+            self.calls += 1
+            yield {"type": "delta", "text": "Loop diuretics "}
+            yield {"type": "delta", "text": "inhibit NKCC2."}
+            yield {
+                "type": "done",
+                "result": BariChatResult(
+                    request_id=request.requestId or "fake-stream",
+                    message="Loop diuretics inhibit NKCC2.",
+                    usage=None,
+                    provider_id=self.id,
+                    model_id=self.model,
+                ),
+            }
+
+    provider = _StreamingProvider()
+    settings = GatewaySettings(
+        auth_mode="static",
+        auth_token="test-token",
+        supabase_issuer=None,
+        supabase_jwks_url=None,
+        jwt_audience="authenticated",
+        max_access_token_lifetime_seconds=3600,
+        allowed_origins=("https://barion.vercel.app",),
+        generation_provider="gemini",
+        generation_model="gemini-3.8-flash",
+        gemini_api_key=None,
+        provider_timeout_seconds=20,
+        provider_max_attempts=3,
+        provider_retry_base_delay_seconds=0.1,
+        provider_retry_max_delay_seconds=0.5,
+        max_request_bytes=200_000,
+        max_input_characters=50_000,
+        rate_limit_requests=20,
+        rate_limit_window_seconds=60,
+        daily_request_limit=20,
+    )
+    app = create_app(settings, GenerationOrchestrator(provider))
+    client = TestClient(app)
+
+    explain_resp = client.post(
+        "/v1/bari/chat/stream",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "requestId": "stream-explain-1",
+            "message": "How do loop diuretics work?",
+            "mode": "explain",
+            "evidence": [EVIDENCE.model_dump()],
+        },
+    )
+    assert explain_resp.status_code == 200
+    assert "text/event-stream" in explain_resp.headers["content-type"]
+    assert explain_resp.headers["cache-control"] == "no-store"
+    assert explain_resp.headers["x-accel-buffering"] == "no"
+
+    frames = _parse_sse_frames(explain_resp.text)
+    event_names = [name for name, _ in frames]
+    assert event_names == ["meta", "delta", "delta", "done"]
+    assert frames[1][1]["text"] == "Loop diuretics "
+    assert frames[2][1]["text"] == "inhibit NKCC2."
+    assert frames[3][1]["message"] == "Loop diuretics inhibit NKCC2."
+    assert provider.calls == 1
+
+    strict_resp = client.post(
+        "/v1/bari/chat/stream",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "requestId": "stream-strict-empty",
+            "message": "What is the contraindication?",
+            "mode": "source-strict",
+            "evidence": [],
+        },
+    )
+    assert strict_resp.status_code == 200
+    strict_frames = _parse_sse_frames(strict_resp.text)
+    meta_frame = next(payload for name, payload in strict_frames if name == "meta")
+    done_frame = next(payload for name, payload in strict_frames if name == "done")
+    assert meta_frame["mode"] == "source-strict"
+    assert done_frame["citations"] == []
+    assert done_frame["evidence"] == []
+    assert "Select a source" in done_frame["message"] or "relevant evidence" in done_frame["message"]
+    assert provider.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_generate_cards_coalesces_inflight_and_caches_duplicate_request_id():
+    from services.ai_gateway.models import GeneratedCard
+    from services.ai_gateway.telemetry import metrics_snapshot, reset_metrics
+
+    class _CoalescingProvider(Provider):
+        async def generate_cards(self, request):
+            self.calls += 1
+            await asyncio.sleep(self.delay)
+            return ProviderResult(
+                "fake-generation",
+                GeneratedCardOutput(
+                    candidates=[
+                        GeneratedCard(
+                            segmentId="one",
+                            cardType="cloze-recall",
+                            learningObjective="Recall metformin hepatic action.",
+                            question="Metformin reduces {{c1::hepatic glucose production}}.",
+                            answer="hepatic glucose production",
+                            evidenceText="Metformin reduces hepatic glucose production.",
+                        )
+                    ]
+                ),
+                None,
+            )
+
+    reset_metrics()
+    provider = _CoalescingProvider(delay=0.05)
+    orchestrator = GenerationOrchestrator(provider)
+    req = generation_request()
+
+    first, second = await asyncio.gather(
+        orchestrator.generate_cards(req),
+        orchestrator.generate_cards(req),
+    )
+    assert provider.calls == 1
+    assert first == second
+
+    third = await orchestrator.generate_cards(req)
+    assert provider.calls == 1
+    assert third == first
+    assert metrics_snapshot()["operations"]["card-generation"]["idempotencyHits"] == 1

@@ -110,4 +110,20 @@ describe('gateway card quality', () => {
     expect(headingScore).toBe(0.25);
     expect(describeGatewayCardQuality(bareHeading, headingScore)).toContain('merely a section heading');
   });
+
+  it('accepts cloze-recall card type cleanly', () => {
+    const clozeCandidate: GroundedCardCandidate = {
+      segmentId: 'seg-cloze-1',
+      locator: 'Renal · Page 4',
+      cardType: 'cloze-recall',
+      learningObjective: 'Recall loop diuretic inhibition site in the nephron.',
+      question: 'Loop diuretics act on the {{c1::NKCC2}} cotransporter in the thick ascending limb.',
+      answer: 'Answer: NKCC2\nWhy it matters: Blocking NKCC2 reduces NaCl reabsorption and relieves fluid overload.\nStudy note: Acts in the thick ascending limb of the loop of Henle.',
+      evidenceText: 'Loop diuretics inhibit the NKCC2 cotransporter in the thick ascending limb of the loop of Henle.',
+    };
+
+    const score = evaluateGatewayCardQuality(clozeCandidate);
+    expect(score).toBeGreaterThanOrEqual(0.82);
+    expect(describeGatewayCardQuality(clozeCandidate, score)).not.toContain('card type is unsupported');
+  });
 });

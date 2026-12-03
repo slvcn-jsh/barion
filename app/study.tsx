@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { learnerAnswer } from '@/cards/answerView';
 import { cardTrustSummary } from '@/cards/trust';
@@ -411,6 +411,68 @@ export default function StudyScreen() {
     }
   }
 
+  const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (event: KeyboardEvent) => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (loading || !current || actionBusy || holdingReview || bariChatOpen || reviewHoldCard !== null) return;
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName?.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+      return;
+    }
+
+    if (event.code === 'Space' || event.key === ' ') {
+      if (tag === 'BUTTON' || target?.getAttribute?.('role') === 'button') return;
+      event.preventDefault();
+      flip();
+      return;
+    }
+
+    const lowerKey = event.key.toLowerCase();
+    if (lowerKey === 'b') {
+      event.preventDefault();
+      setBariChatOpen(true);
+      return;
+    }
+    if (lowerKey === 'u' && lastReviewed) {
+      event.preventDefault();
+      void undo();
+      return;
+    }
+
+    if (
+      revealed &&
+      engineMode !== 'browse' &&
+      engineMode !== 'basic-sort' &&
+      engineMode !== 'loop-sort'
+    ) {
+      const ratingByKey: Record<string, ReviewRating> = {
+        '1': 'again',
+        '2': 'hard',
+        '3': 'good',
+        '4': 'easy',
+      };
+      const rating = ratingByKey[event.key];
+      if (rating) {
+        event.preventDefault();
+        void grade(rating);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const listener = (event: KeyboardEvent) => {
+      keyHandlerRef.current(event);
+    };
+    window.addEventListener('keydown', listener);
+    return () => {
+      window.removeEventListener('keydown', listener);
+    };
+  }, []);
+
   if (loading) {
     return <LoadingState label="Loading due queue" />;
   }
@@ -635,6 +697,11 @@ export default function StudyScreen() {
       {lastReviewed ? (
         <AppButton disabled={actionBusy} label="Undo Last Rating" icon="arrow-undo-outline" variant="secondary" onPress={undo} />
       ) : null}
+      {Platform.OS === 'web' ? (
+        <Text style={styles.shortcutHint}>
+          Shortcuts: Space flip · {engineMode === 'browse' || engineMode === 'basic-sort' || engineMode === 'loop-sort' ? 'B Ask Bari · U undo' : '1–4 rate · B Ask Bari · U undo'}
+        </Text>
+      ) : null}
     </ScrollView>
     <ConfirmDialog
       body="This card will be removed from study and tests, flagged as needing a source check, and kept recoverable in Manage Library."
@@ -843,6 +910,12 @@ const styles = StyleSheet.create({
   safetyNoticeWarn: {
     backgroundColor: colors.warningSurface,
     borderColor: '#efd59f',
+  },
+  shortcutHint: {
+    color: colors.muted,
+    fontFamily: fonts.medium,
+    fontSize: 11,
+    textAlign: 'center',
   },
   topline: {
     flexDirection: 'row',

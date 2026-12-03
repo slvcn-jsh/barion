@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import AsyncIterator
+from hashlib import sha256
 from time import monotonic
 from uuid import uuid4
 
@@ -60,8 +62,54 @@ class GenerationOrchestrator:
         self.max_conversations = max_conversations
         self.conversation_ttl_seconds = conversation_ttl_seconds
         self._conversations: OrderedDict[tuple[str, str], tuple[float, list[dict[str, str]]]] = OrderedDict()
+        self._generation_cache: OrderedDict[str, tuple[float, CardGenerationResponse]] = OrderedDict()
+        self._inflight_generations: dict[str, asyncio.Task[CardGenerationResponse]] = {}
+        self._generation_cache_ttl_seconds = 120.0
+        self._generation_cache_max_entries = 64
 
     async def generate_cards(self, request: CardGenerationRequest) -> CardGenerationResponse:
+        now = monotonic()
+        for key, (expires_at, _) in list(self._generation_cache.items()):
+            if expires_at <= now:
+                del self._generation_cache[key]
+
+        idempotency_key = _generation_idempotency_key(request)
+        cached = self._generation_cache.get(idempotency_key)
+        if cached is not None:
+            self._generation_cache.move_to_end(idempotency_key)
+            cached_response = cached[1]
+            record(TelemetryEvent(
+                requestId=request.requestId,
+                operation="card-generation",
+                provider=cached_response.provider,
+                model=cached_response.model,
+                latencyMs=0,
+                success=True,
+                inputTokens=0,
+                outputTokens=0,
+                candidateCount=len(cached_response.output.candidates),
+                policyId=self.card_policy.policy_id,
+                logicalModelId=logical_model_id(cached_response.provider, cached_response.model),
+                promptVersion=request.promptVersion,
+                schemaVersion=self.card_policy.schema_version,
+                policyConfiguration=_policy_configuration(self.card_policy),
+                diagnostics={"idempotencyHit": True},
+            ))
+            return cached_response
+
+        existing_task = self._inflight_generations.get(idempotency_key)
+        if existing_task is not None and not existing_task.done():
+            return await asyncio.shield(existing_task)
+
+        task = asyncio.create_task(self._run_generate_cards(request, idempotency_key))
+        self._inflight_generations[idempotency_key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight_generations.get(idempotency_key) is task:
+                del self._inflight_generations[idempotency_key]
+
+    async def _run_generate_cards(self, request: CardGenerationRequest, idempotency_key: str) -> CardGenerationResponse:
         started = monotonic()
         deadline = started + self.request_budget_seconds
         result = None
@@ -107,7 +155,7 @@ class GenerationOrchestrator:
                 policyConfiguration=_policy_configuration(self.card_policy),
                 diagnostics=result.diagnostics,
             ))
-            return CardGenerationResponse(
+            response = CardGenerationResponse(
                 requestId=request.requestId,
                 providerRequestId=result.request_id,
                 provider=provider_id,
@@ -115,6 +163,11 @@ class GenerationOrchestrator:
                 output=output,
                 usage=result.usage,
             )
+            self._generation_cache[idempotency_key] = (monotonic() + self._generation_cache_ttl_seconds, response)
+            self._generation_cache.move_to_end(idempotency_key)
+            while len(self._generation_cache) > self._generation_cache_max_entries:
+                self._generation_cache.popitem(last=False)
+            return response
         except Exception as error:
             if isinstance(error, TimeoutError):
                 error = GatewayError("provider_timeout", "Generation deadline exceeded.", 504, True, self.provider.id)
@@ -281,6 +334,162 @@ class GenerationOrchestrator:
             ))
             raise error
 
+    async def stream_bari_chat(
+        self,
+        request: BariChatRequest,
+        identity_subject: str,
+    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+        started = monotonic()
+        request_id = request.requestId or f"chat-{uuid4()}"
+        if len({segment.segmentId for segment in request.evidence}) != len(request.evidence):
+            yield ("error", {"code": "invalid_request", "message": "Chat source segment identifiers must be unique.", "recoverable": False})
+            return
+
+        if request.mode == "source-strict":
+            try:
+                response = await self.bari_chat(request, identity_subject)
+                yield ("meta", {"requestId": response.generation.requestId, "evidence": [seg.model_dump() for seg in response.evidence], "mode": "source-strict"})
+                yield ("delta", {"text": response.message})
+                yield ("done", response.model_dump())
+            except GatewayError as error:
+                yield ("error", {"code": error.code, "message": error.message, "recoverable": error.recoverable})
+            return
+
+        conversation_id = request.conversationId or ""
+        conversation_key = (identity_subject, conversation_id)
+        for key, (expires, _) in list(self._conversations.items()):
+            if expires <= started:
+                del self._conversations[key]
+
+        if request.history:
+            history = [{"role": "user" if m.role == "user" else "model", "content": m.text} for m in request.history]
+        else:
+            cached = self._conversations.get(conversation_key)
+            history = list(cached[1]) if cached else []
+        if len(history) > 20:
+            history = history[-20:]
+
+        try:
+            evidence = await asyncio.wait_for(
+                self._select_chat_evidence(request), timeout=self.request_budget_seconds,
+            )
+        except TimeoutError:
+            yield ("error", {"code": "provider_timeout", "message": "Chat retrieval deadline exceeded.", "recoverable": True})
+            return
+
+        enriched_request = BariChatRequest(
+            requestId=request_id,
+            conversationId=request.conversationId,
+            message=request.message,
+            mode=request.mode,
+            sourceScope=request.sourceScope,
+            courseId=request.courseId,
+            deckId=request.deckId,
+            documentIds=request.documentIds,
+            evidence=evidence,
+            history=request.history,
+        )
+        yield ("meta", {"requestId": request_id, "evidence": [seg.model_dump() for seg in evidence], "mode": request.mode})
+
+        chunks: list[str] = []
+        provider_id = self.chat_provider.id
+        model_id = self.chat_provider.model
+        provider_request_id: str | None = None
+        usage = None
+        provider_diagnostics: dict[str, object] | None = None
+
+        try:
+            with use_budget(RequestBudget(request_id, started + self.request_budget_seconds, monotonic)):
+                if hasattr(self.chat_provider, "stream_bari_chat"):
+                    async for event in self.chat_provider.stream_bari_chat(enriched_request, history):
+                        if event.get("type") == "delta" and isinstance(event.get("text"), str):
+                            chunks.append(event["text"])
+                            yield ("delta", {"text": event["text"]})
+                        elif event.get("type") == "done":
+                            provider_id = str(event.get("provider") or provider_id)
+                            model_id = str(event.get("model") or model_id)
+                            provider_request_id = str(event.get("requestId") or "") or None
+                            usage = event.get("usage")
+                            if isinstance(event.get("diagnostics"), dict):
+                                provider_diagnostics = event["diagnostics"]
+                else:
+                    result = await asyncio.wait_for(
+                        self.chat_provider.bari_chat(enriched_request, history),
+                        timeout=max(.001, started + self.request_budget_seconds - monotonic()),
+                    )
+                    provider_id = result.provider_id or provider_id
+                    model_id = result.model_id or model_id
+                    provider_request_id = result.request_id
+                    usage = result.usage
+                    provider_diagnostics = result.diagnostics
+                    chunks.append(result.message)
+                    yield ("delta", {"text": result.message})
+
+            full_message = "".join(chunks)
+            if conversation_id:
+                cached_history = list(history)
+                cached_history.append({"role": "user", "content": request.message})
+                cached_history.append({"role": "model", "content": full_message})
+                if len(cached_history) > 20:
+                    cached_history = cached_history[-20:]
+                self._conversations[conversation_key] = (monotonic() + self.conversation_ttl_seconds, cached_history)
+                self._conversations.move_to_end(conversation_key)
+                while len(self._conversations) > self.max_conversations:
+                    self._conversations.popitem(last=False)
+
+            stream_diagnostics = {**(provider_diagnostics or {}), "streaming": True}
+            record(TelemetryEvent(
+                requestId=request_id,
+                operation="bari-chat",
+                provider=provider_id,
+                model=model_id,
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=True,
+                inputTokens=getattr(usage, "inputTokens", None) if usage else None,
+                outputTokens=getattr(usage, "outputTokens", None) if usage else None,
+                policyId=self.chat_policy.policy_id,
+                logicalModelId=logical_model_id(provider_id, model_id),
+                promptVersion=self.chat_policy.prompt_version,
+                schemaVersion=self.chat_policy.schema_version,
+                policyConfiguration=_policy_configuration(self.chat_policy),
+                diagnostics=stream_diagnostics,
+            ))
+
+            final_response = BariChatResponse(
+                message=full_message,
+                citations=[],
+                warnings=["unverified-explanation"],
+                evidence=evidence,
+                generation=BariGeneration(
+                    provider=provider_id,
+                    model=model_id,
+                    requestId=request_id,
+                    providerRequestId=provider_request_id,
+                ),
+            )
+            yield ("done", final_response.model_dump())
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                error = GatewayError("provider_timeout", "Chat deadline exceeded.", 504, True, self.chat_provider.id)
+            if not isinstance(error, GatewayError):
+                error = GatewayError("internal_error", "AI service could not complete this request.", 500, False, self.chat_provider.id)
+            record(TelemetryEvent(
+                requestId=request_id,
+                operation="bari-chat",
+                provider=self.chat_provider.id,
+                model=_error_model(error, self.chat_provider.model),
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=False,
+                policyId=self.chat_policy.policy_id,
+                logicalModelId=logical_model_id(self.chat_provider.id, _error_model(error, self.chat_provider.model)),
+                promptVersion=self.chat_policy.prompt_version,
+                schemaVersion=self.chat_policy.schema_version,
+                policyConfiguration=_policy_configuration(self.chat_policy),
+                errorCategory=error.code,
+                diagnostics={"streaming": True},
+            ))
+            yield ("error", {"code": error.code, "message": error.message, "recoverable": error.recoverable})
+
     async def generate_clinical_vignettes(self, request: ClinicalVignetteRequest) -> ClinicalVignetteResponse:
         started = monotonic()
         deadline = started + self.request_budget_seconds
@@ -379,6 +588,11 @@ class GenerationOrchestrator:
             selected = await bm25.retrieve_evidence(request, max_segments=5)
             return selected or evidence[:5]
         return evidence
+
+
+def _generation_idempotency_key(request: CardGenerationRequest) -> str:
+    prompt_digest = sha256(request.userPrompt.encode("utf-8")).hexdigest()[:16]
+    return f"{request.requestId}:{request.model}:{request.maxCandidates}:{prompt_digest}"
 
 
 def _result_diagnostics(result: ProviderResult, model: str) -> dict[str, object]:

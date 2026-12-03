@@ -11,6 +11,7 @@ const SUPPORTED_CARD_TYPES = new Set([
   'comparison',
   'classification',
   'algorithm-step',
+  'cloze-recall',
 ]);
 
 const STRUCTURED_ANSWER_LABELS = [

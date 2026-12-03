@@ -3,6 +3,7 @@ import {
   buildBariDeckEvidence,
   generateLocalBariFallback,
   sendBariChatMessage,
+  sendBariChatMessageStream,
 } from '@/ai/bariChat';
 import type { PublicGatewayConfig } from '@/ai/config';
 import type { StudyCard } from '@/domain/types';
@@ -324,5 +325,122 @@ describe('Bari Chat Client', () => {
     expect(fallback.citations[0].segmentId).toBe('seg-1');
     expect(fallback.citations[0].text).toContain('Acute decompensated HF requires IV furosemide 40 mg.');
     expect(fallback.message).toContain('Acute decompensated HF requires IV furosemide 40 mg.');
+  });
+
+  it('streams progressive SSE meta, delta, and done frames via sendBariChatMessageStream', async () => {
+    const evidence = [
+      {
+        segmentId: 'seg-stream-1',
+        locator: 'Renal · Page 4',
+        sectionPath: 'Diuretics',
+        text: 'Loop diuretics inhibit NKCC2 in the thick ascending limb.',
+      },
+    ];
+    const frames = [
+      `event: meta\ndata: ${JSON.stringify({ evidence })}\n\n`,
+      `event: delta\ndata: ${JSON.stringify({ text: 'Loop diuretics ' })}\n\n`,
+      `event: delta\ndata: ${JSON.stringify({ text: 'inhibit NKCC2.' })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({
+        message: 'Loop diuretics inhibit NKCC2.',
+        citations: evidence,
+        provenanceLabel: 'Cloud AI · Explain',
+        mode: 'explain',
+        generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-stream-1' },
+      })}\n\n`,
+    ];
+    let index = 0;
+    const requestedUrls: string[] = [];
+    const metaEvents: number[] = [];
+    const deltas: string[] = [];
+
+    const mockFetch = async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null),
+        },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (index < frames.length) {
+                const value = new Uint8Array(Buffer.from(frames[index++], 'utf-8'));
+                return { done: false, value };
+              }
+              return { done: true, value: undefined };
+            },
+          }),
+        },
+      } as unknown as Response;
+    };
+
+    const result = await sendBariChatMessageStream(
+      {
+        message: 'How do loop diuretics work?',
+        mode: 'explain',
+        evidence,
+      },
+      {
+        config: baseConfig,
+        fetchImplementation: mockFetch,
+        allowFallback: false,
+      },
+      {
+        onMeta: (segments) => metaEvents.push(segments.length),
+        onDelta: (partial) => deltas.push(partial),
+      },
+    );
+
+    expect(requestedUrls).toEqual(['http://gateway.test/v1/bari/chat/stream']);
+    expect(metaEvents).toEqual([1]);
+    expect(deltas).toEqual(['Loop diuretics ', 'Loop diuretics inhibit NKCC2.']);
+    expect(result.message).toBe('Loop diuretics inhibit NKCC2.');
+    expect(result.generation.requestId).toBe('req-stream-1');
+  });
+
+  it('falls back to POST /v1/bari/chat when stream endpoint returns 404', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/v1/bari/chat/stream')) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ detail: 'Not Found' }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message: 'Fallback non-stream answer.',
+          citations: [],
+          mode: 'explain',
+          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-fallback-1' },
+        }),
+      } as unknown as Response;
+    };
+
+    const result = await sendBariChatMessageStream(
+      {
+        message: 'Explain preload reduction.',
+        mode: 'explain',
+        evidence: [],
+      },
+      {
+        config: baseConfig,
+        fetchImplementation: mockFetch,
+        allowFallback: false,
+      },
+    );
+
+    expect(requestedUrls).toEqual([
+      'http://gateway.test/v1/bari/chat/stream',
+      'http://gateway.test/v1/bari/chat',
+    ]);
+    expect(result.message).toBe('Fallback non-stream answer.');
+    expect(result.generation.requestId).toBe('req-fallback-1');
   });
 });

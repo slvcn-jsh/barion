@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 
 from services.card_evaluation.adapters.dailymed import DailyMedAdapter
@@ -132,7 +133,7 @@ def create_app(
         if (
             resolved_settings.environment in {"production", "prod"}
             and request.method == "POST"
-            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/clinical-vignettes", "/v1/extract-image"}
+            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/bari/chat/stream", "/v1/clinical-vignettes", "/v1/extract-image"}
         ):
             origin = request.headers.get("origin")
             if origin and origin not in resolved_settings.allowed_origins:
@@ -251,6 +252,24 @@ def create_app(
         if app.state.orchestrator is None:
             raise GatewayError("provider_unavailable", "Chat provider is not configured.", 503, True)
         return await app.state.orchestrator.bari_chat(request, identity.subject)
+
+    @app.post("/v1/bari/chat/stream")
+    async def bari_chat_stream(request: BariChatRequest, identity: GatewayIdentity = Depends(auth)) -> StreamingResponse:
+        if app.state.orchestrator is None:
+            raise GatewayError("provider_unavailable", "Chat provider is not configured.", 503, True)
+
+        async def _sse_events():
+            async for event_name, payload in app.state.orchestrator.stream_bari_chat(request, identity.subject):
+                yield f"event: {event_name}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+        return StreamingResponse(
+            _sse_events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.post("/v1/clinical-vignettes", response_model=ClinicalVignetteResponse, dependencies=[Depends(auth)])
     async def clinical_vignettes(request: ClinicalVignetteRequest) -> ClinicalVignetteResponse:

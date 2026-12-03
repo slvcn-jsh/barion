@@ -2,13 +2,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { router, useFocusEffect } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import type { BariChatSourceSegment } from '@/ai/types';
 import { AppButton } from '@/components/AppButton';
 import { AppShell } from '@/components/AppShell';
+import { BariChatModal } from '@/components/BariChatModal';
 import { ErrorState, LoadErrorNotice, LoadingState } from '@/components/ScreenState';
 import { initializeDatabase } from '@/storage/database';
+import { searchLocalLibraryEvidence } from '@/storage/repositories/bariRepository';
 import {
   exportClinicalReviewPacket,
   getGenerationHistory,
@@ -27,6 +30,40 @@ export default function MasteryAnalyticsScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [visibleDecks, setVisibleDecks] = useState(20);
   const [exportingReview, setExportingReview] = useState(false);
+  const [coachOpen, setCoachOpen] = useState(false);
+
+  const reportWeakHotspots = report?.weakHotspots;
+  const weakCoachEvidence = useMemo<BariChatSourceSegment[]>(
+    () => (reportWeakHotspots ?? []).slice(0, 6).map((card, index) => ({
+      segmentId: `weak-card-${card.cardId}`,
+      locator: `${card.deckTitle} · weak score ${card.weakScore}${card.isLeech ? ' · Leech' : ''}`,
+      sectionPath: `Weak hotspot #${index + 1}`,
+      text: `Prompt: ${card.prompt} (${card.lapseCount} lapse${card.lapseCount === 1 ? '' : 's'})`,
+    })),
+    [reportWeakHotspots],
+  );
+  const weakCoachPrompt = useMemo(() => {
+    if (!reportWeakHotspots || reportWeakHotspots.length === 0) {
+      return 'Help me review my weakest study concepts and build a focused remediation plan.';
+    }
+    const topics = reportWeakHotspots
+      .slice(0, 4)
+      .map((card) => `"${card.prompt.slice(0, 70)}" (${card.deckTitle})`)
+      .join('; ');
+    return `Coach me on my weakest concepts: ${topics}. Explain the core distinctions I am likely confusing and quiz me on one concept first.`;
+  }, [reportWeakHotspots]);
+  const resolveWeakEvidence = useCallback(async (query: string) => {
+    const libraryMatches = await searchLocalLibraryEvidence(query, 6);
+    const seen = new Set<string>();
+    const combined: BariChatSourceSegment[] = [];
+    for (const item of [...libraryMatches, ...weakCoachEvidence]) {
+      if (!item.segmentId || seen.has(item.segmentId)) continue;
+      seen.add(item.segmentId);
+      combined.push(item);
+      if (combined.length >= 8) break;
+    }
+    return combined;
+  }, [weakCoachEvidence]);
 
   const refresh = useCallback(async (days: 7 | 14 = horizonDays) => {
     const version = ++loadVersion.current;
@@ -114,6 +151,7 @@ export default function MasteryAnalyticsScreen() {
   const maxDayLoad = Math.max(1, ...forecast.days.map((day) => day.totalLoad));
 
   return (
+    <>
     <AppShell active="more">
       <ScrollView contentContainerStyle={styles.container}>
         <LoadErrorNotice message={loadError} onRetry={() => void refresh()} />
@@ -245,12 +283,20 @@ export default function MasteryAnalyticsScreen() {
               <Text style={styles.meta}>Cards with missed reviews, test errors, or leech flags.</Text>
             </View>
             {weakHotspots.length > 0 ? (
-              <AppButton
-                icon="school-outline"
-                label="Practice weak cards"
-                variant="secondary"
-                onPress={() => router.push({ pathname: '/test', params: { scope: 'weak' } })}
-              />
+              <View style={styles.horizonActions}>
+                <AppButton
+                  icon="sparkles-outline"
+                  label="Coach with Bari"
+                  variant="secondary"
+                  onPress={() => setCoachOpen(true)}
+                />
+                <AppButton
+                  icon="school-outline"
+                  label="Practice weak cards"
+                  variant="secondary"
+                  onPress={() => router.push({ pathname: '/test', params: { scope: 'weak' } })}
+                />
+              </View>
             ) : null}
           </View>
           {weakHotspots.length === 0 ? (
@@ -330,6 +376,17 @@ export default function MasteryAnalyticsScreen() {
         </View>
       </ScrollView>
     </AppShell>
+    <BariChatModal
+      visible={coachOpen}
+      onClose={() => setCoachOpen(false)}
+      contextType="general"
+      contextId="weak-hotspots"
+      contextTitle="Weak concept coach"
+      evidence={weakCoachEvidence}
+      resolveEvidence={resolveWeakEvidence}
+      initialPrompt={weakCoachPrompt}
+    />
+    </>
   );
 }
 

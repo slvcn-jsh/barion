@@ -2,7 +2,7 @@ import { requireCloudTransmission } from '@/privacy/preferences';
 import { readGatewayFailure } from '@/ai/gatewayErrors';
 import type { PublicGatewayConfig } from '@/ai/config';
 import { resolvePublicGatewayConfig } from '@/ai/config';
-import { BarionAIError } from '@/ai/errors';
+import { type AIErrorCode, BarionAIError } from '@/ai/errors';
 import type { GatewayAccessTokenProvider } from '@/ai/gatewayProvider';
 import type {
   BariChatRequestPayload,
@@ -18,6 +18,11 @@ export type BariChatClientOptions = {
   accessTokenProvider?: GatewayAccessTokenProvider;
   allowFallback?: boolean;
   signal?: AbortSignal;
+};
+
+export type BariChatStreamCallbacks = {
+  onDelta?: (partialText: string) => void;
+  onMeta?: (evidence: BariChatSourceSegment[]) => void;
 };
 
 export async function sendBariChatMessage(
@@ -57,6 +62,274 @@ export async function sendBariChatMessage(
   });
 }
 
+export async function sendBariChatMessageStream(
+  payload: BariChatRequestPayload,
+  options: BariChatClientOptions = {},
+  callbacks: BariChatStreamCallbacks = {},
+): Promise<BariChatResponsePayload> {
+  if (options.signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+  const config = options.config ?? resolvePublicGatewayConfig();
+  const fetchImplementation = options.fetchImplementation ?? fetch;
+  const accessTokenProvider = options.accessTokenProvider;
+  const allowFallback = options.allowFallback ?? true;
+
+  if (payload.mode !== 'explain' || !config?.gatewayUrl) {
+    return sendBariChatMessage(payload, options);
+  }
+
+  const abortController = new AbortController();
+  const cancel = () => abortController.abort();
+  options.signal?.addEventListener('abort', cancel, { once: true });
+  if (options.signal?.aborted) cancel();
+  const timeout = setTimeout(cancel, config.timeoutMs);
+
+  try {
+    const response = await postGatewayChatJson(
+      `${config.gatewayUrl}/v1/bari/chat/stream`,
+      config,
+      payload,
+      fetchImplementation,
+      accessTokenProvider,
+      abortController.signal,
+      options.signal,
+    );
+
+    if (response.status === 404 || response.status === 405) {
+      return await sendBariChatMessage(payload, options);
+    }
+    if (!response.ok) {
+      throw await readGatewayFailure(response, config.model);
+    }
+
+    const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+    const reader = response.body && typeof response.body.getReader === 'function'
+      ? response.body.getReader()
+      : null;
+
+    if (!contentType.includes('text/event-stream') || !reader) {
+      if (contentType.includes('application/json')) {
+        const data: unknown = await response.json();
+        return parseGatewayChatResponsePayload(data, config.model);
+      }
+      return await sendBariChatMessage(payload, options);
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let finalResult: BariChatResponsePayload | null = null;
+
+    const processBlock = (rawBlock: string) => {
+      const lines = rawBlock.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const rawLine of lines) {
+        if (!rawLine || rawLine.startsWith(':')) continue;
+        if (rawLine.startsWith('event:')) {
+          eventName = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith('data:')) {
+          dataLines.push(rawLine.slice(5).trim());
+        }
+      }
+      if (!dataLines.length) return;
+      const eventData: unknown = JSON.parse(dataLines.join('\n'));
+      if (!isRecord(eventData)) return;
+      if (eventName === 'meta' && Array.isArray(eventData.evidence)) {
+        const mappedEvidence = mapEvidenceSegments(eventData.evidence);
+        callbacks.onMeta?.(mappedEvidence);
+      } else if (eventName === 'delta' && typeof eventData.text === 'string') {
+        accumulated += eventData.text;
+        callbacks.onDelta?.(accumulated);
+      } else if (eventName === 'error') {
+        const code = normalizeStreamErrorCode(eventData.code);
+        const message = typeof eventData.message === 'string' ? eventData.message : 'Streaming chat failed.';
+        throw new BarionAIError(code, message, {
+          recoverable: eventData.recoverable !== false,
+          providerId: 'barion-gateway',
+          modelId: config.model,
+        });
+      } else if (eventName === 'done') {
+        finalResult = parseGatewayChatResponsePayload(eventData, config.model);
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+        const normalized = buffer.replace(/\r\n/g, '\n');
+        const parts = normalized.split('\n\n');
+        buffer = parts.pop() ?? '';
+        for (const block of parts) {
+          if (block.trim()) processBlock(block);
+        }
+      }
+      if (done) {
+        if (buffer.trim()) processBlock(buffer);
+        break;
+      }
+    }
+
+    if (!finalResult) {
+      throw new BarionAIError('invalid_provider_response', 'Streaming response ended without a completion event.', {
+        recoverable: true,
+        providerId: 'barion-gateway',
+        modelId: config.model,
+      });
+    }
+    return finalResult;
+  } catch (error) {
+    if (options.signal?.aborted || (error instanceof BarionAIError && error.code === 'cancelled')) {
+      throw error instanceof BarionAIError ? error : new BarionAIError('cancelled', 'Chat cancelled.');
+    }
+    const normalizedError = error instanceof BarionAIError
+      ? error
+      : abortController.signal.aborted
+        ? new BarionAIError('timeout_error', 'Bari chat request timed out.', { recoverable: true, providerId: 'barion-gateway', modelId: config.model })
+        : new BarionAIError('network_error', 'Unable to reach Bari AI gateway.', { recoverable: true, providerId: 'barion-gateway', modelId: config.model });
+    if (!allowFallback) throw normalizedError;
+    return generateLocalBariFallback(payload, normalizedError);
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', cancel);
+  }
+}
+
+async function postGatewayChatJson(
+  url: string,
+  config: PublicGatewayConfig,
+  payload: BariChatRequestPayload,
+  fetchImplementation: typeof fetch,
+  accessTokenProvider: GatewayAccessTokenProvider | undefined,
+  requestSignal: AbortSignal,
+  outerSignal?: AbortSignal,
+): Promise<Response> {
+  try { await requireCloudTransmission(); } catch {
+    throw new BarionAIError('cloud_disabled', 'Cloud AI is off. Review Privacy and cloud sharing.', { recoverable: false });
+  }
+  if (outerSignal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+  const clean = sanitizeGatewayChatPayload(payload);
+  const body = JSON.stringify({
+    requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    conversationId: clean.conversationId,
+    message: clean.message,
+    history: clean.history ?? [],
+    mode: clean.mode ?? 'source-strict',
+    sourceScope: clean.sourceScope ?? {},
+    courseId: clean.courseId,
+    deckId: clean.deckId,
+    documentIds: clean.documentIds ?? [],
+    evidence: clean.evidence ?? [],
+  });
+
+  const configuredToken = config.accessToken?.trim() || null;
+  let accessToken = configuredToken || (accessTokenProvider ? await accessTokenProvider(false) : null);
+
+  let response = await fetchImplementation(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body,
+    signal: requestSignal,
+  });
+
+  if (response.status === 401 && accessTokenProvider && !configuredToken) {
+    accessToken = await accessTokenProvider(true);
+    await requireCloudTransmission();
+    response = await fetchImplementation(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body,
+      signal: requestSignal,
+    });
+  }
+  return response;
+}
+
+const STREAM_ERROR_CODES: Record<string, AIErrorCode> = {
+  cancelled: 'cancelled',
+  cloud_disabled: 'cloud_disabled',
+  quota_exhausted: 'quota_exhausted',
+  billing_required: 'billing_required',
+  output_truncated: 'output_truncated',
+  safety_refusal: 'safety_refusal',
+  configuration_error: 'configuration_error',
+  network_error: 'network_error',
+  timeout_error: 'timeout_error',
+  authentication_error: 'authentication_error',
+  rate_limited: 'rate_limited',
+  request_too_large: 'request_too_large',
+  model_unavailable: 'model_unavailable',
+  provider_unavailable: 'provider_unavailable',
+  invalid_provider_response: 'invalid_provider_response',
+  insufficient_evidence: 'insufficient_evidence',
+  internal_error: 'internal_error',
+};
+
+function normalizeStreamErrorCode(raw: unknown): AIErrorCode {
+  if (typeof raw === 'string' && Object.prototype.hasOwnProperty.call(STREAM_ERROR_CODES, raw)) {
+    return STREAM_ERROR_CODES[raw];
+  }
+  return 'provider_unavailable';
+}
+
+function mapEvidenceSegments(rawEvidence: unknown[]): BariChatSourceSegment[] {
+  return rawEvidence.filter(isRecord).map((e) => ({
+    segmentId: String(e.segmentId || ''),
+    locator: String(e.locator || ''),
+    sectionPath: String(e.sectionPath || ''),
+    text: String(e.text || ''),
+  }));
+}
+
+function parseGatewayChatResponsePayload(data: unknown, model: string): BariChatResponsePayload {
+  if (!isRecord(data) || typeof data.message !== 'string') {
+    throw new BarionAIError('invalid_provider_response', 'AI gateway returned invalid chat response.', {
+      providerId: 'barion-gateway',
+      modelId: model,
+    });
+  }
+
+  const citations: BariCitation[] = Array.isArray(data.citations)
+    ? data.citations.filter(isRecord).map((c) => ({
+        segmentId: typeof c.segmentId === 'string' ? c.segmentId : undefined,
+        locator: typeof c.locator === 'string' ? c.locator : undefined,
+        sectionPath: typeof c.sectionPath === 'string' ? c.sectionPath : undefined,
+        text: typeof c.evidenceText === 'string'
+          ? c.evidenceText
+          : typeof c.text === 'string'
+            ? c.text
+            : undefined,
+      }))
+    : [];
+
+  const evidence: BariChatSourceSegment[] = Array.isArray(data.evidence)
+    ? mapEvidenceSegments(data.evidence)
+    : [];
+
+  const generationInfo = isRecord(data.generation)
+    ? {
+        provider: typeof data.generation.provider === 'string' ? data.generation.provider : undefined,
+        model: typeof data.generation.model === 'string' ? data.generation.model : undefined,
+        requestId: typeof data.generation.requestId === 'string' ? data.generation.requestId : 'unknown',
+      }
+    : { requestId: 'unknown' };
+
+  return {
+    message: data.message,
+    citations,
+    evidence,
+    actions: Array.isArray(data.actions) ? data.actions.filter(isRecord) : [],
+    warnings: Array.isArray(data.warnings) ? data.warnings.filter((w): w is string => typeof w === 'string') : [],
+    generation: generationInfo,
+  };
+}
+
 async function requestGatewayChat(
   config: PublicGatewayConfig,
   payload: BariChatRequestPayload,
@@ -71,101 +344,22 @@ async function requestGatewayChat(
   const timeout = setTimeout(cancel, config.timeoutMs);
 
   try {
-    try { await requireCloudTransmission(); } catch {
-      throw new BarionAIError('cloud_disabled', 'Cloud AI is off. Review Privacy and cloud sharing.', { recoverable: false });
-    }
-    if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
-    const clean = sanitizeGatewayChatPayload(payload);
-    const body = JSON.stringify({
-      requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-      conversationId: clean.conversationId,
-      message: clean.message,
-      history: clean.history ?? [],
-      mode: clean.mode ?? 'source-strict',
-      sourceScope: clean.sourceScope ?? {},
-      courseId: clean.courseId,
-      deckId: clean.deckId,
-      documentIds: clean.documentIds ?? [],
-      evidence: clean.evidence ?? [],
-    });
-
-    const configuredToken = config.accessToken?.trim() || null;
-    let accessToken = configuredToken || (accessTokenProvider ? await accessTokenProvider(false) : null);
-
-    let response = await fetchImplementation(`${config.gatewayUrl}/v1/bari/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      },
-      body,
-      signal: abortController.signal,
-    });
-
-    if (response.status === 401 && accessTokenProvider && !configuredToken) {
-      accessToken = await accessTokenProvider(true);
-      await requireCloudTransmission();
-      response = await fetchImplementation(`${config.gatewayUrl}/v1/bari/chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        },
-        body,
-        signal: abortController.signal,
-      });
-    }
+    const response = await postGatewayChatJson(
+      `${config.gatewayUrl}/v1/bari/chat`,
+      config,
+      payload,
+      fetchImplementation,
+      accessTokenProvider,
+      abortController.signal,
+      signal,
+    );
 
     if (!response.ok) {
       throw await readGatewayFailure(response, config.model);
     }
 
     const data: unknown = await response.json();
-    if (!isRecord(data) || typeof data.message !== 'string') {
-      throw new BarionAIError('invalid_provider_response', 'AI gateway returned invalid chat response.', {
-        providerId: 'barion-gateway',
-        modelId: config.model,
-      });
-    }
-
-    const citations: BariCitation[] = Array.isArray(data.citations)
-      ? data.citations.filter(isRecord).map((c) => ({
-          segmentId: typeof c.segmentId === 'string' ? c.segmentId : undefined,
-          locator: typeof c.locator === 'string' ? c.locator : undefined,
-          sectionPath: typeof c.sectionPath === 'string' ? c.sectionPath : undefined,
-          text: typeof c.evidenceText === 'string'
-            ? c.evidenceText
-            : typeof c.text === 'string'
-              ? c.text
-              : undefined,
-        }))
-      : [];
-
-    const evidence: BariChatSourceSegment[] = Array.isArray(data.evidence)
-      ? data.evidence.filter(isRecord).map((e) => ({
-          segmentId: String(e.segmentId || ''),
-          locator: String(e.locator || ''),
-          sectionPath: String(e.sectionPath || ''),
-          text: String(e.text || ''),
-        }))
-      : [];
-
-    const generationInfo = isRecord(data.generation)
-      ? {
-          provider: typeof data.generation.provider === 'string' ? data.generation.provider : undefined,
-          model: typeof data.generation.model === 'string' ? data.generation.model : undefined,
-          requestId: typeof data.generation.requestId === 'string' ? data.generation.requestId : 'unknown',
-        }
-      : { requestId: 'unknown' };
-
-    return {
-      message: data.message,
-      citations,
-      evidence,
-      actions: Array.isArray(data.actions) ? data.actions.filter(isRecord) : [],
-      warnings: Array.isArray(data.warnings) ? data.warnings.filter((w): w is string => typeof w === 'string') : [],
-      generation: generationInfo,
-    };
+    return parseGatewayChatResponsePayload(data, config.model);
   } catch (error) {
     if (error instanceof BarionAIError) throw error;
     if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');

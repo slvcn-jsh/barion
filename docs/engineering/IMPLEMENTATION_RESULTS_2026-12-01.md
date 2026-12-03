@@ -60,14 +60,14 @@ Local evidence resides under ignored `tmp/implementation-2026-12-01/`. Command o
 | ESLint | 0 errors, 0 warnings | Local `npm run check` |
 | Node launcher/security/deploy/native tests | 23 pass; `npm run native:readiness` `ok: true` | Local `npm run test:scripts`, `npm run native:readiness` |
 | Setup preflight | Pass (10 pass; optional `supabase-client` warning) | Local `npm run setup:check` |
-| Full Jest | 81 suites, 455 tests pass | Local `npm run check` |
-| Full Python, all four service areas | 381 pass, 2 artifact-dependent skips | Local `npm run test:services` / direct pytest |
+| Full Jest | 81 suites, 459 tests pass | Local `npm run check` |
+| Full Python, all four service areas | 384 pass, 2 artifact-dependent skips | Local `npm run test:services` / direct pytest |
 | Default browser acceptance (390×844) | 17/17 pass (incl. 10-route zero-overflow, modal focus, library tools, generation history, rich Test Mode, clinical vignettes & source-direct Bari chat) | Local `npm run test:e2e` |
 | 320×700 browser acceptance | 17/17 pass (incl. 10-route zero-overflow & modal close) | Local `npm run test:e2e` |
 | Mocked AI fallback/persistence | 4/4 pass (local-only block + 60-candidate persistence) | Local `npm run test:e2e:ai-fallback` |
 | Expo SDK compatibility | Pass | `compatibility-verified.txt` |
-| Production web export, deploy verify & static `dist/` Chromium proof | Pass on PR #12 (`dist/`, `vercel.json`, `render.yaml`, 0 leaked secrets across 8 files; `crossOriginIsolated: true`, 7 direct SPA routes HTTP 200); PR #13 validated `vercel.json` / `render.yaml` & live URLs (local `export:web` skipped due to 0-byte `C:` headroom) | Local `npm run export:web && npm run deploy:verify && npm run test:vercel-dist` |
-| Hosted GitHub Actions CI (`PR #1`–`PR #11`, `master`) | Pass (`46692764612`, `46694155652`, `46704425929`, `46787385012`, `46790136997`, `46794144956`, `46826274814`, `46828189777`, `46836831398`, `46841462947`, `46847003002`, `46939102425`, `46939301971`: `fast-ci`, `docker-containers`, `browser-acceptance`) | GitHub Actions workflow runs |
+| Production web export, deploy verify & static `dist/` Chromium proof | Pass (`dist/`, `vercel.json`, `render.yaml`, 0 leaked secrets across 8 files; `crossOriginIsolated: true`, 7 direct SPA routes HTTP 200) | Local `npm run export:web && npm run deploy:verify && npm run test:vercel-dist` |
+| Hosted GitHub Actions CI (`PR #1`–`PR #13`, `master`) | Pass through PR #13 (`46951982835` — `fast-ci`, `docker-containers`, `browser-acceptance`, plus earlier PR #1–#12 & `master` runs) | GitHub Actions workflow runs |
 | Private-value scan of exported web bundle | Provider key absent; gateway token absent (0 hits) | Local export boundary scan |
 | Gateway health and auth-check | Both HTTP 200 with restored local configuration | `gateway-smoke.json` |
 | Workflow syntax/npm references | YAML parsed; referenced scripts exist | Local Node validation |

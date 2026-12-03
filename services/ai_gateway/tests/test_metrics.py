@@ -97,3 +97,36 @@ def test_record_telemetry_updates_percentiles_fallback_rates_and_alerts():
         "card-generation:high_rate_limit_errors",
     }
     assert "prompt" not in str(snap).lower()
+
+
+def test_metrics_tracks_cooldown_idempotency_and_streaming_counters():
+    reset_metrics()
+    record(
+        TelemetryEvent(
+            requestId="req-stream-1",
+            operation="bari-chat",
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            latencyMs=120,
+            success=True,
+            diagnostics={
+                "streaming": True,
+                "skippedModels": ["gemini-3.8-flash"],
+            },
+        )
+    )
+    record(
+        TelemetryEvent(
+            requestId="req-gen-dup",
+            operation="card-generation",
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            latencyMs=3,
+            success=True,
+            diagnostics={"idempotencyHit": True},
+        )
+    )
+    snap = metrics_snapshot()["operations"]
+    assert snap["bari-chat"]["streamingRequests"] == 1
+    assert snap["bari-chat"]["cooldownSkips"] == 1
+    assert snap["card-generation"]["idempotencyHits"] == 1

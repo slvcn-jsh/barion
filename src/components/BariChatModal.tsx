@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 
-import { sendBariChatMessage } from '@/ai/bariChat';
+import { sendBariChatMessage, sendBariChatMessageStream } from '@/ai/bariChat';
 import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
 import type { BariChatSourceSegment, BariCitation } from '@/ai/types';
 import { createId } from '@/domain/ids';
@@ -176,11 +176,13 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
   msg,
   expandedLocator,
   onToggleCitation,
+  onCreateCard,
   evidence,
 }: {
   msg: ChatMessage;
   expandedLocator: string | null;
   onToggleCitation: (locator: string) => void;
+  onCreateCard?: (msg: ChatMessage) => void;
   evidence: BariChatSourceSegment[];
 }) {
   const [copied, setCopied] = useState(false);
@@ -217,15 +219,28 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
             </View>
           ) : null}
           {!msg.id.startsWith('msg-greeting') ? (
-            <Pressable
-              accessibilityLabel="Copy Bari reply"
-              accessibilityRole="button"
-              onPress={() => void handleCopy()}
-              style={styles.copyButton}
-            >
-              <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={13} color={colors.inkSoft} />
-              {copied ? <Text style={styles.copyLabel}>Copied</Text> : null}
-            </Pressable>
+            <View style={styles.headerActionsRight}>
+              {onCreateCard ? (
+                <Pressable
+                  accessibilityLabel="Create flashcard from Bari reply"
+                  accessibilityRole="button"
+                  onPress={() => onCreateCard(msg)}
+                  style={styles.copyButton}
+                >
+                  <Ionicons name="add-circle-outline" size={13} color={colors.blueDark} />
+                  <Text style={styles.makeCardLabel}>Make card</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityLabel="Copy Bari reply"
+                accessibilityRole="button"
+                onPress={() => void handleCopy()}
+                style={styles.copyButton}
+              >
+                <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={13} color={colors.inkSoft} />
+                {copied ? <Text style={styles.copyLabel}>Copied</Text> : null}
+              </Pressable>
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -355,6 +370,7 @@ export function BariChatModal({
   const [confirmClose, setConfirmClose] = useState(false);
   const [cloudReadiness, setCloudReadiness] = useState<CloudAiReadiness | null>(null);
   const [slowWake, setSlowWake] = useState(false);
+  const [streamingText, setStreamingText] = useState<string | null>(null);
   const requestController = useRef<AbortController | null>(null);
   const pendingAnswers = useRef(new Map<string, () => Promise<void>>());
   const historyLock = useRef(false);
@@ -387,7 +403,7 @@ export function BariChatModal({
     requestController.current?.abort(); requestController.current = null;
     pendingAnswers.current.clear(); historyLock.current = false;
     setFailedSaves({}); setNotice(null); setHasMore(false); setNextCursor(undefined); setLoadingHistory(false);
-    setSuggestExplainMode(false); setCanRetryLast(false); lastQueryRef.current = null;
+    setSuggestExplainMode(false); setCanRetryLast(false); setStreamingText(null); lastQueryRef.current = null;
     sendLock.current = false;
     setLoading(false);
     setConversationId(null);
@@ -480,20 +496,34 @@ export function BariChatModal({
     lastQueryRef.current = { text, history, activeEvidence, targetConversation };
     const controller = new AbortController(); requestController.current = controller;
     setBariState('thinking');
+    setStreamingText(null);
     setSuggestExplainMode(false);
     setCanRetryLast(false);
     try {
-      const response = await sendBariChatMessage({
+      const requestPayload = {
         conversationId: targetConversation,
         message: text,
         history,
         evidence: activeEvidence,
         mode: activeMode,
         deckId: contextType === 'deck' ? contextId : undefined,
-      }, {
+      };
+      const requestOptions = {
         accessTokenProvider: createSupabaseAccessTokenProvider(), signal: controller.signal,
-      });
+      };
+      const response = activeMode === 'explain' && typeof sendBariChatMessageStream === 'function'
+        ? await sendBariChatMessageStream(requestPayload, requestOptions, {
+            onDelta: (partial) => {
+              if (version === epoch.current && !controller.signal.aborted) {
+                autoScroll.current = true;
+                setStreamingText(partial);
+                setBariState('explaining');
+              }
+            },
+          })
+        : await sendBariChatMessage(requestPayload, requestOptions);
       if (version !== epoch.current || controller.signal.aborted) return;
+      setStreamingText(null);
       const isLocalFallback = response.generation.provider === 'local-fallback';
       const warnings = Array.isArray(response.warnings) ? response.warnings : [];
       const insufficientSupport = warnings.includes('insufficient-source-support');
@@ -537,7 +567,10 @@ export function BariChatModal({
       if (version !== epoch.current || controller.signal.aborted) return;
       setCanRetryLast(true);
       setBariState('error'); setNotice('The answer did not finish. Your saved question remains available. You can ask again; a new request may reach the configured service.');
-    } finally { if (requestController.current === controller) requestController.current = null; }
+    } finally {
+      setStreamingText(null);
+      if (requestController.current === controller) requestController.current = null;
+    }
   }
 
   async function handleSend(promptText?: string) {
@@ -637,6 +670,38 @@ export function BariChatModal({
     finally { sendLock.current = false; setLoading(false); }
   }
 
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  const createCardFromMessage = useCallback((bariMsg: ChatMessage) => {
+    const currentMessages = messagesRef.current;
+    const msgIdx = currentMessages.findIndex((m) => m.id === bariMsg.id);
+    let derivedPrompt = contextTitle?.trim() || 'Study Concept';
+    if (msgIdx > 0) {
+      for (let i = msgIdx - 1; i >= 0; i -= 1) {
+        if (currentMessages[i].role === 'user' && currentMessages[i].text.trim()) {
+          derivedPrompt = currentMessages[i].text.trim().slice(0, 300);
+          break;
+        }
+      }
+    }
+    const cleanAnswer = bariMsg.text
+      .replace(/^Selected source excerpts:\s*/i, '')
+      .trim()
+      .slice(0, 1500);
+    onClose();
+    void import('expo-router').then(({ router }) => {
+      router.push({
+        pathname: '/card/new',
+        params: {
+          ...(contextType === 'deck' && contextId ? { deckId: contextId } : {}),
+          prompt: derivedPrompt,
+          answer: cleanAnswer,
+        },
+      });
+    });
+  }, [contextId, contextTitle, contextType, onClose]);
+
   const toggleCitation = useCallback((locator: string) => {
     setExpandedCitation((prev) => (prev === locator ? null : locator));
   }, []);
@@ -646,9 +711,10 @@ export function BariChatModal({
       evidence={evidence}
       expandedLocator={expandedCitation}
       msg={item}
+      onCreateCard={createCardFromMessage}
       onToggleCitation={toggleCitation}
     />
-  ), [evidence, expandedCitation, toggleCitation]);
+  ), [createCardFromMessage, evidence, expandedCitation, toggleCitation]);
 
   return (
     <Modal animationType="slide" transparent visible={visible} onRequestClose={closeChat}>
@@ -772,15 +838,31 @@ export function BariChatModal({
             style={styles.scrollArea}
             ListFooterComponent={
               loading ? (
-                <View style={[styles.messageBubble, styles.bariBubble, styles.loadingBubble]}>
-                  <BariMascot size="sm" expression="thinking" />
-                  <ActivityIndicator color={colors.teal} size="small" style={styles.loadingSpinner} />
-                  <Text style={styles.loadingText}>
-                    {slowWake
-                      ? 'Waking Cloud AI server (free hosting may take 30–50s on first request)…'
-                      : 'Bari is reading your notes…'}
-                  </Text>
-                </View>
+                streamingText ? (
+                  <View style={[styles.messageBubble, styles.bariBubble]}>
+                    <View style={styles.bariHeaderRow}>
+                      <BariMascot size="sm" expression="explaining" showBadge animated={false} />
+                      <Text style={styles.bariName}>Bari</Text>
+                      <View style={styles.provenancePill}>
+                        <Text numberOfLines={1} style={styles.provenanceText}>Cloud AI · Streaming</Text>
+                      </View>
+                    </View>
+                    <FormattedMessageText
+                      text={streamingText}
+                      style={[styles.messageText, styles.bariMessageText]}
+                    />
+                  </View>
+                ) : (
+                  <View style={[styles.messageBubble, styles.bariBubble, styles.loadingBubble]}>
+                    <BariMascot size="sm" expression="thinking" />
+                    <ActivityIndicator color={colors.teal} size="small" style={styles.loadingSpinner} />
+                    <Text style={styles.loadingText}>
+                      {slowWake
+                        ? 'Waking Cloud AI server (free hosting may take 30–50s on first request)…'
+                        : 'Bari is reading your notes…'}
+                    </Text>
+                  </View>
+                )
               ) : null
             }
             renderItem={renderMessageItem}
@@ -1187,13 +1269,23 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
   },
   copyButton: {
-    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: radii.sm,
+  },
+  headerActionsRight: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  makeCardLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 10,
+    color: colors.blueDark,
   },
   copyLabel: {
     fontFamily: fonts.medium,
