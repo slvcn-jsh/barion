@@ -70,10 +70,17 @@ def evaluate_production_candidate(
     sanitized, removed_content = _sanitize(card, initial)
     reevaluated = evaluate_once(sanitized, segments, verifier, verification_deadline=verification_deadline)
     reevaluated_policy: PolicyResult = reevaluated["policy"]
+    final_disposition = (
+        "PUBLISH"
+        if reevaluated_policy.decision == "PUBLISH"
+        else "REJECT"
+        if reevaluated_policy.decision == "REJECT"
+        else "REVIEW"
+    )
     sanitization = {
         "version": SANITIZATION_VERSION,
         "initialDisposition": "SANITIZE",
-        "finalDisposition": reevaluated_policy.decision,
+        "finalDisposition": final_disposition,
         "removedContent": removed_content,
         "reason": "Unsupported removable optional content removed.",
         "reevaluated": True,

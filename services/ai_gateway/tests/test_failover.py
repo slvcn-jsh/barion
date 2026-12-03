@@ -220,3 +220,37 @@ async def test_failover_circuit_breaker_cooldown_and_recovery() -> None:
     assert fourth.model_id == "gemini-3.8-flash"
     assert p2.call_count == 4
     assert p1.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_failover_cools_down_404_rejected_primary_and_skips_for_5_minutes() -> None:
+    now = [100.0]
+    p1 = MockProvider(
+        "gemini-primary",
+        "gemini-2.5-flash",
+        should_fail=True,
+        error=GatewayError("provider_rejected_request", "Model retired", 502, False, "gemini", {"providerStatus": 404}),
+    )
+    p2 = MockProvider("gemini-fallback", "gemini-3.5-flash-lite")
+    failover = FailoverGenerationProvider([p1, p2], cooldown_seconds=45.0, clock=lambda: now[0])
+
+    first = await failover.generate_cards(_make_card_request("dead-1"))
+    assert first.model_id == "gemini-3.5-flash-lite"
+    assert first.diagnostics["fallbackUsed"] is True
+    assert first.diagnostics["fallbackReason"] == "provider_rejected_request"
+    assert p1.call_count == 1
+    assert p2.call_count == 1
+
+    now[0] += 120.0
+    second = await failover.generate_cards(_make_card_request("dead-2"))
+    assert second.model_id == "gemini-3.5-flash-lite"
+    assert second.diagnostics["skippedModels"] == ["gemini-2.5-flash"]
+    assert second.diagnostics["fallbackReason"] == "cooldown:provider_rejected_request"
+    assert p1.call_count == 1
+    assert p2.call_count == 2
+
+    p1.should_fail = False
+    now[0] += 200.0
+    third = await failover.generate_cards(_make_card_request("dead-3"))
+    assert third.model_id == "gemini-2.5-flash"
+    assert p1.call_count == 2

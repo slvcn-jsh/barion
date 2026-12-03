@@ -24,7 +24,10 @@ _COOLDOWN_ERROR_CODES = frozenset({
     "provider_unavailable",
     "provider_rate_limited",
     "provider_timeout",
+    "provider_rejected_request",
 })
+
+_REJECTED_NOT_FOUND_COOLDOWN_SECONDS = 300.0
 
 
 class FailoverGenerationProvider:
@@ -88,9 +91,10 @@ class FailoverGenerationProvider:
             if remaining <= .001:
                 raise last_error or GatewayError("provider_timeout", "Provider chain deadline exceeded.", 504, True,
                     diagnostics={"requestId": total.request_id})
-            later = [self.providers[later_idx] for later_idx in attempt_order[attempt_pos + 1:]]
-            requested_reserve = sum(float(getattr(item, "timeout_seconds", 20)) for item in later)
-            reserve = min(requested_reserve, remaining / 2) if later else 0
+            later_indices = attempt_order[attempt_pos + 1:]
+            later = [self.providers[later_idx] for later_idx in later_indices]
+            requested_reserve = _reserve_seconds(self.providers, later_indices, self._cooldowns)
+            reserve = min(requested_reserve, remaining / 2) if later and requested_reserve > 0 else 0
             stage = RequestBudget(total.request_id, total.clock() + remaining - reserve, total.clock)
             attempted_models.append(provider.model)
             emitted_delta = False
@@ -146,12 +150,7 @@ class FailoverGenerationProvider:
                         return
             except GatewayError as error:
                 last_error = error
-                if (
-                    error.code in _COOLDOWN_ERROR_CODES
-                    and len(self.providers) > 1
-                    and self.cooldown_seconds > 0
-                ):
-                    self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
+                self._maybe_cooldown(idx, error)
                 _attach_failover_diagnostics(error, provider.model, attempted_models)
                 can_failover = bool(later) and (
                     error.code == "provider_rejected_request"
@@ -184,9 +183,10 @@ class FailoverGenerationProvider:
             if remaining <= .001:
                 raise last_error or GatewayError("provider_timeout", "Provider chain deadline exceeded.", 504, True,
                     diagnostics={"requestId": total.request_id})
-            later = [self.providers[later_idx] for later_idx in attempt_order[attempt_pos + 1:]]
-            requested_reserve = sum(float(getattr(item, "timeout_seconds", 20)) for item in later)
-            reserve = min(requested_reserve, remaining / 2) if later else 0
+            later_indices = attempt_order[attempt_pos + 1:]
+            later = [self.providers[later_idx] for later_idx in later_indices]
+            requested_reserve = _reserve_seconds(self.providers, later_indices, self._cooldowns)
+            reserve = min(requested_reserve, remaining / 2) if later and requested_reserve > 0 else 0
             stage = RequestBudget(total.request_id, total.clock() + remaining - reserve, total.clock)
             attempted_models.append(provider.model)
             try:
@@ -216,12 +216,7 @@ class FailoverGenerationProvider:
                 )
             except GatewayError as error:
                 last_error = error
-                if (
-                    error.code in _COOLDOWN_ERROR_CODES
-                    and len(self.providers) > 1
-                    and self.cooldown_seconds > 0
-                ):
-                    self._cooldowns[idx] = (self._clock() + self.cooldown_seconds, error.code)
+                self._maybe_cooldown(idx, error)
                 _attach_failover_diagnostics(error, provider.model, attempted_models)
                 can_failover = bool(later) and (
                     error.code == "provider_rejected_request"
@@ -233,10 +228,32 @@ class FailoverGenerationProvider:
                                provider.id, provider.model, error.code)
         raise last_error or RuntimeError("No provider succeeded.")
 
+    def _maybe_cooldown(self, idx: int, error: GatewayError) -> None:
+        if error.code in _COOLDOWN_ERROR_CODES and len(self.providers) > 1 and self.cooldown_seconds > 0:
+            self._cooldowns[idx] = (self._clock() + _cooldown_duration(error, self.cooldown_seconds), error.code)
+
     async def close(self) -> None:
         for provider in self.providers:
             if hasattr(provider, "close"):
                 await provider.close()
+
+
+def _cooldown_duration(error: GatewayError, base_cooldown: float) -> float:
+    if error.code == "provider_rejected_request" and (error.diagnostics or {}).get("providerStatus") == 404:
+        return max(base_cooldown, _REJECTED_NOT_FOUND_COOLDOWN_SECONDS)
+    return base_cooldown
+
+
+def _reserve_seconds(
+    providers: Sequence[GenerationProvider],
+    later_indices: Sequence[int],
+    cooldowns: dict[int, tuple[float, str]],
+) -> float:
+    return sum(
+        float(getattr(providers[later_idx], "timeout_seconds", 20))
+        for later_idx in later_indices
+        if cooldowns.get(later_idx, (0.0, ""))[1] != "provider_rejected_request"
+    )
 
 
 def _attach_failover_diagnostics(

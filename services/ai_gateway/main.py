@@ -239,7 +239,17 @@ def create_app(
         dependencies=[Depends(auth)],
     )
     async def card_generation(request: CardGenerationRequest) -> CardGenerationResponse:
-        if request.model != resolved_settings.card_generation_policy.model_id:
+        allowed_models = {
+            resolved_settings.card_generation_policy.model_id,
+            *(
+                (resolved_settings.card_generation_policy.fallback_model_id,)
+                if resolved_settings.card_generation_policy.fallback_model_id
+                else ()
+            ),
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+        }
+        if request.model not in allowed_models:
             raise GatewayError("model_not_allowed", "Requested model is not enabled.", 422)
         if len(request.systemPrompt) + len(request.userPrompt) > resolved_settings.max_input_characters:
             raise GatewayError("request_too_large", "Generation input is too large.", 413)

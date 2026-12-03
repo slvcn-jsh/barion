@@ -26,5 +26,5 @@ def build_task_provider(api_key: str, policy: EffectiveTaskPolicy, *,
     if not policy.fallback_model_id:
         return primary
     fallback = provider_type(api_key, policy.fallback_model_id, policy.timeout_seconds,
-                             max_attempts=1, **common)
+                             max_attempts=min(2, policy.max_attempts), **common)
     return FailoverGenerationProvider([primary, fallback])

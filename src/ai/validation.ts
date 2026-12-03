@@ -78,13 +78,13 @@ export async function parseGroundedCardResponse(
       continue;
     }
     const evidenceSpan = await resolveSourceSpan(segment.text, evidenceText);
-    const serverSpan = candidate.evidenceSpan === undefined
+    const serverSpan = candidate.evidenceSpan === undefined || candidate.evidenceSpan === null
       ? null
       : parseSourceSpan(candidate.evidenceSpan, `${path}.evidenceSpan`, issues);
     if (serverSpan && !sameSourceSpan(serverSpan, evidenceSpan)) {
       issues.push({ path: `${path}.evidenceSpan`, reason: 'must match locally resolved source coordinates and hashes' });
     }
-    const evaluation = candidate.evaluation === undefined
+    const evaluation = candidate.evaluation === undefined || candidate.evaluation === null
       ? sourceSpanEvaluation(evidenceSpan)
       : parseProductionEvaluation(candidate.evaluation, {
         segmentId,
@@ -131,7 +131,7 @@ function readOptionalString(
   minimumLength: number,
   maximumLength: number,
 ) {
-  if (record[key] === undefined) return undefined;
+  if (record[key] === undefined || record[key] === null) return undefined;
   return readString(record, key, parentPath, issues, minimumLength, maximumLength) ?? undefined;
 }
 
@@ -141,7 +141,7 @@ function readOptionalLiteral<T extends string>(
   path: string,
   issues: ValidationIssue[],
 ) {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   return readLiteral(value, allowed, path, issues) ?? undefined;
 }
 
@@ -230,7 +230,7 @@ function parseProductionEvaluation(
   const pedagogyStatus = readLiteral(evaluation.pedagogyStatus, ['not_evaluated', 'acceptable', 'review'] as const, `${path}.pedagogyStatus`, issues);
   const publicationDisposition = readLiteral(evaluation.publicationDisposition, DISPOSITION, `${path}.publicationDisposition`, issues);
   const reasonCodes = readStringArray(evaluation.reasonCodes, `${path}.reasonCodes`, issues);
-  const validationCodes = evaluation.validationCodes === undefined
+  const validationCodes = evaluation.validationCodes === undefined || evaluation.validationCodes === null
     ? []
     : readStringArray(evaluation.validationCodes, `${path}.validationCodes`, issues);
   const claimResults = parseClaimResults(evaluation.claimResults, `${path}.claimResults`, issues);

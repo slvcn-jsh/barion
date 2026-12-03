@@ -216,6 +216,34 @@ describe('parseGroundedCardResponse', () => {
     await expect(parseGroundedCardResponse({ candidates: [candidate, candidate] }, segments, 1))
       .rejects.toThrow(AIResponseValidationError);
   });
+
+  it('accepts FastAPI-serialized null optional fields without failing batch validation', async () => {
+    const span = await resolveSourceSpan(segments[0].text, segments[0].text);
+    const evaluation = evaluated(span);
+    const result = await parseGroundedCardResponse({
+      candidates: [{
+        targetId: null,
+        frontStyle: null,
+        segmentId: 'segment-1',
+        cardType: 'mechanism',
+        learningObjective: 'Recall how metformin affects glucose handling.',
+        question: 'How does metformin affect glucose handling?',
+        answer: 'Answer: Metformin reduces hepatic glucose production and improves insulin sensitivity.',
+        evidenceText: segments[0].text,
+        evidenceSpan: span,
+        evaluation: {
+          ...evaluation,
+          sanitization: null,
+          validationCodes: null,
+        },
+      }],
+    }, segments, 3);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].targetId).toBeUndefined();
+    expect(result[0].frontStyle).toBeUndefined();
+    expect(result[0].evaluation?.publicationDisposition).toBe('PUBLISH');
+  });
 });
 
 type EvaluationFixture = ProductionEvaluation & {
