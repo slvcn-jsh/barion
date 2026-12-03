@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef } from 'react';
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { formatCardTypeLabel, formatClozeFront, isClozePrompt, parseClozeBackParts } from '@/cards/cloze';
 import type { EvidenceDisplay, ReviewStyle, StudyCard } from '@/domain/types';
 import { useReducedMotion } from '@/hooks/useScreenActivity';
 import { SourceProvenance } from '@/components/SourceProvenance';
@@ -17,15 +18,20 @@ type Props = {
 };
 
 export function getStudyCardRevealAccessibility(prompt: string, revealed: boolean) {
+  const safePrompt = isClozePrompt(prompt) ? formatClozeFront(prompt) : prompt;
   return {
     accessibilityHint: 'Reveals the answer for this study card',
-    accessibilityLabel: `Reveal answer: ${prompt}`,
+    accessibilityLabel: `Reveal answer: ${safePrompt}`,
     accessibilityRole: 'button' as const,
     accessibilityState: { expanded: revealed },
   };
 }
 
 export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compact' }: Props) {
+  const clozeMode = isClozePrompt(card.prompt);
+  const frontPrompt = clozeMode ? formatClozeFront(card.prompt) : card.prompt;
+  const clozeBackParts = clozeMode ? parseClozeBackParts(card.prompt) : null;
+  const typeLabel = formatCardTypeLabel(card.cardType);
   const reducedMotion = useReducedMotion();
   const flip = useRef(new Animated.Value(revealed ? 1 : 0)).current;
 
@@ -85,11 +91,18 @@ export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compa
                   {card.deckTitle}
                 </Text>
               </View>
+              {typeLabel ? (
+                <View style={styles.typePill}>
+                  <Text numberOfLines={1} style={styles.typePillText}>
+                    {typeLabel}
+                  </Text>
+                </View>
+              ) : null}
             </View>
 
             <View style={styles.centerContent}>
               <Text adjustsFontSizeToFit minimumFontScale={0.72} style={styles.prompt}>
-                {card.prompt}
+                {frontPrompt}
               </Text>
             </View>
 
@@ -119,6 +132,13 @@ export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compa
                 Answer
               </Text>
             </View>
+            {typeLabel ? (
+              <View style={styles.typePill}>
+                <Text numberOfLines={1} style={styles.typePillText}>
+                  {typeLabel}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
           <ScrollView
@@ -128,6 +148,17 @@ export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compa
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.answerContent}>
+              {clozeBackParts ? (
+                <View style={styles.clozeCompletedCard}>
+                  <Text style={styles.clozeCompletedText}>
+                    {clozeBackParts.map((part, idx) => (
+                      <Text key={`cloze-${idx}`} style={part.isCloze ? styles.clozeBlankRevealed : undefined}>
+                        {part.text}
+                      </Text>
+                    ))}
+                  </Text>
+                </View>
+              ) : null}
               <StructuredAnswer answer={card.answer} variant="study" />
               <SourceProvenance key={`${card.id}:${evidenceDisplay}`} evidence={card.evidence} initialExpanded={evidenceDisplay === 'expanded'} />
             </View>
@@ -174,6 +205,25 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     paddingHorizontal: 8,
+  },
+  clozeBlankRevealed: {
+    color: colors.tealDark,
+    fontFamily: fonts.extraBold,
+  },
+  clozeCompletedCard: {
+    backgroundColor: colors.surfaceMuted,
+    borderColor: colors.line,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    marginBottom: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  clozeCompletedText: {
+    color: colors.ink,
+    fontFamily: fonts.medium,
+    fontSize: 15,
+    lineHeight: 22,
   },
   container: {
     borderRadius: radii.md,
@@ -238,5 +288,18 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontFamily: fonts.medium,
     fontSize: 12,
+  },
+  typePill: {
+    backgroundColor: colors.canvas,
+    borderColor: colors.line,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  typePillText: {
+    color: colors.slate,
+    fontFamily: fonts.bold,
+    fontSize: 11,
   },
 });

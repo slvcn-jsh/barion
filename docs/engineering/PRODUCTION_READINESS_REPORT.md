@@ -18,11 +18,11 @@ Detailed changes and evidence: [implementation results](IMPLEMENTATION_RESULTS_2
 | TypeScript | Pass |
 | ESLint | 0 errors, 0 warnings |
 | Node tooling/security/deploy/native tests | 23 pass (`npm run native:readiness` `ok: true`) |
-| Jest | 81 suites / 465 tests pass |
-| Python services | 390 pass; 2 explicit frozen-artifact skips |
+| Jest | 81 suites / 469 tests pass |
+| Python services | 392 pass; 2 explicit frozen-artifact skips |
 | Browser default / 320×700 / mocked AI fallback | 17/17 / 17/17 / 4/4 pass |
 | Production web export, `deploy:verify`, preflight & static `dist/` Chromium | Pass (`vercel.json` + `render.yaml` + Dockerfiles valid; `dist/` exported clean with 0 leaked keys across 8 files & `crossOriginIsolated: true` on 7 direct SPA routes) |
-| Hosted GitHub Actions CI & Docker builds | Pass through PR #15 (`47024753709` — `fast-ci`, `docker-containers`, `browser-acceptance`, plus PR #1–#14 & `master` runs) |
+| Hosted GitHub Actions CI & Docker builds | Pass through PR #16 (`47106798641` — `fast-ci`, `docker-containers`, `browser-acceptance`, plus PR #1–#15 & `master` runs) |
 | Local gateway health/auth | Both HTTP 200 |
 | Gemini catalog / embeddings | Catalog HTTP 200; corrected live embedding returns 768 dimensions |
 | Gemini generation / chat | Synthetic `cards` succeeded (HTTP 200, `PUBLISH: 1`, `gemini-3.8-flash`); synthetic `chat` hit HTTP 503 on both `gemini-3.8-flash` and fallback `gemini-3.5-flash-lite` (`8/8` canary budget used) |

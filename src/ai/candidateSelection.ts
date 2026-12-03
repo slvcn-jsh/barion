@@ -16,7 +16,7 @@ export type CandidateSelection = {
   maxCards: number;
 };
 
-const ABSOLUTE_MAX_CARDS = 18;
+const ABSOLUTE_MAX_CARDS = 40;
 const CARDS_PER_PAGE = 8;
 
 const IGNORED_TOKENS = new Set([

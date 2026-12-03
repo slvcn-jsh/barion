@@ -38,7 +38,7 @@ test.describe('local-first card generation', () => {
     expect(runtimeErrors).toEqual([]);
   });
 
-  test('keeps local deck usable while automatic Smart Enhancement is pending', async ({ page }, testInfo) => {
+  test('queues AI generation cleanly without local fallback cards while Cloud AI is pending or unavailable', async ({ page }, testInfo) => {
     let gatewayRequestCount = 0;
     let releaseGateway;
     let markGatewayStarted;
@@ -57,43 +57,27 @@ test.describe('local-first card generation', () => {
     });
 
     await enableCloudAi(page);
-    await importSource(page, 'local-first-baseline.txt');
+    await importSource(page, 'ai-first-pending.txt', sourceText, /CREATING AI STUDY SET|Preparing high-yield AI study cards/);
     await gatewayStarted;
 
-    await expect(page.getByText('BARI AI IMPROVING CARDS', { exact: true })).toBeVisible();
-    await expect(page.getByText(/source-matched cards? in this set/)).toBeVisible();
+    await expect(page.getByText('CREATING AI STUDY SET', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Preparing high-yield AI study cards/)).toBeVisible();
     releaseGateway();
     await expect(page.getByText(/Automatic retry scheduled/)).toBeVisible();
-    await expect(page.getByText('READY TO REVIEW', { exact: true })).toBeVisible();
+    await expect(page.getByText('AI GENERATION QUEUED', { exact: true })).toBeVisible();
+    await expect(page.getByText('0 study cards in this set')).toBeVisible();
     expect(gatewayRequestCount).toBe(1);
 
-    const sourceUrl = page.url();
-    const backup = await downloadBackup(page, testInfo, 'local-first-baseline');
-    const localJob = latestGenerationJob(backup, (job) => job.generation_mode === 'LOCAL_BASELINE');
-    expect(localJob).toEqual(expect.objectContaining({
-      status: 'completed',
-      generation_mode: 'LOCAL_BASELINE',
-      provider_id: 'local-extractive',
-      model_id: 'barion-extractive-rules',
-      failure_reason: null,
-      remote_candidate_count: 0,
-      held_candidate_count: 0,
-    }));
-    expect(localJob.published_card_count).toBeGreaterThan(0);
-
-    // Re-open source directly after leaving the data screen. Browser history
-    // can restore the native stack without rehydrating Expo Router's press
-    // handlers on Windows web runs.
-    await page.goto(sourceUrl, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText(/source-matched cards? in this set/)).toBeVisible();
-    await page.getByRole('button', { name: /Browse all/ }).click();
-    await expect(page.getByText(/in session/i)).toBeVisible();
-    await page.getByRole('button', { name: 'Reveal', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Next card|Finish browsing/ })).toBeVisible();
+    const backup = await downloadBackup(page, testInfo, 'ai-first-pending');
+    const localJobs = backup.payload.tables.generation_jobs.filter((job) => job.generation_mode === 'LOCAL_BASELINE');
+    const queuedJob = latestGenerationJob(backup, (job) => job.status === 'queued' && job.failure_reason === 'provider_unavailable');
+    expect(localJobs).toHaveLength(0);
+    expect(queuedJob.published_card_count).toBe(0);
+    expect(backup.payload.tables.cards.filter((card) => card.status === 'source_extracted')).toHaveLength(0);
     expect(runtimeErrors).toEqual([]);
   });
 
-  test('keeps local cards ready when optional Smart Generation is rate limited', async ({ page }, testInfo) => {
+  test('does not substitute local fallback cards when Smart Generation is rate limited', async ({ page }, testInfo) => {
     const runtimeErrors = collectRuntimeErrors(page);
     let gatewayRequestCount = 0;
     await page.route(gatewayCardGenerationURL, async (route) => {
@@ -106,18 +90,14 @@ test.describe('local-first card generation', () => {
     });
 
     await enableCloudAi(page);
-    await importSource(page, 'local-first-rate-limit.txt');
-    await expect(page.getByText('READY TO REVIEW', { exact: true })).toBeVisible();
-    const cardsBeforeEnhancement = await sourceCardCount(page);
+    await importSource(page, 'ai-first-rate-limit.txt', sourceText, /AI GENERATION QUEUED|Automatic retry scheduled/);
 
     await expect(page.getByText(/Automatic retry scheduled/)).toBeVisible();
-    await expect(page.getByText(/source-matched cards? in this set/)).toBeVisible();
-    await expect(page.getByText(/remain available/)).toBeVisible();
+    await expect(page.getByText('0 study cards in this set')).toBeVisible();
     await expect(page.getByText(/rate_limited|RESOURCE_EXHAUSTED|HTTP 429/i)).toHaveCount(0);
-    expect(await sourceCardCount(page)).toBe(cardsBeforeEnhancement);
     expect(gatewayRequestCount).toBeGreaterThan(0);
 
-    const backup = await downloadBackup(page, testInfo, 'local-first-rate-limit');
+    const backup = await downloadBackup(page, testInfo, 'ai-first-rate-limit');
     const queuedJob = latestGenerationJob(backup, (job) => job.status === 'queued' && job.failure_reason === 'rate_limited');
     expect(queuedJob).toEqual(expect.objectContaining({
       status: 'queued',
@@ -129,6 +109,7 @@ test.describe('local-first card generation', () => {
       failure_reason: 'rate_limited',
     }));
     expect(queuedJob.next_attempt_at).toBeTruthy();
+    expect(backup.payload.tables.cards.filter((card) => card.status === 'source_extracted')).toHaveLength(0);
     expect(runtimeErrors).toEqual([]);
   });
 
@@ -161,7 +142,12 @@ test.describe('local-first card generation', () => {
     });
 
     await enableCloudAi(page);
-    await importSource(page, 'smart-generation-60.txt', sixtyCandidateSourceText);
+    await importSource(
+      page,
+      'smart-generation-60.txt',
+      sixtyCandidateSourceText,
+      /CREATING AI STUDY SET|Preparing high-yield AI study cards|source-matched cards? in this set/,
+    );
     // Measure Smart Enhancement itself. Browser/Metro bootstrap and file
     // chooser latency are setup costs, not persistence latency under test.
     const enhancementStartedAt = Date.now();
@@ -219,7 +205,12 @@ async function enableCloudAi(page) {
   await expect(toggle).toBeChecked();
 }
 
-async function importSource(page, filename, content = sourceText) {
+async function importSource(
+  page,
+  filename,
+  content = sourceText,
+  waitForText = /source-matched cards? in this set|Preparing high-yield AI study cards/,
+) {
   await page.goto('/sources', { waitUntil: 'domcontentloaded' });
   await expect(page.getByText('Turn your notes into study decks', { exact: true })).toBeVisible();
 
@@ -235,7 +226,7 @@ async function importSource(page, filename, content = sourceText) {
     buffer: Buffer.from(content),
   });
 
-  await expect(page.getByText(/source-matched cards? in this set/)).toBeVisible();
+  await expect(page.getByText(waitForText)).toBeVisible();
 }
 
 function createGroundedCandidates(segments, count, requestIndex) {

@@ -19,7 +19,10 @@ _ABBREVIATIONS = (
 )
 _VERB = re.compile(r"\b(is|are|was|were|has|have|causes?|increases?|decreases?|reduces?|prevents?|requires?|includes?|means?|indicates?|must|should|wait|avoid|start|stop|discontinue|maintain|monitor|administer)\b", re.I)
 _NEGATION = re.compile(r"\b(no|not|never|neither|without|doesn't|does not|isn't|is not|cannot|can't|avoid)\b", re.I)
-_MEDICAL_HIGH = re.compile(r"\b(dose|dosage|medication|drug|alcohol|interaction|toxicity|toxic|serum|lab|diagnostic|threshold|pregnan|pediatric|child|infant|emergency|airway|breathing|circulation|start|initiat|stop|discontinue|administer|wait|mg|mcg|meq|mmol|route)\b", re.I)
+_MEDICAL_HIGH = re.compile(
+    r"\b(dose|dosage|toxicity|toxic|overdose|mg|mcg|meq|mmol|emergency|airway|breathing|circulation|anaphylaxis|fatal|life-threatening)\b",
+    re.I,
+)
 _MEDICAL_CRITICAL = re.compile(r"\b(emergency|airway|breathing|circulation|fatal|life-threatening|resuscitat|anaphylaxis|overdose)\b", re.I)
 _TIMING_CONTEXT = re.compile(
     r"\b(dose|dosage|administer|medication|drug|infus|wait|every|repeat|before|after|half-life|onset|peak|washout|disulfiram|lithium|antibiotic|insulin|heparin|warfarin|timing|within)\b",

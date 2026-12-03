@@ -121,7 +121,7 @@ export default function SourcesScreen() {
     <AppShell active="add">
       <ScrollView contentContainerStyle={styles.container}>
         <LoadErrorNotice message={loadError} onRetry={() => void loadData()} />
-        {importing ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>Preparing your source. Import continues if you leave this screen.</Text> : null}
+        {importing ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>Reading your material and creating your AI study deck…</Text> : null}
         {/* Header */}
         <View style={styles.intro}>
           <View style={styles.introIcon}>

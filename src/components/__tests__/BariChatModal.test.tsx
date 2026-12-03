@@ -260,3 +260,27 @@ it('shows Make card action on non-greeting Bari reply', async () => {
   );
   await waitFor(() => expect(screen.getByLabelText('Create flashcard from Bari reply')).toBeTruthy());
 });
+
+it('renders markdown headings, inline code spans, and context-adaptive suggestions', async () => {
+  mockConversation.mockResolvedValue({
+    id: 'conv-headings',
+    messages: [{
+      id: 'm-headings',
+      role: 'bari',
+      text: '### Mechanism\nInhibits `NKCC2` in the thick ascending limb.',
+      citations: [],
+      evidence,
+      provenanceLabel: 'Cloud AI · Explain',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    }],
+    hasMore: false,
+  });
+
+  const screen = await render(
+    <BariChatModal visible onClose={() => undefined} contextType="card" contextId="c1" evidence={evidence} />,
+  );
+  await waitFor(() => expect(screen.getByText('Mechanism')).toBeTruthy());
+  expect(screen.getByText(' NKCC2 ')).toBeTruthy();
+  expect(screen.queryByText(/###/)).toBeNull();
+  expect(screen.getByText('Break down why this is right')).toBeTruthy();
+});

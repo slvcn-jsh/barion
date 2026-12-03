@@ -42,3 +42,26 @@ it('applies expanded evidence preference and keeps source available when compact
   await fireEvent.press(screen.getByLabelText('Toggle source provenance'));
   expect(screen.getByText('"Exact supporting evidence."')).toBeTruthy();
 });
+
+it('masks cloze deletions on the front, highlights revealed terms on back, and renders card type pill', async () => {
+  const clozeCard = {
+    ...card,
+    cardType: 'cloze-recall',
+    prompt: 'Loop diuretics inhibit the {{c1::NKCC2::cotransporter}} in the thick ascending limb.',
+    answer: 'Answer: NKCC2 cotransporter.\nWhy it matters: Inhibition drives natriuresis.\nStudy note: Watch for hypokalemia.',
+  } as StudyCard;
+
+  expect(getStudyCardRevealAccessibility(clozeCard.prompt, false).accessibilityLabel).toBe(
+    'Reveal answer: Loop diuretics inhibit the [ cotransporter ] in the thick ascending limb.',
+  );
+
+  const screen = await render(<FlipStudyCard card={clozeCard} revealed={false} onFlip={() => undefined} />);
+  expect(screen.getAllByText('Cloze Recall').length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText('Loop diuretics inhibit the [ cotransporter ] in the thick ascending limb.')).toBeTruthy();
+
+  await screen.rerender(<FlipStudyCard card={clozeCard} revealed onFlip={() => undefined} />);
+  expect(screen.getByText('Why it matters')).toBeTruthy();
+  expect(screen.getByText('Inhibition drives natriuresis.')).toBeTruthy();
+  expect(screen.getByText('Study note')).toBeTruthy();
+  expect(screen.getByText('Watch for hypokalemia.')).toBeTruthy();
+});

@@ -7,9 +7,11 @@ import { serializeGenerationCheckpoint } from '@/ai/generationCheckpoint';
 import {
   enhanceDraftsForSource,
   generateDraftsForSource,
+  generateLocalFirstStudySetForSource,
   queueSmartEnhancementForSource,
   resumeQueuedGenerationJobs,
 } from '@/storage/repositories/generationRepository';
+import { cloudTransmissionAllowed } from '@/privacy/preferences';
 
 jest.mock('@/privacy/preferences', () => ({
   cloudTransmissionAllowed: jest.fn(async () => true),
@@ -140,6 +142,7 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
           sha256: 'source-sha',
           defaultDeckId: 'deck-1',
           sourceCardCount: state.activeCardCount,
+          segmentCount: 1,
         };
       }
       if (sql.includes("status IN ('running', 'publishing')")) {
@@ -720,6 +723,23 @@ describe('local-first generation repository', () => {
     expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
     expect(state.latestJobId).toBe('job-local-queued');
     expect(state.jobStatus).toBe('completed');
+  });
+
+  it('skips local fallback baseline when Cloud AI is enabled and gateway is configured', async () => {
+    const { db, state } = createFakeDatabase();
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    mockRunBatchedGeneration.mockResolvedValue(remoteBatch([localCandidate]));
+
+    const published = await generateLocalFirstStudySetForSource('source-1');
+
+    expect(published).toBe(1);
+    expect(mockGenerateLocalBaselineCards).not.toHaveBeenCalled();
+    expect(mockRunBatchedGeneration).toHaveBeenCalledTimes(1);
+    expect(state.activeCardCount).toBe(1);
+    expect(state.sourceStatus).toBe('ready');
   });
 });
 

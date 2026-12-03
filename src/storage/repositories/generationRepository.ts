@@ -67,18 +67,29 @@ export async function generateDraftsForSource(sourceId: string): Promise<number>
 }
 
 export async function generateLocalFirstStudySetForSource(sourceId: string): Promise<number> {
-  const localCardCount = await generateDraftsForSource(sourceId);
-  if (localCardCount <= 0) return localCardCount;
+  const cloudAllowed = await cloudTransmissionAllowed();
+  let hasGateway = false;
+  if (cloudAllowed) {
+    try {
+      hasGateway = Boolean(readExpoPublicGatewayConfig()?.gatewayUrl);
+    } catch {
+      hasGateway = false;
+    }
+  }
 
-  const queued = await queueSmartEnhancementForSource(sourceId);
-  if (queued) {
-    void enhanceDraftsForSource(sourceId).catch((error) => {
+  if (cloudAllowed && hasGateway) {
+    await queueSmartEnhancementForSource(sourceId);
+    try {
+      return await enhanceDraftsForSource(sourceId);
+    } catch (error) {
       if (process.env.NODE_ENV === 'development') {
         console.warn('barion.ai.automatic_enhancement_failed', error);
       }
-    });
+      return await sourceActiveCardCount(await getDatabase(), sourceId);
+    }
   }
-  return localCardCount;
+
+  return runSourceGeneration(sourceId, 'local-baseline');
 }
 
 export async function enhanceDraftsForSource(
@@ -94,16 +105,15 @@ export async function queueSmartEnhancementForSource(sourceId: string): Promise<
   const source = await db.getFirstAsync<{
     sha256: string;
     defaultDeckId: string | null;
-    sourceCardCount: number;
+    segmentCount: number;
   }>(
     `SELECT sources.sha256, sources.default_deck_id AS defaultDeckId,
-            (SELECT COUNT(*) FROM cards JOIN notes ON notes.id = cards.note_id
-             WHERE notes.source_id = sources.id AND cards.deleted_at IS NULL) AS sourceCardCount
+            (SELECT COUNT(*) FROM source_segments WHERE source_segments.source_id = sources.id) AS segmentCount
      FROM sources
      WHERE sources.id = ? AND sources.deleted_at IS NULL AND sources.archived_at IS NULL`,
     sourceId,
   );
-  if (!source?.defaultDeckId || source.sha256 === 'built-in-curated-demo-v1' || source.sourceCardCount <= 0) {
+  if (!source?.defaultDeckId || source.sha256 === 'built-in-curated-demo-v1' || Number(source.segmentCount ?? 0) <= 0) {
     return false;
   }
 

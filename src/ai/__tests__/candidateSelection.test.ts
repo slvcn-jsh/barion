@@ -144,15 +144,15 @@ describe('selectCandidatesForAutomaticStudy', () => {
     expect(selection.dropped).toHaveLength(0);
   });
 
-  it('applies the absolute budget while selecting target anchors', () => {
-    const targets: ConceptTarget[] = Array.from({ length: 20 }, (_, index) => ({
+  it('applies the expanded budget across multi-page target anchors up to forty', () => {
+    const targets: ConceptTarget[] = Array.from({ length: 45 }, (_, index) => ({
       id: `target-${index}`,
       term: `Concept ${index}`,
       detail: `Concept ${index} has distinct source detail.`,
       importance: 'standard',
       emphasis: 'definition',
       segmentIds: [`s${index}`],
-      locator: `Page ${(index % 3) + 1}`,
+      locator: `Page ${(index % 6) + 1}`,
       targetType: 'named-concept',
       frontStyle: 'term',
       primary: true,
@@ -161,7 +161,7 @@ describe('selectCandidatesForAutomaticStudy', () => {
       candidate: candidate({
         targetId: target.id,
         segmentId: `s${index}`,
-        locator: `Page ${(index % 3) + 1}`,
+        locator: `Page ${(index % 6) + 1}`,
         question: target.term,
         answer: `Answer: Distinct fact ${index}.`,
         evidenceText: `Concept ${index}: Distinct fact ${index}.`,
@@ -169,9 +169,9 @@ describe('selectCandidatesForAutomaticStudy', () => {
       qualityScore: 0.95,
     })), 0.82, targets);
 
-    expect(selection.maxCards).toBe(18);
-    expect(selection.selected).toHaveLength(18);
-    expect(selection.dropped.filter((item) => item.reason === 'budget')).toHaveLength(2);
+    expect(selection.maxCards).toBe(40);
+    expect(selection.selected).toHaveLength(40);
+    expect(selection.dropped.filter((item) => item.reason === 'budget')).toHaveLength(5);
   });
 
   it('ranks grounded evidence coverage above equal-quality weak coverage', () => {

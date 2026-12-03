@@ -55,6 +55,15 @@ export function learnerAnswer(answer: string) {
   return visible.join('\n').trim() || answer.trim();
 }
 
+export function studyAnswerSections(answer: string): ParsedAnswerSection[] {
+  const sections = parseAnswerSections(answer);
+  const visible = sections.filter((section) => (
+    !section.label || !['recall focus', 'source linked'].includes(section.label.toLowerCase())
+  ));
+  if (visible.length) return visible;
+  return [{ body: learnerAnswer(answer) }];
+}
+
 export function answerHasLearnerHiddenMetadata(answer: string) {
   return parseAnswerSections(answer).some((section) => (
     section.label ? LEARNER_HIDDEN_LABELS.has(section.label.toLowerCase()) : false
