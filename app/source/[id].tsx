@@ -319,7 +319,7 @@ export default function SourceDetailScreen() {
             <Text style={styles.bodyText}>
               {readyCardCount > 0
                 ? `${readyCardCount} source-matched card${readyCardCount === 1 ? '' : 's'} in this set`
-                : isWaitingForGeneration || isBusy
+                : isEnhancing || isBusy
                   ? 'Preparing high-yield AI study cards from your material…'
                   : '0 study cards in this set'}
             </Text>
