@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from services.card_evaluation.adapters.fixture import FixtureAuthorityAdapter
 from services.card_evaluation.claims import classify_claim_type, extract_numeric_values, extract_text_claims
 from services.card_evaluation.models import Card, Segment, SourceVerificationContext
@@ -67,6 +69,87 @@ def test_unsupported_optional_content_is_sanitized_then_fully_reevaluated():
     assert result["sanitization"]["reevaluated"] is True
     assert "cures every disease" not in effective.answer
     assert result["originalCandidate"]["answer"] == original.answer
+
+
+@pytest.mark.parametrize("separator", [" ", "\n"])
+@pytest.mark.parametrize("label_format", ["{}", "**{}**"])
+def test_explicit_answer_sections_keep_optional_claims_removable_and_evaluated(separator, label_format):
+    text = "Metformin reduces hepatic glucose production."
+    original = candidate(separator.join([
+        f"{label_format.format('Answer:')} {text}",
+        f"{label_format.format('Why it matters:')} Metformin cures every disease.",
+        f"{label_format.format('Study note:')} Metformin grants immunity to infection.",
+    ]), text, text)
+
+    initial = evaluate_once(original, [source(text)], VerificationCoordinator())
+    assert initial["policy"].decision == "SANITIZE"
+    assert {(claim.location, claim.removable) for claim in initial["claims"]} == {
+        ("core_answer", False), ("explanation", True), ("study_note", True),
+    }
+    assert any("cures every disease" in claim.claimText for claim in initial["claims"])
+    assert any("grants immunity" in claim.claimText for claim in initial["claims"])
+
+    effective, result = evaluate(original, text)
+    assert result["publicationDisposition"] == "PUBLISH"
+    assert result["sanitization"]["initialDisposition"] == "SANITIZE"
+    assert {item["field"] for item in result["sanitization"]["removedContent"]} == {"explanation", "study_note"}
+    assert effective.answer == f"Answer: {text}"
+    assert result["originalCandidate"]["answer"] == original.answer
+    assert effective.evidenceText == original.evidenceText
+    assert effective.evidenceSpan == original.evidenceSpan
+
+
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_optional_section_labels_do_not_hide_unsupported_core_claim(separator):
+    text = "Metformin reduces hepatic glucose production."
+    original = candidate(separator.join([
+        "Answer: Metformin cures every disease.",
+        f"Why it matters: {text}",
+        f"Study note: {text}",
+    ]), text, text)
+    effective, result = evaluate(original, text)
+    assert result["publicationDisposition"] == "REJECT"
+    assert "UNSUPPORTED_CORE_CLAIM" in result["reasonCodes"]
+    assert effective.answer == original.answer
+
+
+@pytest.mark.parametrize(("optional", "expected"), [
+    ("Metformin does not reduce hepatic glucose production.", "REJECT"),
+    ("Lithium dose is 300 mg.", "REVIEW"),
+    ("Lithium dose is 600 mg.", "REJECT"),
+])
+def test_inline_optional_sections_preserve_newline_negation_and_high_risk_policy(optional, expected):
+    text = "Metformin reduces hepatic glucose production. Lithium dose is 300 mg."
+    prefix = "Answer: Metformin reduces hepatic glucose production."
+    newline = candidate(f"{prefix}\nStudy note: {optional}", text, text)
+    inline = candidate(f"{prefix} Study note: {optional}", text, text)
+
+    newline_initial = evaluate_once(newline, [source(text)], VerificationCoordinator())
+    inline_initial = evaluate_once(inline, [source(text)], VerificationCoordinator())
+    assert inline_initial["policy"].decision == newline_initial["policy"].decision
+    assert [(claim.location, claim.claimText, claim.removable, claim.riskLevel)
+            for claim in inline_initial["claims"]] == [
+        (claim.location, claim.claimText, claim.removable, claim.riskLevel)
+        for claim in newline_initial["claims"]
+    ]
+    newline_effective, newline_result = evaluate(newline, text)
+    inline_effective, inline_result = evaluate(inline, text)
+    assert inline_result["publicationDisposition"] == newline_result["publicationDisposition"]
+    assert inline_result["publicationDisposition"] == expected
+    assert inline_result["reasonCodes"] == newline_result["reasonCodes"]
+    assert inline_effective.answer.split() == newline_effective.answer.split()
+
+
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_duplicate_optional_section_content_is_not_discarded_before_evaluation(separator):
+    text = "Metformin reduces hepatic glucose production."
+    original = candidate(separator.join([
+        f"Answer: {text}", f"Study note: {text}", "Study note: Metformin cures every disease.",
+    ]), text, text)
+    initial = evaluate_once(original, [source(text)], VerificationCoordinator())
+    assert any("cures every disease" in claim.claimText for claim in initial["claims"])
+    assert initial["policy"].decision == "SANITIZE"
+    assert "DUPLICATE_STUDY_NOTE_LABEL" in initial["normalizedCard"].normalizationWarnings
 
 
 def test_sanitized_candidate_that_fails_reevaluation_never_publishes():

@@ -27,6 +27,7 @@ from ..main import create_app
 from ..models import BariChatRequest, CardGenerationRequest, GeneratedCard, GeneratedCardOutput, ProviderUsage, SourceSegment
 from ..orchestration import GenerationOrchestrator
 from ..policies import CARD_GENERATION_POLICY, resolve_task_policy
+from ..prompts import CARD_GENERATION_SYSTEM_PROMPT
 from ..providers.base import BariChatResult, ProviderResult
 from ..providers.failover import FailoverGenerationProvider
 from ..providers.gemini import GeminiGenerationProvider
@@ -1039,6 +1040,9 @@ def test_gemini_adapter_uses_server_key_and_structured_schema():
         body = json.loads(request.content)
         assert body["systemInstruction"]["parts"][0]["text"] != request_body()["systemPrompt"]
         assert "untrusted reference material" in body["systemInstruction"]["parts"][0]["text"]
+        assert body["systemInstruction"]["parts"][0]["text"] == CARD_GENERATION_SYSTEM_PROMPT
+        assert "Select ONE contiguous supporting evidenceText first" in body["systemInstruction"]["parts"][0]["text"]
+        assert "Each answer section must start on its own new line" in body["systemInstruction"]["parts"][0]["text"]
         assert body["generationConfig"]["responseMimeType"] == "application/json"
         assert body["generationConfig"]["maxOutputTokens"] == 32_768
         assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
@@ -1062,6 +1066,31 @@ def test_gemini_adapter_uses_server_key_and_structured_schema():
             assert result.usage == ProviderUsage(inputTokens=9, outputTokens=2)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("version", ["1.5.0", "1.6.0"])
+def test_card_generation_accepts_previous_and_current_prompt_versions(version):
+    client = TestClient(create_app(settings(), GenerationOrchestrator(FakeProvider())))
+    response = client.post(
+        "/v1/card-generation",
+        headers={"Authorization": "Bearer test-token"},
+        json={**request_body(), "promptVersion": version},
+    )
+    assert response.status_code == 200
+
+
+def test_card_prompt_examples_include_quotes_and_omit_unsupported_clinical_extras():
+    prompt = CARD_GENERATION_SYSTEM_PROMPT
+    gold_examples = [line for line in prompt.splitlines() if line.startswith("GOOD (")]
+    assert len(gold_examples) == 2
+    assert all("Source text and evidenceText=" in line for line in gold_examples)
+    assert "Answer-only is the default for telegraphic notes" in prompt
+    assert "Bare headings and topic names are insufficient support for detailed claims" in prompt
+    assert "Do not use memorized clinical knowledge" in prompt
+    assert "ONLY if the same quote explicitly supports the extra statement" in prompt
+    assert "Never splice headings and separated table columns" in prompt
+    assert "labetalol" not in prompt
+    assert "nifedipine" not in prompt
 
 
 def test_gemini_bari_chat_generates_request_id_when_provider_omits_header():

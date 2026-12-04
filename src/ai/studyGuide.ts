@@ -21,6 +21,7 @@ export type AiStudyGuide = GeneratedStudyGuide & {
 };
 
 type GatewayStudyGuideResponse = {
+  omittedItemCount?: unknown;
   guide?: {
     title?: unknown;
     overview?: unknown;
@@ -100,13 +101,28 @@ export async function generateAiStudyGuide(
     )).map((segment) => segment.id);
     const citedIds = new Set([...guide.outline, ...guide.quickReference, ...guide.discussionQuestions].map((item) => item.segmentId));
     const citedSegments = sampled.filter((segment) => citedIds.has(segment.id)).length;
-    const partial = omittedSegmentIds.length > 0 || truncatedSegmentIds.length > 0 || citedSegments < substantive.length;
+    const serverOmittedItemCount = typeof payload.omittedItemCount === 'number'
+      && Number.isSafeInteger(payload.omittedItemCount) && payload.omittedItemCount >= 0 && payload.omittedItemCount <= 72
+      ? payload.omittedItemCount : 0;
+    const returnedItemCount = [payload.guide?.outline, payload.guide?.quickReference, payload.guide?.discussionQuestions]
+      .reduce<number>((total, items) => total + (Array.isArray(items) ? items.length : 0), 0);
+    const retainedItemCount = guide.outline.length + guide.quickReference.length + guide.discussionQuestions.length;
+    const omittedItemCount = serverOmittedItemCount + Math.max(0, returnedItemCount - retainedItemCount);
+    const partial = omittedItemCount > 0 || omittedSegmentIds.length > 0 || truncatedSegmentIds.length > 0 || citedSegments < substantive.length;
+    const omissionNotice = omittedItemCount > 0
+      ? ` ${omittedItemCount} ${omittedItemCount === 1 ? 'item was' : 'items were'} omitted because source citations could not be resolved.`
+      : '';
+    const overviewBody = guide.overview.replace(
+      /^Partial study guide: \d+ (?:item was|items were) omitted because source citations could not be resolved\.\s*/, '',
+    );
+    const overviewNotice = partial
+      ? `Partial study guide: ${sampled.length} of ${substantive.length} source sections submitted; ${citedSegments} source sections cited.${omissionNotice}${truncatedSegmentIds.length ? ' Some source sections were shortened to fit request limits.' : ''} Submitted sections may contain additional uncovered topics.`
+      : 'Source-linked AI draft notes. Citations do not establish complete topic coverage.';
+    const overviewPrefix = `${overviewNotice}\nReview AI-written explanations against the original source.\n\n`;
     return {
       ...guide,
-      overview: partial
-        ? `Partial study guide: ${sampled.length} of ${substantive.length} source sections submitted; ${citedSegments} source sections cited.${truncatedSegmentIds.length ? ' Some source sections were shortened to fit request limits.' : ''} Submitted sections may contain additional uncovered topics.\n\n${guide.overview}`
-        : `Source-linked AI notes. Citations do not establish complete topic coverage.\n\n${guide.overview}`,
-      coverage: { totalSegments: substantive.length, submittedSegments: sampled.length, citedSegments, omittedSegmentIds, truncatedSegmentIds, partial },
+      overview: `${overviewPrefix}${overviewBody.slice(0, Math.max(0, 1500 - overviewPrefix.length))}`,
+      coverage: { totalSegments: substantive.length, submittedSegments: sampled.length, citedSegments, omittedSegmentIds, truncatedSegmentIds, omittedItemCount, partial },
     };
   } catch {
     return null;
@@ -252,7 +268,7 @@ function normalizeCitation(item: Record<string, unknown>, segments: ParsedSegmen
   const segment = segments.find((entry) => entry.id === item.segmentId);
   const evidenceText = item.evidenceText.trim();
   if (!segment || item.locator !== segment.locator || evidenceText.length < 3) return null;
-  if (!segment.text.replace(/\s+/g, ' ').includes(evidenceText.replace(/\s+/g, ' '))) return null;
+  if (!segment.text.normalize('NFKC').replace(/\s+/g, ' ').includes(evidenceText.normalize('NFKC').replace(/\s+/g, ' '))) return null;
   return { segmentId: segment.id, locator: segment.locator, evidenceText };
 }
 
@@ -275,7 +291,7 @@ export function extractStudyGuideConceptTargets(
     targets.push({
       id: `guide-${key.replace(/\s+/g, '-')}`,
       term: item.term,
-      detail: item.detail,
+      detail: item.evidenceText || item.detail,
       importance: /toxic|contraindicat|emergency|fatal|overdose|precaution/i.test(`${item.term} ${item.detail}`)
         ? 'critical'
         : 'high',
@@ -292,7 +308,7 @@ export function extractStudyGuideConceptTargets(
   for (const section of guide.outline) {
     const key = normalizeTopicKey(section.title);
     if (!key || seen.has(key)) continue;
-    const detail = section.bullets.slice(0, 2).join(' ');
+    const detail = section.evidenceText || section.bullets.slice(0, 2).join(' ');
     const matchedIds = matchSegmentsForEntry(section.title, detail, section.locator, segments, section.segmentId);
     if (!matchedIds.length) continue;
     seen.add(key);

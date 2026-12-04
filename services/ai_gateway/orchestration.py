@@ -23,7 +23,8 @@ from .models import (
     StudyGuideResponse,
 )
 from .vignette_grounding import validate_clinical_vignettes
-from .study_guide_grounding import validate_study_guide_citations
+from .study_guide_grounding import partial_study_guide_overview, sanitize_study_guide_citations
+from .prompts import STUDY_GUIDE_PROMPT_VERSION
 from .policies import (
     BARI_CHAT_POLICY,
     CARD_GENERATION_POLICY,
@@ -581,7 +582,17 @@ class GenerationOrchestrator:
                     self.provider.generate_study_guide(request),
                     timeout=max(.001, deadline - monotonic()),
                 )
-            validate_study_guide_citations(result.output, request.segments)
+            sanitized = sanitize_study_guide_citations(result.output, request.segments)
+            omitted_item_count = result.omitted_item_count + sanitized.omitted_item_count
+            citation_issues = (*result.citation_issues, *sanitized.citation_issues)
+            output = sanitized.guide.model_copy(update={
+                "overview": partial_study_guide_overview(sanitized.guide.overview, omitted_item_count),
+            })
+            diagnostics = {
+                **(result.diagnostics or {}),
+                "omittedItemCount": omitted_item_count,
+                "citationIssues": [issue.model_dump() for issue in citation_issues],
+            }
             provider_id = result.provider_id or self.provider.id
             model_id = result.model_id or self.provider.model
             record(TelemetryEvent(
@@ -593,21 +604,23 @@ class GenerationOrchestrator:
                 success=True,
                 inputTokens=result.usage.inputTokens if result.usage else None,
                 outputTokens=result.usage.outputTokens if result.usage else None,
-                candidateCount=len(result.output.outline),
+                candidateCount=len(output.outline),
                 policyId=self.card_policy.policy_id,
                 logicalModelId=logical_model_id(provider_id, model_id),
-                promptVersion="1.0.0",
+                promptVersion=STUDY_GUIDE_PROMPT_VERSION,
                 schemaVersion="gateway-study-guide-schema-1.0.0",
                 policyConfiguration=policy_configuration,
-                diagnostics=result.diagnostics,
+                diagnostics=diagnostics,
             ))
             return StudyGuideResponse(
                 requestId=request.requestId,
                 providerRequestId=result.request_id,
                 provider=provider_id,
                 model=model_id,
-                guide=result.output,
+                guide=output,
                 usage=result.usage,
+                omittedItemCount=omitted_item_count,
+                citationIssues=list(citation_issues),
             )
         except Exception as error:
             if isinstance(error, TimeoutError):
@@ -635,7 +648,7 @@ class GenerationOrchestrator:
                     self.provider.id,
                     _error_model(error, self.provider.model),
                 ),
-                promptVersion="1.0.0",
+                promptVersion=STUDY_GUIDE_PROMPT_VERSION,
                 schemaVersion="gateway-study-guide-schema-1.0.0",
                 policyConfiguration=policy_configuration,
                 errorCategory=getattr(error, "code", "internal_error"),

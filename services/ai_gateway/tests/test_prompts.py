@@ -10,7 +10,10 @@ def test_card_generation_prompt_requires_active_recall_structure_and_grounding()
     assert "Why it matters:" in prompt
     assert "Study note:" in prompt
     assert "learning objective" in prompt.lower()
-    assert "EXACT, character-for-character verbatim substring" in prompt
+    assert "EXACT, character-for-character contiguous substring" in prompt
+    assert "EVIDENCE BEFORE WORDING" in prompt
+    assert "Answer-only is the default" in prompt
+    assert "Each answer section must start on its own new line" in prompt
     assert "targetCandidates" in prompt
     assert "minCandidates" in prompt
     assert "DOCUMENT COVERAGE" in prompt

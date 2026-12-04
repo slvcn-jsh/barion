@@ -38,7 +38,7 @@ from ..prompts import (
     STUDY_GUIDE_SYSTEM_PROMPT,
 )
 from ..request_context import logical_request_id, remaining_seconds
-from ..study_guide_grounding import validate_study_guide_citations
+from ..study_guide_grounding import sanitize_study_guide_citations
 from .base import BariChatResult, ProviderResult, StudyGuideResult, VignetteResult
 
 logger = logging.getLogger(__name__)
@@ -806,7 +806,7 @@ class GeminiGenerationProvider:
             _raise_for_generation_stop(payload, response, started, attempt)
             raw_output = json.loads(_response_text(payload))
             output = StudyGuideOutput.model_validate(raw_output)
-            validate_study_guide_citations(output, request.segments)
+            sanitized = sanitize_study_guide_citations(output, request.segments)
         except (ValueError, KeyError, TypeError, ValidationError) as error:
             raise GatewayError(
                 "invalid_provider_response",
@@ -820,11 +820,17 @@ class GeminiGenerationProvider:
         usage = _provider_usage(payload)
         return StudyGuideResult(
             request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or request.requestId,
-            output=output,
+            output=sanitized.guide,
             usage=usage,
             provider_id=self.id,
             model_id=self.model,
-            diagnostics=_success_retry_diagnostics(attempt, self._max_attempts, retry_history),
+            diagnostics={
+                **_success_retry_diagnostics(attempt, self._max_attempts, retry_history),
+                "omittedItemCount": sanitized.omitted_item_count,
+                "citationIssues": [issue.model_dump() for issue in sanitized.citation_issues],
+            },
+            omitted_item_count=sanitized.omitted_item_count,
+            citation_issues=sanitized.citation_issues,
         )
 
 

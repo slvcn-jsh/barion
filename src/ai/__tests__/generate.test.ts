@@ -89,7 +89,7 @@ describe('generateGroundedCards', () => {
       providerId: 'upstream-provider',
       modelId: 'upstream-model',
       promptId: 'grounded-card-generation',
-      promptVersion: '1.5.0',
+      promptVersion: '1.6.0',
       providerRequestId: 'provider-request-1',
       remoteCandidateCount: 1,
     }));
