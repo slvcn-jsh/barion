@@ -8,6 +8,8 @@ export type ScoredStudyCandidate = {
   qualityScore: number;
 };
 
+export type ExistingStudyFact = Pick<GroundedCardCandidate, 'question' | 'answer' | 'learningObjective'>;
+
 export type CandidateDropReason = 'unsafe' | 'low-quality' | 'duplicate' | 'budget';
 
 export type CandidateSelection = {
@@ -16,7 +18,7 @@ export type CandidateSelection = {
   maxCards: number;
 };
 
-const ABSOLUTE_MAX_CARDS = 40;
+const ABSOLUTE_MAX_CARDS = 64;
 const CARDS_PER_PAGE = 8;
 
 const IGNORED_TOKENS = new Set([
@@ -30,6 +32,7 @@ export function selectCandidatesForAutomaticStudy(
   candidates: ScoredStudyCandidate[],
   qualityThreshold: number,
   targets: ConceptTarget[] = [],
+  existingFacts: ExistingStudyFact[] = [],
 ): CandidateSelection {
   const maxCards = sourceCardBudget(candidates.map(({ candidate }) => candidate), targets);
   const eligible: ScoredStudyCandidate[] = [];
@@ -41,6 +44,8 @@ export function selectCandidatesForAutomaticStudy(
       dropped.push({ ...item, reason: 'unsafe' });
     } else if (item.qualityScore < qualityThreshold) {
       dropped.push({ ...item, reason: 'low-quality' });
+    } else if (existingFacts.some((fact) => duplicatesExistingFact(fact, item.candidate))) {
+      dropped.push({ ...item, reason: 'duplicate' });
     } else {
       eligible.push(item);
     }
@@ -55,6 +60,9 @@ export function selectCandidatesForAutomaticStudy(
     if (selected.length >= maxCards) break;
     const anchor = eligible.find((item) => (
       !selectedItems.has(item) && resolveCandidateTargetId(item.candidate, targets) === target.id
+      // Different explicit targets may share vocabulary or a short answer.
+      // Preserve their anchors unless the learner would see the same prompt.
+      && !selected.some((existing) => normalize(existing.candidate.question) === normalize(item.candidate.question))
     ));
     if (!anchor) continue;
     selected.push(anchor);
@@ -107,7 +115,7 @@ function sourceCardBudget(candidates: GroundedCardCandidate[], _targets: Concept
   return pages.size ? Math.min(ABSOLUTE_MAX_CARDS, pages.size * CARDS_PER_PAGE) : ABSOLUTE_MAX_CARDS;
 }
 
-function factSimilarity(left: GroundedCardCandidate, right: GroundedCardCandidate) {
+function factSimilarity(left: ExistingStudyFact, right: ExistingStudyFact) {
   const leftAnswer = contentTokens(coreAnswer(left.answer));
   const rightAnswer = contentTokens(coreAnswer(right.answer));
   const combinedSimilarity = tokenSimilarity(
@@ -116,6 +124,12 @@ function factSimilarity(left: GroundedCardCandidate, right: GroundedCardCandidat
   );
   if (Math.min(leftAnswer.length, rightAnswer.length) < 3) return combinedSimilarity;
   return Math.max(tokenSimilarity(leftAnswer, rightAnswer), combinedSimilarity);
+}
+
+function duplicatesExistingFact(left: ExistingStudyFact, right: ExistingStudyFact) {
+  return normalize(left.question) === normalize(right.question)
+    || (factSimilarity(left, right) >= 0.88
+      && tokenSimilarity(contentTokens(left.question), contentTokens(right.question)) >= 0.5);
 }
 
 function coreAnswer(answer: string) {

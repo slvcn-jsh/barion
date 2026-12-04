@@ -2,12 +2,15 @@ import { BarionAIError } from '@/ai/errors';
 import type { GroundedCardCandidate } from '@/ai/types';
 import type { BatchGenerationSummary } from '@/ai/batchGeneration';
 import { extractConceptTargets } from '@/ingestion/concepts';
-import { serializeGenerationCheckpoint } from '@/ai/generationCheckpoint';
+import { serializeBatchProgress, serializeGenerationCheckpoint } from '@/ai/generationCheckpoint';
+import { generateAiStudyGuide } from '@/ai/studyGuide';
+import { upsertSourceStudyGuide } from '@/storage/repositories/shared';
 
 import {
   enhanceDraftsForSource,
   generateDraftsForSource,
   generateLocalFirstStudySetForSource,
+  generateMoreCardsForSource,
   queueSmartEnhancementForSource,
   resumeQueuedGenerationJobs,
 } from '@/storage/repositories/generationRepository';
@@ -40,6 +43,11 @@ jest.mock('@/ai/config', () => ({
 
 jest.mock('@/ai/gatewayProvider', () => ({
   createGatewayCardGenerationProvider: (...args: unknown[]) => mockCreateGatewayProvider(...args),
+}));
+
+jest.mock('@/ai/studyGuide', () => ({
+  ...jest.requireActual('@/ai/studyGuide'),
+  generateAiStudyGuide: jest.fn(async () => null),
 }));
 
 jest.mock('@/ai/generate', () => ({
@@ -97,6 +105,8 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
     candidateCheckpointJson: null as string | null,
     candidateInsertAttempts: 0,
     candidates: new Map<string, CandidateRecord>(),
+    existingFacts: [] as { question: string; answer: string; learningObjective: string; segmentId: string | null }[],
+    savedGuide: null as null | { title: string; overview: string; outlineJson: string; quickReferenceJson: string; discussionJson: string },
     failureReason: null as string | null,
     generationJobInsertCount: 0,
     heldCandidateCount: 0,
@@ -106,7 +116,7 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
     jobRequestId: null as string | null,
     jobStatus: null as string | null,
     latestJobId: null as string | null,
-    queuedJobs: [] as { sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' }[],
+    queuedJobs: [] as { sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' | 'smart-expansion' }[],
     remoteCandidateCount: 0,
     sourceStatus: 'ready',
     sourceError: null as string | null,
@@ -126,9 +136,12 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
         }];
       }
       if (sql.includes('SELECT cards.id, cards.note_id AS noteId')) return [];
+      if (sql.includes('cards.prompt AS question')) return state.existingFacts;
       return [];
     }),
     getFirstAsync: jest.fn(async (sql: string, ...params: unknown[]) => {
+      if (sql.includes('FROM source_study_guides')) return state.savedGuide;
+      if (sql.startsWith('SELECT status FROM generation_jobs')) return { status: state.jobStatus };
       if (sql.includes('SELECT sources.title')) {
         return {
           title: 'PCOS Notes',
@@ -207,8 +220,9 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
         state.jobStatus = 'running';
         state.jobRequestId = String(params[6]);
         state.jobAttemptCount = Number(params[8]);
-      } else if (sql.includes("SET status = 'publishing'") && sql.includes('Resuming validated cards')) {
+      } else if (sql.includes("SET status = 'publishing'") && sql.includes('Resuming saved cards')) {
         state.jobStatus = 'publishing';
+        state.jobAttemptCount = Number(params[0]);
       } else if (sql.includes("SET status = 'publishing'") && sql.includes('candidate_checkpoint_json = ?')) {
         state.jobStatus = 'publishing';
         state.remoteCandidateCount = Number(params[8]);
@@ -321,6 +335,92 @@ describe('local-first generation repository', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockIdSequence = 0;
+  });
+
+  it('appends through checkpointed generation without replacing existing cards or facts', async () => {
+    const { db, state } = createFakeDatabase(2);
+    state.existingFacts = [{
+      question: localCandidate.question, answer: localCandidate.answer,
+      learningObjective: localCandidate.learningObjective, segmentId: 'segment-1',
+    }];
+    mockGetDatabase.mockResolvedValue(db);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    mockRunBatchedGeneration.mockResolvedValue(remoteBatch([
+      localCandidate,
+      { ...localCandidate, question: 'Which hormone is elevated?', answer: 'Answer: Androgens are elevated.', learningObjective: 'Recall androgen elevation.' },
+    ]));
+
+    const result = await generateMoreCardsForSource('source-1');
+
+    expect(result).toEqual({ addedCount: 1, totalCardCount: 3, pending: false });
+    expect(state.jobPurpose).toBe('smart-expansion');
+    expect(state.candidateCheckpointJson).toBeNull();
+    expect(state.batchMetadata?.selection).toEqual(expect.objectContaining({ droppedDuplicateCount: 1 }));
+    expect(mockRunBatchedGeneration.mock.calls[0][6]).toEqual(expect.objectContaining({
+      maxBatches: 2, excludeTopics: [localCandidate.question],
+    }));
+    expect(db.getAllAsync.mock.calls.some(([sql]) => sql.includes('SELECT cards.id, cards.note_id AS noteId'))).toBe(false);
+    expect(generateAiStudyGuide).not.toHaveBeenCalled();
+  });
+
+  it('coalesces repeated expansion clicks and reports queued work honestly', async () => {
+    const { db, state } = createFakeDatabase(2);
+    mockGetDatabase.mockResolvedValue(db);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    mockRunBatchedGeneration.mockRejectedValue(new BarionAIError('rate_limited', 'Busy', { recoverable: true }));
+    const first = generateMoreCardsForSource('source-1');
+    const second = generateMoreCardsForSource('source-1');
+    expect(first).toBe(second);
+    expect(await first).toEqual({ addedCount: 0, totalCardCount: 2, pending: true });
+    expect(state.jobStatus).toBe('queued');
+    expect(mockRunBatchedGeneration).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves saved AI notes when resuming a completed candidate checkpoint', async () => {
+    const { db, state } = createFakeDatabase(2);
+    const guide = { title: 'AI notes', overview: 'Organized source notes.', outline: [], quickReference: [], discussionQuestions: [] };
+    state.savedGuide = { title: guide.title, overview: guide.overview, outlineJson: '[]', quickReferenceJson: '[]', discussionJson: '[]' };
+    state.latestJobId = 'job-saved';
+    state.jobStatus = 'failed';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobRequestId = 'saved-request';
+    const checkpoint = remoteBatch([localCandidate]);
+    checkpoint.conceptTargets = [{
+      id: localCandidate.targetId!, term: 'PCOS', detail: 'An endocrine disorder.', importance: 'high', emphasis: 'definition',
+      segmentIds: ['segment-1'], locator: 'Page 1', targetType: 'named-concept', frontStyle: 'question', primary: true,
+    }];
+    state.candidateCheckpointJson = serializeGenerationCheckpoint(checkpoint);
+    mockGetDatabase.mockResolvedValue(db);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    await enhanceDraftsForSource('source-1');
+    expect(upsertSourceStudyGuide).toHaveBeenLastCalledWith(db, 'source-1', guide, expect.any(String));
+    expect(generateAiStudyGuide).not.toHaveBeenCalled();
+    expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
+    expect(state.batchMetadata?.selection).toEqual(expect.objectContaining({ targetCoverageRate: 1 }));
+  });
+
+  it('bounds retries of partial plans without regenerating the guide', async () => {
+    const { db, state } = createFakeDatabase(2);
+    state.latestJobId = 'job-partial';
+    state.jobStatus = 'queued';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobRequestId = 'partial-request';
+    state.jobAttemptCount = 2;
+    state.candidateCheckpointJson = serializeBatchProgress({ batches: [], requests: {}, conceptTargets: [], sourceSegmentIds: ['segment-1'] });
+    mockGetDatabase.mockResolvedValue(db);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    mockRunBatchedGeneration.mockRejectedValue(new BarionAIError('rate_limited', 'Busy', { recoverable: true }));
+    await expect(enhanceDraftsForSource('source-1')).rejects.toThrow('Busy');
+    expect(state.jobAttemptCount).toBe(3);
+    expect(state.jobStatus).toBe('failed');
+    expect(generateAiStudyGuide).not.toHaveBeenCalled();
+    await enhanceDraftsForSource('source-1');
+    expect(mockRunBatchedGeneration).toHaveBeenCalledTimes(1);
+    expect(state.failureReason).toBe('retry_exhausted');
   });
 
   it('publishes a local baseline without reading gateway configuration', async () => {

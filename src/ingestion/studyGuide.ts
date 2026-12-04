@@ -7,6 +7,8 @@ export type StudyGuideOutlineSection = {
   bullets: string[];
   emphasis: 'overview' | 'definition' | 'clinical' | 'treatment' | 'safety';
   locator: string;
+  segmentId?: string;
+  evidenceText?: string;
 };
 
 export type StudyGuideQuickReference = {
@@ -14,6 +16,8 @@ export type StudyGuideQuickReference = {
   term: string;
   detail: string;
   locator: string;
+  segmentId?: string;
+  evidenceText?: string;
 };
 
 export type StudyGuideDiscussionQuestion = {
@@ -21,6 +25,18 @@ export type StudyGuideDiscussionQuestion = {
   prompt: string;
   answer: string;
   difficulty: 'Easy' | 'Medium' | 'Hard';
+  locator?: string;
+  segmentId?: string;
+  evidenceText?: string;
+};
+
+export type StudyGuideCoverage = {
+  totalSegments: number;
+  submittedSegments: number;
+  citedSegments: number;
+  omittedSegmentIds: string[];
+  truncatedSegmentIds: string[];
+  partial: boolean;
 };
 
 export type GeneratedStudyGuide = {
@@ -29,6 +45,7 @@ export type GeneratedStudyGuide = {
   outline: StudyGuideOutlineSection[];
   quickReference: StudyGuideQuickReference[];
   discussionQuestions: StudyGuideDiscussionQuestion[];
+  coverage?: StudyGuideCoverage;
 };
 
 const MAX_SECTIONS = 10;

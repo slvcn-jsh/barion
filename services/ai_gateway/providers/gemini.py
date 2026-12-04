@@ -27,15 +27,19 @@ from ..models import (
     GeneratedCard,
     GeneratedCardOutput,
     ProviderUsage,
+    StudyGuideOutput,
+    StudyGuideRequest,
 )
 from ..prompts import (
     BARI_CHAT_SYSTEM_PROMPT,
     BARI_EXPLAIN_CHAT_SYSTEM_PROMPT,
     CARD_GENERATION_SYSTEM_PROMPT,
     CLINICAL_VIGNETTE_SYSTEM_PROMPT,
+    STUDY_GUIDE_SYSTEM_PROMPT,
 )
 from ..request_context import logical_request_id, remaining_seconds
-from .base import BariChatResult, ProviderResult, VignetteResult
+from ..study_guide_grounding import validate_study_guide_citations
+from .base import BariChatResult, ProviderResult, StudyGuideResult, VignetteResult
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +164,66 @@ _VIGNETTE_SCHEMA: dict[str, Any] = {
                 },
             },
         }
+    },
+}
+
+_STUDY_GUIDE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["title", "overview", "outline", "quickReference", "discussionQuestions"],
+    "properties": {
+        "title": {"type": "string"},
+        "overview": {"type": "string"},
+        "outline": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "title", "bullets", "emphasis", "locator", "segmentId", "evidenceText"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "bullets": {"type": "array", "items": {"type": "string"}},
+                    "segmentId": {"type": "string"},
+                    "evidenceText": {"type": "string"},
+                    "emphasis": {"type": "string", "enum": ["overview", "definition", "clinical", "treatment", "safety"]},
+                    "locator": {"type": "string"},
+                },
+            },
+        },
+        "quickReference": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "term", "detail", "locator", "segmentId", "evidenceText"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "term": {"type": "string"},
+                    "detail": {"type": "string"},
+                    "segmentId": {"type": "string"},
+                    "evidenceText": {"type": "string"},
+                    "locator": {"type": "string"},
+                },
+            },
+        },
+        "discussionQuestions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "prompt", "answer", "difficulty", "locator", "segmentId", "evidenceText"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "difficulty": {"type": "string", "enum": ["Easy", "Medium", "Hard"]},
+                    "locator": {"type": "string"},
+                    "segmentId": {"type": "string"},
+                    "evidenceText": {"type": "string"},
+                },
+            },
+        },
     },
 }
 
@@ -676,6 +740,85 @@ class GeminiGenerationProvider:
 
         usage = _provider_usage(payload)
         return VignetteResult(
+            request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or request.requestId,
+            output=output,
+            usage=usage,
+            provider_id=self.id,
+            model_id=self.model,
+            diagnostics=_success_retry_diagnostics(attempt, self._max_attempts, retry_history),
+        )
+
+    async def generate_study_guide(self, request: StudyGuideRequest) -> StudyGuideResult:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{quote(self.model, safe='')}:generateContent"
+        )
+        started = monotonic()
+        user_prompt = json.dumps({
+            "sourceTitle": request.sourceTitle,
+            "segments": [
+                {
+                    "segmentId": segment.segmentId,
+                    "locator": segment.locator,
+                    "sectionPath": segment.sectionPath,
+                    "text": segment.text,
+                }
+                for segment in request.segments
+            ],
+        })
+        guide_config: dict[str, Any] = {
+            "temperature": 0.25,
+            "maxOutputTokens": 16_384,
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _STUDY_GUIDE_SCHEMA,
+        }
+        thinking = _thinking_config(self.model, "low")
+        if thinking is not None:
+            guide_config["thinkingConfig"] = thinking
+        response, attempt, retry_history = await self._post_with_retry(
+            url,
+            {
+                "systemInstruction": {"parts": [{"text": STUDY_GUIDE_SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": guide_config,
+            },
+            started,
+            "Study guide generation timed out.",
+            "Study guide provider is unavailable.",
+        )
+
+        if not response.is_success:
+            error = _provider_http_error(response, started, attempt)
+            _add_retry_diagnostics(
+                error.diagnostics,
+                self._max_attempts,
+                retry_history,
+                response.status_code in _RETRYABLE_STATUS_CODES,
+            )
+            raise error
+
+        payload: dict[str, Any] = {}
+        try:
+            decoded_payload = response.json()
+            if not isinstance(decoded_payload, dict):
+                raise TypeError("Provider payload must be an object.")
+            payload = decoded_payload
+            _raise_for_generation_stop(payload, response, started, attempt)
+            raw_output = json.loads(_response_text(payload))
+            output = StudyGuideOutput.model_validate(raw_output)
+            validate_study_guide_citations(output, request.segments)
+        except (ValueError, KeyError, TypeError, ValidationError) as error:
+            raise GatewayError(
+                "invalid_provider_response",
+                "Generation provider returned invalid study guide output.",
+                502,
+                True,
+                self.id,
+                {"requestId": request.requestId, "model": self.model},
+            ) from error
+
+        usage = _provider_usage(payload)
+        return StudyGuideResult(
             request_id=_first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid") or request.requestId,
             output=output,
             usage=usage,

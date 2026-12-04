@@ -51,6 +51,7 @@ import {
 import { studyQueueEmptyCopy } from '@/study/availability';
 import { recordStudyActivity } from '@/study/repository';
 import { colors, fonts, radii } from '@/theme/colors';
+import { recordCardQualityFeedback } from '@/evaluation/qualityFeedback';
 import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 
 export default function StudyScreen() {
@@ -73,6 +74,7 @@ export default function StudyScreen() {
   const [canCloudSync, setCanCloudSync] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
+  const [feedbackByCardId, setFeedbackByCardId] = useState<Record<string, 'helpful' | 'unclear'>>({});
   const autoSyncedSession = useRef(false);
 
   const sessionComplete = !loading && queue.length === 0 && sessionTotal > 0;
@@ -609,7 +611,34 @@ export default function StudyScreen() {
         </View>
       ) : null}
 
-      <FlipStudyCard key={current.id} card={current} evidenceDisplay={profile?.evidenceDisplay} reviewStyle={profile?.reviewStyle} revealed={revealed} onFlip={flip} />
+      <FlipStudyCard
+        key={current.id}
+        card={current}
+        evidenceDisplay={profile?.evidenceDisplay}
+        reviewStyle={profile?.reviewStyle}
+        revealed={revealed}
+        qualityFeedback={feedbackByCardId[current.id] ?? null}
+        onQualityFeedback={(rating) => {
+          setFeedbackByCardId((prev) => ({ ...prev, [current.id]: rating }));
+          void recordCardQualityFeedback({
+            cardId: current.id,
+            deckId: current.deckId,
+            rating,
+            prompt: current.prompt,
+            answer: current.answer,
+            cardType: current.cardType,
+          }).catch(() => {
+            setFeedbackByCardId((previous) => {
+              if (previous[current.id] !== rating) return previous;
+              const next = { ...previous };
+              delete next[current.id];
+              return next;
+            });
+            Alert.alert('Feedback was not saved', 'Please try rating this card again.');
+          });
+        }}
+        onFlip={flip}
+      />
 
       {engineMode === 'learn' && revealed && recallDraft.trim() ? (() => {
         const advisory = evaluateShortAnswer(recallDraft, current.answer);

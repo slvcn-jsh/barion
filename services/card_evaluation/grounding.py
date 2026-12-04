@@ -8,7 +8,7 @@ from services.source_span import resolve_source_span
 from .models import Claim, EvidenceSpan, GroundingResult, NormalizedCard, NumericValue, Segment
 from .text import STOP, stem_token, tokens
 
-GROUNDING_VERSION = "1.4.0"
+GROUNDING_VERSION = "1.4.1"
 _NEGATION = re.compile(r"\b(no|not|never|without|cannot|can't|does not|is not)\b", re.I)
 _EXAMPLE_NEGATION = re.compile(r"\b(?:decides?|chose|chooses?)\s+not\s+to\b|\bno\s+memory\b", re.I)
 _NON_PREDICATE_NEGATION = re.compile(r"\bnot\s+using\b", re.I)
@@ -225,7 +225,41 @@ _CANONICAL_POLARITY_STEMS: dict[str, str] = {
     "dilat": "dilat",
     "vasoconstrict": "constrict",
     "constrict": "constrict",
+    "symptom": "sign",
+    "sign": "sign",
+    "therapy": "treat",
+    "intervention": "treat",
+    "medication": "drug",
+    "drug": "drug",
+    "agent": "drug",
+    "client": "patient",
+    "patient": "patient",
 }
+
+
+_SHORTHAND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"↑"), " increase "),
+    (re.compile(r"↓"), " decrease "),
+    # Horizontal arrows can mean sequence, association, or causality. They do
+    # not establish a causal relation without explicit supporting source text.
+    (re.compile(r"≥"), " at least "),
+    (re.compile(r"≤"), " at most "),
+    (re.compile(r"\bD/O\b", re.I), " disorder "),
+    (re.compile(r"\bw/o\b", re.I), " without "),
+    (re.compile(r"(?<!\w)w/(?=\s|$|\w)", re.I), " with "),
+    (re.compile(r"\bsx\b", re.I), " symptoms "),
+    (re.compile(r"\btx\b", re.I), " treatment "),
+    (re.compile(r"\bdx\b", re.I), " diagnosis "),
+    (re.compile(r"\bhx\b", re.I), " history "),
+    (re.compile(r"\bpts?\b", re.I), " patient "),
+)
+
+
+def _expand_clinical_shorthand(text: str) -> str:
+    expanded = text
+    for pattern, replacement in _SHORTHAND_REPLACEMENTS:
+        expanded = pattern.sub(replacement, expanded)
+    return expanded
 
 
 def _support_stem(token: str) -> str:
@@ -234,8 +268,8 @@ def _support_stem(token: str) -> str:
 
 
 def _support_score(claim: str, evidence: str) -> float:
-    claim_tokens = [_support_stem(token) for token in tokens(claim) if token not in STOP and token not in {"about", "approximately"}]
-    evidence_tokens = Counter(_support_stem(token) for token in tokens(evidence))
+    claim_tokens = [_support_stem(token) for token in tokens(_expand_clinical_shorthand(claim)) if token not in STOP and token not in {"about", "approximately"}]
+    evidence_tokens = Counter(_support_stem(token) for token in tokens(_expand_clinical_shorthand(evidence)))
     return sum(evidence_tokens[token] > 0 for token in claim_tokens) / len(claim_tokens) if claim_tokens else 0.0
 
 
@@ -329,12 +363,13 @@ def _relation_agrees(relation: str, evidence: str) -> bool:
     accepted = _RELATION_FAMILIES.get(relation)
     if not accepted:
         return True
-    lower = evidence.lower()
+    lower = _expand_clinical_shorthand(evidence).lower()
     return any(stem in lower for stem in accepted)
 
 
 def _contradiction(claim: Claim, evidence: str, tier: str = "citation", card_type: str = "") -> str:
-    lower_claim, lower_evidence = claim.claimText.lower(), evidence.lower()
+    lower_claim = _expand_clinical_shorthand(claim.claimText).lower()
+    lower_evidence = _expand_clinical_shorthand(evidence).lower()
     if not evidence or not _entity_overlap(lower_claim, lower_evidence): return ""
     if tier in {"segment", "document"} and not _strong_subject_agreement(claim, lower_evidence): return ""
     claim_negated = _has_relevant_negation(lower_claim)
@@ -350,8 +385,10 @@ def _contradiction(claim: Claim, evidence: str, tier: str = "citation", card_typ
         )
         if not has_agreeing_clause:
             return f"Negation mismatch: claim={claim.claimText!r}; source={evidence[:240]!r}"
-    claim_words, evidence_words = set(tokens(lower_claim)), set(tokens(lower_evidence))
+    claim_words = {_support_stem(token) for token in tokens(lower_claim)}
+    evidence_words = {_support_stem(token) for token in tokens(lower_evidence)}
     for left, right in _ANTONYMS:
+        left, right = _support_stem(left), _support_stem(right)
         claim_side = left if left in claim_words else (right if right in claim_words else "")
         evidence_side = left if left in evidence_words else (right if right in evidence_words else "")
         if claim_side and evidence_side and claim_side != evidence_side and not ({left, right} <= evidence_words):
@@ -376,7 +413,7 @@ def _negation_agrees(claim: Claim, evidence: str, card_type: str) -> bool:
 
 
 def _has_relevant_negation(text: str) -> bool:
-    normalized = _NON_PREDICATE_NEGATION.sub("using", text)
+    normalized = _NON_PREDICATE_NEGATION.sub("using", _expand_clinical_shorthand(text))
     return bool(_NEGATION.search(normalized)) and not bool(_EXAMPLE_NEGATION.search(normalized))
 
 

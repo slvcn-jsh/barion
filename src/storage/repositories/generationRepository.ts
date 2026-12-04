@@ -14,6 +14,11 @@ import {
   LOCAL_PROVIDER_ID,
 } from '@/ai/generate';
 import { createGatewayCardGenerationProvider } from '@/ai/gatewayProvider';
+import {
+  extractStudyGuideConceptTargets,
+  generateAiStudyGuide,
+  mergeConceptTargets,
+} from '@/ai/studyGuide';
 import { restoreBatchProgress, serializeBatchProgress, restoreGenerationCheckpoint, serializeGenerationCheckpoint, type BatchProgress } from '@/ai/generationCheckpoint';
 import { createSupabaseAccessTokenProvider } from '@/auth/sessionProvider';
 import { GROUNDED_CARD_PROMPT } from '@/ai/prompts';
@@ -24,7 +29,7 @@ import {
 } from '@/ai/batchGeneration';
 import { isAutoStudyEligible, type PublicationDisposition } from '@/ai/publicationPolicy';
 import type { GenerationMode, GroundedCardCandidate, GroundedCardGenerationResult } from '@/ai/types';
-import { selectCandidatesForAutomaticStudy } from '@/ai/candidateSelection';
+import { selectCandidatesForAutomaticStudy, type ExistingStudyFact } from '@/ai/candidateSelection';
 import { coveredTargetIds, resolveCandidateTargetId } from '@/ai/targetCoverage';
 import { generationRetryDelayMs } from '@/ai/retryPolicy';
 import { createId, nowIso } from '@/domain/ids';
@@ -37,7 +42,7 @@ import { extractConceptTargets, selectSegmentsForConcept } from '@/ingestion/con
 import { type ParsedSegment } from '@/ingestion/types';
 import { createInitialFsrsCard, schedulerVersion } from '@/scheduler/fsrs';
 import { getDatabase } from '@/storage/database';
-import { createStudyGuide } from '@/ingestion/studyGuide';
+import { createStudyGuide, type GeneratedStudyGuide } from '@/ingestion/studyGuide';
 import {
   resolveRegeneratedCardTrash,
   runWriteTransaction,
@@ -55,12 +60,13 @@ const MAX_PUBLICATION_ATTEMPTS = 2;
 let resumeQueuedJobsPromise: Promise<number> | null = null;
 
 const inFlightGeneration = new Map<string, Promise<number>>();
+const inFlightExpansion = new Map<string, Promise<{ addedCount: number; totalCardCount: number; pending: boolean }>>();
 
 export async function waitForGenerationIdle(): Promise<void> {
-  await Promise.allSettled([...inFlightGeneration.values()]);
+  await Promise.allSettled([...inFlightGeneration.values(), ...inFlightExpansion.values()]);
 }
 
-type GenerationStrategy = 'local-baseline' | 'smart-enhancement';
+type GenerationStrategy = 'local-baseline' | 'smart-enhancement' | 'smart-expansion';
 
 export async function generateDraftsForSource(sourceId: string): Promise<number> {
   return runSourceGeneration(sourceId, 'local-baseline');
@@ -212,7 +218,7 @@ async function generateDraftsForSourceInternal(
     throw new Error('Source not found.');
   }
   if (source.sha256 === 'built-in-curated-demo-v1') {
-    return Number(source.sourceCardCount ?? 0);
+    return strategy === 'smart-expansion' ? 0 : Number(source.sourceCardCount ?? 0);
   }
 
   const rows = await db.getAllAsync<ParsedSegment>(
@@ -233,17 +239,19 @@ async function generateDraftsForSourceInternal(
     throw new Error('Extract this source before creating drafts.');
   }
 
-  if (strategy === 'smart-enhancement' && !await cloudTransmissionAllowed()) return Number(source.sourceCardCount ?? 0);
-  const studyGuide = createStudyGuide(rows, source.title);
+  const expansion = strategy === 'smart-expansion';
+  if (strategy !== 'local-baseline' && !await cloudTransmissionAllowed()) return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+  // Keep the saved AI notes when resuming publication or adding cards.
+  let studyGuide = await readSavedStudyGuide(db, sourceId) ?? createStudyGuide(rows, source.title);
   let requestId = createId('generation-request');
-  const conceptTargets = extractConceptTargets(rows);
-  const conceptAwareSegments = buildConceptFirstSegments(rows, conceptTargets);
+  let conceptTargets = expansion ? [] : extractConceptTargets(rows);
+  let conceptAwareSegments = buildConceptFirstSegments(rows, conceptTargets);
   let jobId = createId('job');
   const startedAt = nowIso();
   const startedAtMs = Date.now();
   let gatewayConfigError: string | undefined;
   let provider = null;
-  if (strategy === 'smart-enhancement') {
+  if (strategy !== 'local-baseline') {
     try {
       const config = readExpoPublicGatewayConfig();
       provider = config
@@ -313,17 +321,28 @@ async function generateDraftsForSourceInternal(
     ) {
       jobId = equivalentJob.id;
       requestId = equivalentJob.requestId ?? requestId;
-      jobAttemptCount = Math.max(1, Number(equivalentJob.attemptCount ?? 1));
       candidateCheckpointJson = equivalentJob.candidateCheckpointJson;
+      let partialProgress = false;
+      try {
+        partialProgress = JSON.parse(candidateCheckpointJson).kind === 'batch-progress';
+      } catch { /* Full validation below records malformed checkpoints terminally. */ }
+      jobAttemptCount = partialProgress
+        ? options?.force ? 1 : Number(equivalentJob.attemptCount ?? 0) + 1
+        : Math.max(1, Number(equivalentJob.attemptCount ?? 1));
+      if (partialProgress && jobAttemptCount > MAX_SMART_ENHANCEMENT_ATTEMPTS) {
+        retryExhausted = true;
+        return;
+      }
       await txn.runAsync(
         "UPDATE sources SET status = 'waiting-for-generation', ingestion_error = NULL WHERE id = ?",
         sourceId,
       );
       await txn.runAsync(
         `UPDATE generation_jobs
-         SET status = 'publishing', summary = 'Resuming validated cards without another AI request.',
-             failure_reason = NULL, next_attempt_at = NULL, updated_at = ?
+         SET status = 'publishing', summary = 'Resuming saved cards and source plan.',
+             failure_reason = NULL, next_attempt_at = NULL, attempt_count = ?, updated_at = ?
          WHERE id = ? AND status IN ('queued', 'failed')`,
+        jobAttemptCount,
         startedAt,
         jobId,
       );
@@ -420,7 +439,7 @@ async function generateDraftsForSourceInternal(
   });
 
   if (skipGeneration) {
-    return Number(source.sourceCardCount ?? 0);
+    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
   }
   if (retryExhausted) {
     await markGenerationJobFailed(
@@ -431,7 +450,7 @@ async function generateDraftsForSourceInternal(
       startedAtMs,
       nowIso(),
     );
-    return Number(source.sourceCardCount ?? 0);
+    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
   }
 
   if (!localBaseline && !provider && !candidateCheckpointJson) {
@@ -443,10 +462,11 @@ async function generateDraftsForSourceInternal(
       startedAtMs,
       nowIso(),
     );
-    return Number(source.sourceCardCount ?? 0);
+    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
   }
 
   let batchGenerationResult: BatchGenerationSummary;
+  const existingFacts = expansion ? await readExistingStudyFacts(db, sourceId) : [];
   let checkpointRestoreFailed = false;
   try {
     let progress: BatchProgress = { batches: [], requests: {} };
@@ -462,11 +482,53 @@ async function generateDraftsForSourceInternal(
       }
     }
     if (!localBaseline && !completeCheckpoint && !provider) throw new BarionAIError('configuration_error', 'Configure the gateway to resume saved batch progress.');
+    const frozenTargets = completeCheckpoint?.conceptTargets ?? progress.conceptTargets;
+    if (frozenTargets) {
+      conceptTargets = frozenTargets;
+      conceptAwareSegments = buildConceptFirstSegments(rows, conceptTargets);
+    }
+    if (progress.sourceSegmentIds) {
+      const byId = new Map(rows.map((segment) => [segment.id, segment]));
+      const restoredSegments = progress.sourceSegmentIds.map((id) => byId.get(id));
+      if (restoredSegments.some((segment) => !segment) || new Set(progress.sourceSegmentIds).size !== progress.sourceSegmentIds.length) {
+        checkpointRestoreFailed = true;
+        throw new BarionAIError('invalid_provider_response', 'Saved source sections are no longer available.');
+      }
+      conceptAwareSegments = restoredSegments as ParsedSegment[];
+    }
+    if (!localBaseline && !expansion && !completeCheckpoint && !progress.conceptTargets && !progress.batches.length && !Object.keys(progress.requests).length) {
+      const aiGuide = await generateAiStudyGuide(rows, source.title).catch(() => null);
+      if (aiGuide) {
+        studyGuide = aiGuide;
+        await runWriteTransaction(db, async (txn) => {
+          await upsertSourceStudyGuide(txn, sourceId, aiGuide, nowIso());
+        });
+        const guideTargets = extractStudyGuideConceptTargets(aiGuide, rows);
+        if (guideTargets.length) {
+          conceptTargets = mergeConceptTargets(guideTargets, conceptTargets, 60);
+          conceptAwareSegments = buildConceptFirstSegments(rows, conceptTargets);
+        }
+      }
+    }
+    if (expansion && !completeCheckpoint && !progress.sourceSegmentIds) {
+      // Prefer sections with fewer existing cards; append without rebuilding notes.
+      const counts = new Map<string, number>();
+      for (const fact of existingFacts) {
+        if (fact.segmentId) counts.set(fact.segmentId, (counts.get(fact.segmentId) ?? 0) + 1);
+      }
+      conceptAwareSegments = [...rows].sort((a, b) => (counts.get(a.id) ?? 0) - (counts.get(b.id) ?? 0));
+      conceptTargets = [];
+    }
     const persistProgress = async () => {
       await runWriteTransaction(db, async (txn) => {
         await txn.runAsync('UPDATE generation_jobs SET candidate_checkpoint_json = ?, updated_at = ? WHERE id = ?', serializeBatchProgress(progress), nowIso(), jobId);
       });
     };
+    if (!localBaseline && !completeCheckpoint) {
+      progress.conceptTargets = conceptTargets;
+      progress.sourceSegmentIds = conceptAwareSegments.map((segment) => segment.id);
+      await persistProgress();
+    }
     const budgetedProvider = provider && {
       ...provider,
       generate: async (input: Parameters<typeof provider.generate>[0]) => {
@@ -482,6 +544,7 @@ async function generateDraftsForSourceInternal(
     batchGenerationResult = completeCheckpoint ?? (localBaseline
       ? await buildLocalBaselineBatch(requestId, sourceId, source.title, rows, conceptTargets)
       : await runBatchedGeneration(budgetedProvider!, requestId, sourceId, source.title, conceptTargets, conceptAwareSegments, {
+          ...(expansion ? { maxBatches: 2, excludeTopics: existingFacts.map((fact) => fact.question).slice(0, 50) } : {}),
           resumeBatches: progress.batches,
           completedRequests: progress.requests,
           onRequestComplete: async (id, result) => { progress.requests[id] = result; await persistProgress(); },
@@ -516,7 +579,7 @@ async function generateDraftsForSourceInternal(
         heldCandidateCount: 0,
         durationMs: Date.now() - startedAtMs,
       });
-      return Number(source.sourceCardCount ?? 0);
+      return expansion ? 0 : Number(source.sourceCardCount ?? 0);
     }
     await markGenerationJobFailed(db, jobId, sourceId, failure.code, startedAtMs, completedAt, {
       providerRequestId: failure.providerRequestId,
@@ -545,6 +608,8 @@ async function generateDraftsForSourceInternal(
   }
 
   const generatedDrafts = batchGenerationResult.allCandidates;
+  batchGenerationResult.conceptTargets = conceptTargets;
+  batchGenerationResult.sourceSegmentIds = conceptAwareSegments.map((segment) => segment.id);
   const batchProvenance = summarizeBatchProvenance(batchGenerationResult.allBatchResults, initialFallbackReason);
   const completedProviderId = batchProvenance.providerId ?? initialProviderId;
   const completedModelId = batchProvenance.modelId ?? initialModelId;
@@ -560,7 +625,7 @@ async function generateDraftsForSourceInternal(
     candidate,
     qualityScore: candidate.qualityScore ?? evaluateGatewayCardQuality(candidate),
   }));
-  const selection = selectCandidatesForAutomaticStudy(scoredDrafts, AUTO_PUBLISH_QUALITY_SCORE, conceptTargets);
+  const selection = selectCandidatesForAutomaticStudy(scoredDrafts, AUTO_PUBLISH_QUALITY_SCORE, conceptTargets, existingFacts);
   const selectedTargetIds = new Set(selection.selected.map(({ candidate }) => (
     resolveCandidateTargetId(candidate, conceptTargets)
   )).filter((targetId): targetId is string => Boolean(targetId)));
@@ -683,66 +748,28 @@ async function generateDraftsForSourceInternal(
       );
 
       for (const { candidate: draft, qualityScore } of scoredDrafts) {
-        const candidateId = createId('candidate');
         const localExtractive = generationMode === 'LOCAL_BASELINE';
-        const baseQualityNotes = localExtractive
-          ? draft.qualityNotes ?? `Automated check score ${Math.round(qualityScore * 100)}% · deterministic source-matched card.`
-          : describeGatewayCardQuality(draft, qualityScore);
-        const selected = selectedCandidates.has(draft)
+        const selected = Boolean(
+          selectedCandidates.has(draft)
           && draft.evaluation
           && isAutoStudyEligible(draft.evaluation.publicationDisposition)
-          && shouldAutoPublishCandidate(qualityScore, localExtractive, AUTO_PUBLISH_QUALITY_SCORE);
-        const dropReason = dropReasons.get(draft);
-        const publicationDisposition = draft.evaluation?.publicationDisposition ?? 'REVIEW';
-        const heldForReview = !selected && publicationDisposition === 'REVIEW';
-        const qualityNotes = selected
-          ? baseQualityNotes
-          : heldForReview
-            ? `${baseQualityNotes} Held for review: automatic publication requirements were not met.`
-            : `${baseQualityNotes} Omitted automatically: ${dropReason ?? 'quality gate'}.`;
-        if (selected) {
-          candidateIds.push(candidateId);
-        }
-        const originalCandidate = draft.evaluation?.originalCandidate ?? {
-          segmentId: draft.segmentId,
-          locator: draft.locator,
-          cardType: draft.cardType,
-          question: draft.question,
-          answer: draft.answer,
-          learningObjective: draft.learningObjective,
-          evidenceText: draft.evidenceText,
-          evidenceSpan: draft.evidenceSpan,
-        };
-        const verificationStatus = candidateVerificationStatus(draft, localExtractive);
-        const supportScore = candidateSupportScore(draft);
-        await txn.runAsync(
-          `INSERT INTO generated_candidates
-           (id, job_id, target_id, segment_id, card_type, learning_objective, quality_score, quality_notes, question, answer, evidence_text, locator, evidence_span_json, evaluation_json, original_candidate_json, publication_disposition, evaluation_version, policy_version, sanitization_reason, verification_status, support_score, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          candidateId,
-          jobId,
-          draft.targetId ?? null,
-          draft.segmentId,
-          draft.cardType,
-          draft.learningObjective,
-          qualityScore,
-          qualityNotes,
-          draft.question,
-          draft.answer,
-          draft.evidenceText,
-          draft.locator,
-          draft.evidenceSpan ? JSON.stringify(draft.evidenceSpan) : null,
-          draft.evaluation ? JSON.stringify(draft.evaluation) : null,
-          JSON.stringify(originalCandidate),
-          publicationDisposition,
-          draft.evaluation?.evaluationVersion ?? 'legacy',
-          draft.evaluation?.policyVersion ?? 'legacy',
-          draft.evaluation?.sanitization?.reason ?? null,
-          verificationStatus,
-          supportScore,
-          selected || heldForReview ? 'pending' : 'rejected',
-          now,
+          && shouldAutoPublishCandidate(qualityScore, localExtractive, AUTO_PUBLISH_QUALITY_SCORE),
         );
+        const inserted = await insertGeneratedCandidateRecord(
+          txn,
+          jobId,
+          draft,
+          qualityScore,
+          {
+            localExtractive,
+            selected,
+            dropReason: dropReasons.get(draft),
+            createdAt: now,
+          },
+        );
+        if (inserted.selected) {
+          candidateIds.push(inserted.candidateId);
+        }
       }
 
       if (!generatedDrafts.length) {
@@ -765,7 +792,7 @@ async function generateDraftsForSourceInternal(
         return;
       }
 
-      if (candidateIds.length) {
+      if (candidateIds.length && !expansion) {
         const selectedSegmentIds = [...new Set(selection.selected.map(({ candidate }) => candidate.segmentId))];
         await trashUntouchedAutoCardsForRegeneration(
           txn,
@@ -1253,6 +1280,8 @@ async function resumeQueuedGenerationJobsOnce() {
     try {
       if (item.purpose === 'local-baseline') {
         await generateDraftsForSource(item.sourceId);
+      } else if (item.purpose === 'smart-expansion') {
+        await runSourceGeneration(item.sourceId, 'smart-expansion');
       } else {
         await enhanceDraftsForSource(item.sourceId);
       }
@@ -1951,4 +1980,133 @@ async function trashUntouchedAutoCardsForRegeneration(
     JSON.stringify({ sourceId, cardIds, noteIds }),
   );
   return cardIds.length;
+}
+
+/** Append cards through the same checkpointed, budgeted path as Smart Generation. */
+export function generateMoreCardsForSource(
+  sourceId: string,
+): Promise<{ addedCount: number; totalCardCount: number; pending: boolean }> {
+  const active = inFlightExpansion.get(sourceId);
+  if (active) return active;
+  const promise = (async () => {
+    if (!await cloudTransmissionAllowed()) {
+      throw new BarionAIError('cloud_disabled', 'Enable Cloud AI before generating more cards.');
+    }
+    if (!readExpoPublicGatewayConfig()?.gatewayUrl) {
+      throw new BarionAIError('configuration_error', 'Smart Generation gateway is not configured.');
+    }
+    if (inFlightGeneration.has(sourceId)) {
+      throw new Error('Wait for the current generation to finish before adding cards.');
+    }
+    const addedCount = await runSourceGeneration(sourceId, 'smart-expansion', { force: true });
+    const db = await getDatabase();
+    const job = await db.getFirstAsync<{ status: string }>(
+      'SELECT status FROM generation_jobs WHERE source_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      sourceId,
+    );
+    return {
+      addedCount,
+      totalCardCount: await sourceActiveCardCount(db, sourceId),
+      pending: job?.status === 'queued' || job?.status === 'running' || job?.status === 'publishing',
+    };
+  })().finally(() => { inFlightExpansion.delete(sourceId); });
+  inFlightExpansion.set(sourceId, promise);
+  return promise;
+}
+
+async function readExistingStudyFacts(db: WritableDatabase, sourceId: string): Promise<(ExistingStudyFact & { segmentId: string | null })[]> {
+  return db.getAllAsync<ExistingStudyFact & { segmentId: string | null }>(
+    `SELECT cards.prompt AS question, cards.answer,
+            COALESCE(card_quality.learning_objective, '') AS learningObjective,
+            card_evidence.segment_id AS segmentId
+     FROM cards JOIN notes ON notes.id = cards.note_id
+     LEFT JOIN card_quality ON card_quality.card_id = cards.id
+     LEFT JOIN card_evidence ON card_evidence.card_id = cards.id
+     WHERE notes.source_id = ? AND cards.deleted_at IS NULL`,
+    sourceId,
+  );
+}
+
+async function readSavedStudyGuide(db: WritableDatabase, sourceId: string): Promise<GeneratedStudyGuide | null> {
+  const row = await db.getFirstAsync<{
+    title: string; overview: string; outlineJson: string; quickReferenceJson: string; discussionJson: string;
+  }>(
+    `SELECT title, overview, outline_json AS outlineJson, quick_reference_json AS quickReferenceJson,
+            discussion_json AS discussionJson FROM source_study_guides WHERE source_id = ?`,
+    sourceId,
+  );
+  if (!row) return null;
+  try {
+    const outline = JSON.parse(row.outlineJson);
+    const quickReference = JSON.parse(row.quickReferenceJson);
+    const discussionQuestions = JSON.parse(row.discussionJson);
+    if (!Array.isArray(outline) || !Array.isArray(quickReference) || !Array.isArray(discussionQuestions)) return null;
+    return { title: row.title, overview: row.overview, outline, quickReference, discussionQuestions };
+  } catch {
+    return null;
+  }
+}
+
+async function insertGeneratedCandidateRecord(
+  txn: WritableDatabase,
+  jobId: string,
+  draft: GroundedCardCandidate,
+  qualityScore: number,
+  options: {
+    localExtractive: boolean;
+    selected: boolean;
+    dropReason?: string;
+    createdAt: string;
+  },
+): Promise<{ candidateId: string; selected: boolean }> {
+  const candidateId = createId('candidate');
+  const baseQualityNotes = options.localExtractive
+    ? draft.qualityNotes ?? `Automated check score ${Math.round(qualityScore * 100)}% · deterministic source-matched card.`
+    : describeGatewayCardQuality(draft, qualityScore);
+  const publicationDisposition = draft.evaluation?.publicationDisposition ?? 'REVIEW';
+  const heldForReview = !options.selected && publicationDisposition === 'REVIEW';
+  const qualityNotes = options.selected
+    ? baseQualityNotes
+    : heldForReview
+      ? `${baseQualityNotes} Held for review: automatic publication requirements were not met.`
+      : `${baseQualityNotes} Omitted automatically: ${options.dropReason ?? 'quality gate'}.`;
+  const originalCandidate = draft.evaluation?.originalCandidate ?? {
+    segmentId: draft.segmentId,
+    locator: draft.locator,
+    cardType: draft.cardType,
+    question: draft.question,
+    answer: draft.answer,
+    learningObjective: draft.learningObjective,
+    evidenceText: draft.evidenceText,
+    evidenceSpan: draft.evidenceSpan,
+  };
+  await txn.runAsync(
+    `INSERT INTO generated_candidates
+     (id, job_id, target_id, segment_id, card_type, learning_objective, quality_score, quality_notes, question, answer, evidence_text, locator, evidence_span_json, evaluation_json, original_candidate_json, publication_disposition, evaluation_version, policy_version, sanitization_reason, verification_status, support_score, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    candidateId,
+    jobId,
+    draft.targetId ?? null,
+    draft.segmentId,
+    draft.cardType,
+    draft.learningObjective,
+    qualityScore,
+    qualityNotes,
+    draft.question,
+    draft.answer,
+    draft.evidenceText,
+    draft.locator,
+    draft.evidenceSpan ? JSON.stringify(draft.evidenceSpan) : null,
+    draft.evaluation ? JSON.stringify(draft.evaluation) : null,
+    JSON.stringify(originalCandidate),
+    publicationDisposition,
+    draft.evaluation?.evaluationVersion ?? 'legacy',
+    draft.evaluation?.policyVersion ?? 'legacy',
+    draft.evaluation?.sanitization?.reason ?? null,
+    candidateVerificationStatus(draft, options.localExtractive),
+    candidateSupportScore(draft),
+    options.selected || heldForReview ? 'pending' : 'rejected',
+    options.createdAt,
+  );
+  return { candidateId, selected: options.selected };
 }

@@ -246,3 +246,52 @@ class ClinicalVignetteResponse(StrictModel):
     vignettes: list[GeneratedVignette]
     rejectedCardIds: list[str] = Field(default_factory=list)
     usage: ProviderUsage | None = None
+
+
+class StudyGuideRequest(StrictModel):
+    requestId: str = Field(min_length=1, max_length=200)
+    sourceTitle: str = Field(min_length=1, max_length=300)
+    segments: list[SourceSegment] = Field(min_length=1, max_length=40)
+
+
+class StudyGuideCitation(StrictModel):
+    segmentId: str = Field(min_length=1, max_length=200)
+    evidenceText: str = Field(min_length=3, max_length=4_000)
+    locator: str = Field(min_length=1, max_length=300)
+
+
+class StudyGuideOutlineSection(StudyGuideCitation):
+    id: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    bullets: list[str] = Field(min_length=1, max_length=8)
+    emphasis: Literal["overview", "definition", "clinical", "treatment", "safety"]
+
+
+class StudyGuideQuickReference(StudyGuideCitation):
+    id: str = Field(min_length=1, max_length=80)
+    term: str = Field(min_length=1, max_length=160)
+    detail: str = Field(min_length=3, max_length=600)
+
+
+class StudyGuideDiscussionQuestion(StudyGuideCitation):
+    id: str = Field(min_length=1, max_length=80)
+    prompt: str = Field(min_length=5, max_length=400)
+    answer: str = Field(min_length=5, max_length=1_000)
+    difficulty: Literal["Easy", "Medium", "Hard"]
+
+
+class StudyGuideOutput(StrictModel):
+    title: str = Field(min_length=1, max_length=240)
+    overview: str = Field(min_length=10, max_length=1_500)
+    outline: list[StudyGuideOutlineSection] = Field(min_length=1, max_length=20)
+    quickReference: list[StudyGuideQuickReference] = Field(default_factory=list, max_length=40)
+    discussionQuestions: list[StudyGuideDiscussionQuestion] = Field(default_factory=list, max_length=12)
+
+
+class StudyGuideResponse(StrictModel):
+    requestId: str
+    providerRequestId: str | None = None
+    provider: str
+    model: str
+    guide: StudyGuideOutput
+    usage: ProviderUsage | None = None

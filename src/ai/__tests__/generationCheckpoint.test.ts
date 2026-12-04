@@ -2,6 +2,8 @@ import {
   GENERATION_CHECKPOINT_VERSION,
   restoreGenerationCheckpoint,
   serializeGenerationCheckpoint,
+  restoreBatchProgress,
+  serializeBatchProgress,
 } from '@/ai/generationCheckpoint';
 import type { BatchGenerationSummary } from '@/ai/batchGeneration';
 
@@ -36,6 +38,46 @@ const summary: BatchGenerationSummary = {
 };
 
 describe('generation checkpoint', () => {
+  it('preserves frozen concept targets and source scope in interrupted progress', () => {
+    const progress = {
+      batches: [], requests: {}, sourceSegmentIds: ['seg-1', 'seg-2'],
+      conceptTargets: [{
+        id: 'target-1', term: 'Delirium', detail: 'Acute confusion', locator: 'Page 2',
+        importance: 'high' as const, emphasis: 'clinical' as const, segmentIds: ['seg-2'],
+        targetType: 'named-concept' as const, frontStyle: 'term' as const, primary: true as const,
+      }],
+    };
+    expect(restoreBatchProgress(serializeBatchProgress(progress))).toEqual(progress);
+    expect(restoreBatchProgress(serializeBatchProgress({ batches: [], requests: {} })))
+      .toEqual({ batches: [], requests: {} });
+  });
+
+  it('rejects invalid saved concept scope before requests can resume', () => {
+    expect(() => restoreBatchProgress(JSON.stringify({
+      checkpointVersion: 2, kind: 'batch-progress', batches: [], requests: {},
+      conceptTargets: [{ id: 'invalid' }],
+    }))).toThrow(/progress/i);
+    expect(() => restoreBatchProgress(JSON.stringify({
+      checkpointVersion: 2, kind: 'batch-progress', batches: [], requests: {}, sourceSegmentIds: [7],
+    }))).toThrow(/progress/i);
+  });
+
+  it('round-trips submission coverage separately from verified concept coverage', () => {
+    const withCoverage = {
+      ...summary,
+      batchMetadata: {
+        ...summary.batchMetadata,
+        requestCount: 2,
+        sourceCoverage: { totalSegments: 4, submittedSegments: 3, unsentSegmentIds: ['seg-4'] },
+      },
+    };
+    expect(restoreGenerationCheckpoint(serializeGenerationCheckpoint(withCoverage)).batchMetadata.sourceCoverage)
+      .toEqual(withCoverage.batchMetadata.sourceCoverage);
+    const invalid = JSON.parse(serializeGenerationCheckpoint(withCoverage));
+    invalid.batchMetadata.sourceCoverage.submittedSegments = 4;
+    expect(() => restoreGenerationCheckpoint(JSON.stringify(invalid))).toThrow(/checkpoint/i);
+  });
+
   it('round-trips validated batch state including covered target identity', () => {
     const serialized = serializeGenerationCheckpoint(summary);
     const restored = restoreGenerationCheckpoint(serialized);

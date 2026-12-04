@@ -159,6 +159,24 @@ test.describe('local-first card generation', () => {
     await refreshButton.click();
     await expect(refreshButton).toBeEnabled();
 
+    await page.getByRole('button', { name: /Source details/ }).click({ force: true });
+    const [qualityDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export quality report', exact: true }).click({ force: true }),
+    ]);
+    expect(qualityDownload.suggestedFilename()).toMatch(/^barion-quality-report-\d+\.json$/);
+    const qualityPath = testInfo.outputPath('smart-generation-quality-report.json');
+    await qualityDownload.saveAs(qualityPath);
+    const qualityReport = JSON.parse(await fs.readFile(qualityPath, 'utf8'));
+    expect(qualityReport.schemaVersion).toBe('1.0.0');
+    expect(qualityReport.summary.currentCardCount).toBeGreaterThan(0);
+    expect(qualityReport.summary.candidateCount).toBe(60);
+    expect(qualityReport.latestJob.status).toBe('completed');
+    expect(qualityReport.latestJob.generationMode).toBe('REMOTE_AI');
+    expect(qualityReport.cards.some((card) => card.evidence.length > 0)).toBe(true);
+    expect(qualityReport.privacy.qualityFeedbackIncluded).toBe(false);
+    expect(JSON.stringify(qualityReport)).not.toContain('smart-generation-60.txt');
+
     const backup = await downloadBackup(page, testInfo, 'smart-generation-60');
     const remoteJob = latestGenerationJob(backup, (job) => job.generation_mode === 'REMOTE_AI');
     const remoteCandidates = backup.payload.tables.generated_candidates

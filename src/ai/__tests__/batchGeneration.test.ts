@@ -11,6 +11,7 @@ import type { ConceptTarget } from '@/ingestion/concepts';
 import type { ParsedSegment } from '@/ingestion/types';
 import type { CardGenerationProvider, GroundedCardCandidate } from '@/ai/types';
 import { generateGroundedCards } from '@/ai/generate';
+import { restoreBatchProgress, serializeBatchProgress } from '@/ai/generationCheckpoint';
 
 jest.mock('@/ai/generate', () => ({
   generateGroundedCards: jest.fn(),
@@ -29,7 +30,8 @@ const makeSegment = (id: string, text: string): ParsedSegment => ({
 
 const publishableEvaluation = {
   publicationDisposition: 'PUBLISH',
-} as NonNullable<GroundedCardCandidate['evaluation']>;
+  reasonCodes: [],
+} as unknown as NonNullable<GroundedCardCandidate['evaluation']>;
 
 const candidateForCoverage = (
   overrides: Partial<GroundedCardCandidate> = {},
@@ -70,6 +72,14 @@ describe('planConceptBatches', () => {
 });
 
 describe('selectBatchSegments', () => {
+  it('honors character budget even across primary concept pages', () => {
+    const segments = [makeSegment('a', 'Alpha primary'), makeSegment('b', 'Beta primary'), makeSegment('c', 'Gamma primary')];
+    const concepts = [makeConcept('Alpha', 'high', ['a']), makeConcept('Beta', 'high', ['b']), makeConcept('Gamma', 'high', ['c'])];
+    const selected = selectBatchSegments({ batchIndex: 0, concepts, segmentIds: ['a', 'b', 'c'] }, segments, 28);
+    expect(selected.map((segment) => segment.id)).toEqual(['a', 'b']);
+    expect(selected.reduce((total, segment) => total + segment.text.length, 0)).toBeLessThanOrEqual(28);
+  });
+
   it('round-robins concepts so bounded request payloads cover breadth first', () => {
     const segments = [
       makeSegment('a1', 'Alpha primary'),
@@ -469,5 +479,174 @@ describe('paid batch recovery', () => {
     expect(maxActive).toBe(2);
     expect(committed).toEqual([0, 1]);
     expect(summary.allCandidates).toHaveLength(4);
+  });
+
+  test('sweeps substantive uncovered pages after concept waves while passing excludeTopics', async () => {
+    const concepts = [makeConcept('Alpha', 'high', ['seg-1'])];
+    const seg1 = makeSegment('seg-1', 'Alpha causes dopamine elevation in mesolimbic pathways.');
+    const seg2: ParsedSegment = {
+      id: 'seg-2',
+      locator: 'Page 2',
+      sectionPath: 'Cognitive Disorders',
+      text: 'Delirium has sudden onset, altered level of consciousness, and reversible neuronal impairment. Dementia has gradual onset and irreversible neuronal death.',
+      startOffset: 0,
+      endOffset: 155,
+    };
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards
+      .mockResolvedValueOnce(remoteResult('sweep-b0', [
+        candidateForCoverage({ targetId: 'c-Alpha', segmentId: 'seg-1', question: 'What neurotransmitter change causes positive signs?' }),
+      ]))
+      .mockResolvedValueOnce(remoteResult('sweep-sweep-0', [
+        candidateForCoverage({ segmentId: 'seg-2', locator: 'Page 2', question: 'How does delirium differ from dementia in onset?' }),
+      ]));
+
+    const summary = await runBatchedGeneration(
+      { id: 'p', model: 'm', generate: jest.fn() },
+      'sweep',
+      's1',
+      'Psychiatric.pdf',
+      concepts,
+      [seg1, seg2],
+    );
+
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(2);
+    const sweepCall = mockedGenerateGroundedCards.mock.calls[1][1];
+    expect(sweepCall.requestId).toBe('sweep-sweep-0');
+    expect(sweepCall.segments.map((segment) => segment.segmentId)).toEqual(['seg-2']);
+    expect(sweepCall.excludeTopics).toContain('Recall abstinence.');
+    expect(summary.allCandidates).toHaveLength(2);
+  });
+});
+
+describe('document sweep coverage and recovery', () => {
+  const provider: CardGenerationProvider = { id: 'remote-test', model: 'remote-model', generate: jest.fn() };
+  const pages = (count: number, chars = 160) => Array.from({ length: count }, (_, index) => ({
+    ...makeSegment(`page-${index + 1}`, `Topic ${index + 1}: ${'source material '.repeat(Math.ceil(chars / 16))}`),
+    locator: `Page ${index + 1}`,
+  }));
+  const generatedResult = (input: Parameters<typeof generateGroundedCards>[1]) => remoteResult(input.requestId, [
+    candidateForCoverage({
+      targetId: input.conceptTargets?.[0]?.id,
+      segmentId: input.segments[0].segmentId,
+      locator: input.segments[0].locator,
+      question: `Recall ${input.segments[0].segmentId}`,
+    }),
+  ]);
+
+  beforeEach(() => mockedGenerateGroundedCards.mockReset());
+
+  it('submits more than twelve uncovered pages without confusing submission with card coverage', async () => {
+    const segments = pages(20);
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'breadth', 's', 'Source', [makeConcept('Alpha', 'high', ['page-1'])], segments);
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(5);
+    expect(summary.batchMetadata.sourceCoverage).toEqual({ totalSegments: 20, submittedSegments: 20, unsentSegmentIds: [] });
+    expect(summary.allCandidates).toHaveLength(5);
+    expect(summary.batchMetadata.coveredConceptCount).toBe(1);
+    expect(summary.batchMetadata.requestCount).toBe(5);
+    expect(summary.batchMetadata.batchesCompleted).toBe(5);
+    expect(new Set(summary.allBatchResults.map((batch) => batch.batchIndex)).size).toBe(5);
+  });
+
+  it('reports unsent pages when request budget is exhausted, even with all extracted concepts covered', async () => {
+    const segments = pages(20);
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'bounded', 's', 'Source', [makeConcept('Alpha', 'high', ['page-1'])], segments, { maxBatches: 2 });
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(2);
+    expect(summary.batchMetadata.requestCount).toBe(2);
+    expect(summary.batchMetadata.sourceCoverage).toEqual({
+      totalSegments: 20, submittedSegments: 7, unsentSegmentIds: segments.slice(7).map((segment) => segment.id),
+    });
+    expect(summary.batchMetadata.missingTargetIds).toEqual([]);
+    expect(summary.batchMetadata.stoppedReason).toBe('max_batches_reached');
+  });
+
+  it('counts smart repair requests against shared request budget', async () => {
+    const segments = pages(1);
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'repair-budget', 's', 'Source', [
+      makeConcept('Alpha', 'high', ['page-1']), makeConcept('Beta', 'high', ['page-1']),
+    ], segments, { maxBatches: 2 });
+    expect(mockedGenerateGroundedCards.mock.calls.map(([, input]) => input.requestId)).toEqual([
+      'repair-budget-b0', 'repair-budget-b0-smart-repair',
+    ]);
+    expect(summary.batchMetadata.requestCount).toBe(2);
+    expect(summary.batchMetadata.sourceCoverage?.unsentSegmentIds).toHaveLength(0);
+  });
+
+  it('reserves unseen-page sweeps before optional repairs consume remaining budget', async () => {
+    const segments = pages(9);
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => remoteResult(input.requestId, []));
+    const summary = await runBatchedGeneration(provider, 'sweep-priority', 's', 'Source', [
+      makeConcept('Alpha', 'high', ['page-1']), makeConcept('Beta', 'high', ['page-1']),
+    ], segments, { maxBatches: 4, batchSize: 1 });
+    expect(mockedGenerateGroundedCards.mock.calls.map(([, input]) => input.requestId)).toEqual([
+      'sweep-priority-b0', 'sweep-priority-b1', 'sweep-priority-sweep-0', 'sweep-priority-sweep-1',
+    ]);
+    expect(summary.batchMetadata.requestCount).toBe(4);
+    expect(summary.batchMetadata.sourceCoverage).toEqual({ totalSegments: 9, submittedSegments: 9, unsentSegmentIds: [] });
+    expect(summary.batchMetadata.coveredConceptCount).toBe(0);
+  });
+
+  it('sweeps pages past initial input budget when no concepts were extracted', async () => {
+    const segments = pages(10, 13_000);
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'no-targets', 's', 'Source', [], segments, {
+      excludeTopics: ['Previously studied fact'],
+    });
+    expect(mockedGenerateGroundedCards).toHaveBeenCalledTimes(4);
+    expect(summary.batchMetadata.sourceCoverage).toEqual({ totalSegments: 10, submittedSegments: 10, unsentSegmentIds: [] });
+    expect(summary.batchMetadata.stoppedReason).toBe('no_concepts');
+    expect(summary.coverage.batchesCompleted).toBe(4);
+    for (const [, input] of mockedGenerateGroundedCards.mock.calls) {
+      expect(input.excludeTopics).toContain('Previously studied fact');
+    }
+  });
+
+  it.each([false, true])('resumes stable sweep scopes when first sweep is saved as batch: %s', async (commitSweepBatch) => {
+    const segments = pages(15);
+    const concepts = [makeConcept('Alpha', 'high', ['page-1'])];
+    const progress = { batches: [] as BatchResult[], requests: {} as Record<string, Awaited<ReturnType<typeof generateGroundedCards>>> };
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => {
+      if (input.requestId === 'resume-sweep-sweep-1') throw new Error('interrupted');
+      return generatedResult(input);
+    });
+    await expect(runBatchedGeneration(provider, 'resume-sweep', 's', 'Source', concepts, segments, {
+      onRequestComplete: async (id, result) => { progress.requests[id] = result; },
+      onBatchComplete: async (batch) => {
+        if (!commitSweepBatch && batch.requestId === 'resume-sweep-sweep-0') throw new Error('interrupted');
+        progress.batches.push(batch);
+      },
+    })).rejects.toThrow('interrupted');
+    const saved = restoreBatchProgress(serializeBatchProgress(progress))!;
+    mockedGenerateGroundedCards.mockReset();
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'resume-sweep', 's', 'Source', concepts, segments, {
+      resumeBatches: saved.batches,
+      completedRequests: saved.requests,
+    });
+    expect(mockedGenerateGroundedCards.mock.calls.map(([, input]) => input.requestId)).toEqual([
+      'resume-sweep-sweep-1', 'resume-sweep-sweep-2',
+    ]);
+    expect(mockedGenerateGroundedCards.mock.calls[0][1].segments.map((segment) => segment.segmentId))
+      .toEqual(segments.slice(7, 13).map((segment) => segment.id));
+    expect(summary.batchMetadata.sourceCoverage).toEqual({ totalSegments: 15, submittedSegments: 15, unsentSegmentIds: [] });
+    expect(summary.allCandidates).toHaveLength(4);
+    expect(new Set(summary.allBatchResults.map((batch) => batch.batchIndex)).size).toBe(4);
+  });
+
+  it('reconstructs legacy submitted scope from plan rather than candidate pages', async () => {
+    const segments = pages(3);
+    const concepts = [makeConcept('Alpha', 'high', ['page-1', 'page-2'])];
+    const candidates = [candidateForCoverage({ targetId: concepts[0].id, segmentId: 'page-1' })];
+    const legacy: BatchResult = {
+      batchIndex: 0, candidates, generationResult: remoteResult('legacy-b0', candidates),
+      conceptsAttempted: ['Alpha'], conceptsCovered: [concepts[0].id],
+    };
+    mockedGenerateGroundedCards.mockImplementation(async (_provider, input) => generatedResult(input));
+    const summary = await runBatchedGeneration(provider, 'legacy', 's', 'Source', concepts, segments, { resumeBatches: [legacy] });
+    expect(mockedGenerateGroundedCards.mock.calls[0][1].segments.map((segment) => segment.segmentId)).toEqual(['page-3']);
+    expect(summary.batchMetadata.sourceCoverage?.submittedSegments).toBe(3);
   });
 });

@@ -340,3 +340,70 @@ def test_clinical_anatomical_synonym_pairs_ground_without_false_rejection():
     result = evaluate_once(card, [seg])
     assert all(item.sourceSupport == "supported_by_citation" for item in result["grounding"])
     assert result["policy"].decision == "PUBLISH"
+
+
+def test_telegraphic_nursing_shorthand_arrows_and_abbreviations_publish():
+    evidence = "POSITIVE Signs (cause: ↑DOPAMINE). EATING DISORDERS: ↓ SEROTONIN AND NOREPINEPHRINE. BIPOLAR D/O: Flight of ideas."
+    seg = Segment("s-psych", "Page 2", "Psychiatric", evidence, 0, len(evidence))
+    card = Card(
+        cardId="c-psych-arrow",
+        system="Psych",
+        segmentId="s-psych",
+        locator="Page 2",
+        cardType="mechanism",
+        question="What neurotransmitter imbalance causes positive signs in schizophrenia?",
+        answer="Answer: Increased dopamine causes positive signs.",
+        evidenceText="POSITIVE Signs (cause: ↑DOPAMINE).",
+    )
+    result = evaluate_once(card, [seg])
+    assert all(item.sourceSupport == "supported_by_citation" for item in result["grounding"])
+    assert result["policy"].decision == "PUBLISH"
+
+    eating_card = Card(
+        cardId="c-eating-arrow",
+        system="Psych",
+        segmentId="s-psych",
+        locator="Page 2",
+        cardType="mechanism",
+        question="Which neurotransmitters are decreased in eating disorders?",
+        answer="Answer: Eating disorders involve decreased serotonin and norepinephrine.",
+        evidenceText="EATING DISORDERS: ↓ SEROTONIN AND NOREPINEPHRINE.",
+    )
+    eating_result = evaluate_once(eating_card, [seg])
+    assert all(item.sourceSupport == "supported_by_citation" for item in eating_result["grounding"])
+    assert eating_result["policy"].decision == "PUBLISH"
+
+
+@pytest.mark.parametrize(
+    ("evidence", "answer", "expected"),
+    [
+        ("Pt w/o nausea.", "The patient has nausea.", "REJECT"),
+        ("Pt w/o nausea.", "The patient is without nausea.", "PUBLISH"),
+        ("Pt w/ nausea.", "The patient is without nausea.", "REJECT"),
+        ("Dopamine → schizophrenia.", "Schizophrenia causes dopamine.", "REVIEW"),
+        ("Dopamine → schizophrenia.", "Dopamine causes schizophrenia.", "REVIEW"),
+        ("↑Dopamine activity causes positive symptoms.", "Decreased dopamine activity causes positive symptoms.", "REJECT"),
+        ("↓Dopamine activity causes negative symptoms.", "Increased dopamine activity causes negative symptoms.", "REJECT"),
+    ],
+)
+def test_clinical_shorthand_preserves_negation_polarity_and_ambiguous_arrows(evidence, answer, expected):
+    segment = Segment("s-shorthand", "Page 1", "Psychiatry", evidence, 0, len(evidence))
+    card = Card(
+        cardId="c-shorthand",
+        system="Psych",
+        segmentId=segment.segmentId,
+        locator=segment.locator,
+        cardType="qa",
+        question="Which finding is documented?",
+        answer=answer,
+        evidenceText=evidence,
+    )
+    effective, evaluation = evaluate_production_candidate(card, [segment], VerificationCoordinator())
+    assert evaluation["publicationDisposition"] == expected
+    assert effective.evidenceText == evidence
+    if expected == "PUBLISH":
+        result = evaluate_once(card, [segment])
+        for grounding in result["grounding"]:
+            for span in grounding.citationSpans:
+                assert segment.text[span.startOffset:span.endOffset] == span.text
+                assert span.text == evidence

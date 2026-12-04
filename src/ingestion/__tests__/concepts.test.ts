@@ -108,6 +108,18 @@ describe('extractConceptTargets', () => {
     const terms = extractConceptTargets(segments).map((c) => c.term.toLowerCase());
     expect(terms).toContain('furosemide');
   });
+
+  it('scales concept cap above 20 for multi-page documents', () => {
+    const segments = Array.from({ length: 15 }, (_, index) => makeSegment(
+      `seg-${index + 1}`,
+      `Topic ${index + 1}`,
+      `ConditionAlpha${index + 1} is an acute clinical finding.\nConditionBeta${index + 1} is a chronic mechanism disorder.`,
+      `Page ${index + 1}`,
+    ));
+    const concepts = extractConceptTargets(segments);
+    expect(concepts.length).toBeGreaterThan(20);
+    expect(concepts.length).toBeLessThanOrEqual(60);
+  });
 });
 
 describe('selectSegmentsForConcept', () => {

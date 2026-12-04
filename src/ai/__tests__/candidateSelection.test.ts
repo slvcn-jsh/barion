@@ -39,6 +39,34 @@ function candidate(overrides: Partial<GroundedCardCandidate> = {}): GroundedCard
 }
 
 describe('selectCandidatesForAutomaticStudy', () => {
+  it('rejects existing facts even when candidate has a concept target', () => {
+    const existing = candidate();
+    const selection = selectCandidatesForAutomaticStudy([
+      { candidate: candidate({ targetId: 'new-target', question: 'What is the pregnancy prevention effectiveness of abstinence?' }), qualityScore: 0.95 },
+    ], 0.82, [], [existing]);
+    expect(selection.selected).toHaveLength(0);
+    expect(selection.dropped[0].reason).toBe('duplicate');
+  });
+
+  it('keeps different concepts sharing a short answer', () => {
+    const selection = selectCandidatesForAutomaticStudy([
+      { candidate: candidate({ question: 'What is contraception?', answer: 'A method of birth control.' }), qualityScore: 0.95 },
+    ], 0.82, [], [candidate({ question: 'What is abstinence?', answer: 'A method of birth control.' })]);
+    expect(selection.selected).toHaveLength(1);
+  });
+
+  it('does not publish one fact twice under different concept targets', () => {
+    const targets: ConceptTarget[] = ['Abstinence', 'Abstinence efficacy'].map((term, index) => ({
+      id: `target-${index}`, term, detail: 'Pregnancy prevention.', importance: 'standard',
+      emphasis: 'definition', segmentIds: ['s1'], locator: 'Page 1', targetType: 'named-concept', frontStyle: 'question', primary: true,
+    }));
+    const selection = selectCandidatesForAutomaticStudy(targets.map((target) => ({
+      candidate: candidate({ targetId: target.id }), qualityScore: 0.95,
+    })), 0.82, targets);
+    expect(selection.selected).toHaveLength(1);
+    expect(selection.dropped[0].reason).toBe('duplicate');
+  });
+
   it('silently drops unsafe and semantically duplicate candidates', () => {
     const selection = selectCandidatesForAutomaticStudy([
       { candidate: candidate(), qualityScore: 0.95 },
@@ -144,15 +172,15 @@ describe('selectCandidatesForAutomaticStudy', () => {
     expect(selection.dropped).toHaveLength(0);
   });
 
-  it('applies the expanded budget across multi-page target anchors up to forty', () => {
-    const targets: ConceptTarget[] = Array.from({ length: 45 }, (_, index) => ({
+  it('applies the expanded budget across multi-page target anchors up to sixty-four', () => {
+    const targets: ConceptTarget[] = Array.from({ length: 70 }, (_, index) => ({
       id: `target-${index}`,
       term: `Concept ${index}`,
       detail: `Concept ${index} has distinct source detail.`,
       importance: 'standard',
       emphasis: 'definition',
       segmentIds: [`s${index}`],
-      locator: `Page ${(index % 6) + 1}`,
+      locator: `Page ${(index % 9) + 1}`,
       targetType: 'named-concept',
       frontStyle: 'term',
       primary: true,
@@ -161,7 +189,7 @@ describe('selectCandidatesForAutomaticStudy', () => {
       candidate: candidate({
         targetId: target.id,
         segmentId: `s${index}`,
-        locator: `Page ${(index % 6) + 1}`,
+        locator: `Page ${(index % 9) + 1}`,
         question: target.term,
         answer: `Answer: Distinct fact ${index}.`,
         evidenceText: `Concept ${index}: Distinct fact ${index}.`,
@@ -169,9 +197,9 @@ describe('selectCandidatesForAutomaticStudy', () => {
       qualityScore: 0.95,
     })), 0.82, targets);
 
-    expect(selection.maxCards).toBe(40);
-    expect(selection.selected).toHaveLength(40);
-    expect(selection.dropped.filter((item) => item.reason === 'budget')).toHaveLength(5);
+    expect(selection.maxCards).toBe(64);
+    expect(selection.selected).toHaveLength(64);
+    expect(selection.dropped.filter((item) => item.reason === 'budget')).toHaveLength(6);
   });
 
   it('ranks grounded evidence coverage above equal-quality weak coverage', () => {

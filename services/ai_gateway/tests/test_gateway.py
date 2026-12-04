@@ -1464,6 +1464,96 @@ def test_gateway_accepts_retired_client_model_ids_during_upgrade_and_blocks_unkn
     assert blocked.json()["error"]["code"] == "model_not_allowed"
 
 
+def test_gateway_accepts_registered_candidate_model_when_render_primary_lags():
+    lagging_settings = replace(
+        settings(),
+        generation_model="gemini-2.5-flash",
+        fallback_generation_model="gemini-3.5-flash-lite",
+        chat_model="gemini-3.8-flash",
+    )
+    client = TestClient(create_app(lagging_settings, GenerationOrchestrator(FakeProvider())))
+
+    compat = client.post(
+        "/v1/card-generation",
+        headers={"Authorization": "Bearer test-token"},
+        json={**request_body(), "model": "gemini-3.8-flash"},
+    )
+    assert compat.status_code == 200
+
+
+def test_study_guide_endpoint_requires_auth_and_returns_structured_guide():
+    class StudyGuideFakeProvider(FakeProvider):
+        async def generate_study_guide(self, request):
+            from ..models import (
+                StudyGuideDiscussionQuestion,
+                StudyGuideOutlineSection,
+                StudyGuideOutput,
+                StudyGuideQuickReference,
+            )
+            from ..providers.base import StudyGuideResult
+
+            return StudyGuideResult(
+                request_id="guide-provider-1",
+                output=StudyGuideOutput(
+                    title=f"Study guide for {request.sourceTitle}",
+                    overview="Structured overview across all lecture pages.",
+                    outline=[
+                        StudyGuideOutlineSection(
+                            id="sec-1",
+                            title="Psychotic Disorders",
+                            bullets=["Positive signs are driven by elevated dopamine activity."],
+                            emphasis="clinical",
+                            locator="Page 2",
+                            segmentId=request.segments[0].segmentId,
+                            evidenceText=request.segments[0].text,
+                        )
+                    ],
+                    quickReference=[
+                        StudyGuideQuickReference(
+                            id="qr-1",
+                            term="Hallucinations",
+                            detail="False sensory perceptions.",
+                            locator="Page 2",
+                            segmentId=request.segments[0].segmentId,
+                            evidenceText=request.segments[0].text,
+                        )
+                    ],
+                    discussionQuestions=[
+                        StudyGuideDiscussionQuestion(
+                            id="dq-1",
+                            prompt="Which neurotransmitter drives positive signs?",
+                            answer="Elevated dopamine drives positive signs.",
+                            difficulty="Medium",
+                            locator="Page 2",
+                            segmentId=request.segments[0].segmentId,
+                            evidenceText=request.segments[0].text,
+                        )
+                    ],
+                ),
+                usage=ProviderUsage(inputTokens=120, outputTokens=90),
+            )
+
+    client = TestClient(create_app(settings(), GenerationOrchestrator(StudyGuideFakeProvider())))
+    payload = {
+        "requestId": "guide-req-1",
+        "sourceTitle": "Psychiatric.pdf",
+        "segments": [{
+            "segmentId": "seg-1",
+            "locator": "Page 2",
+            "sectionPath": "Psychosis",
+            "text": "POSITIVE Signs (cause: ↑DOPAMINE): hallucinations and delusions.",
+        }],
+    }
+    unauth = client.post("/v1/study-guide", json=payload)
+    assert unauth.status_code == 401
+
+    resp = client.post("/v1/study-guide", headers={"Authorization": "Bearer test-token"}, json=payload)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["guide"]["outline"][0]["title"] == "Psychotic Disorders"
+    assert body["guide"]["quickReference"][0]["term"] == "Hallucinations"
+
+
 def test_gemini_adapter_coerces_empty_optional_fields_and_preserves_valid_candidates():
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(

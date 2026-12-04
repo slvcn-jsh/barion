@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/AppButton';
 import { BariChatModal } from '@/components/BariChatModal';
@@ -15,12 +15,14 @@ import type { SourceDetail, StudyQueueResult } from '@/domain/types';
 import { useScreenActivity } from '@/hooks/useScreenActivity';
 import { initializeDatabase } from '@/storage/database';
 import { detectSourceCurrency } from '@/ingestion/sourceCurrency';
+import { exportSourceGenerationAudit } from '@/evaluation/generationAudit';
 import {
   archiveSource,
   deleteSourceCardsToTrash,
   deleteSourceToTrash,
   enhanceDraftsForSource,
   generateLocalFirstStudySetForSource,
+  generateMoreCardsForSource,
   getSourceDetail,
   getStudyQueueResult,
   refreshStudyGuideForSource,
@@ -50,6 +52,7 @@ export default function SourceDetailScreen() {
   const [showSourceDetails, setShowSourceDetails] = useState(false);
   const [showFullGuide, setShowFullGuide] = useState(false);
   const [confirmation, setConfirmation] = useState<'cards' | 'source' | null>(null);
+  const [moreCardsNotice, setMoreCardsNotice] = useState<string | null>(null);
   const [showBari, setShowBari] = useState(false);
   const [slowWake, setSlowWake] = useState(false);
   const [studyAvailability, setStudyAvailability] = useState<StudyQueueResult | null>(null);
@@ -122,6 +125,33 @@ export default function SourceDetailScreen() {
       Alert.alert('That action did not finish', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setActionId(null);
+    }
+  }
+
+  async function exportQualityReport() {
+    if (!source) return;
+    const report = await exportSourceGenerationAudit(source.id);
+    const json = JSON.stringify(report, null, 2);
+    const filename = `barion-quality-report-${Date.now()}.json`;
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } else {
+      const [{ File, Paths }, sharing] = await Promise.all([import('expo-file-system'), import('expo-sharing')]);
+      const file = new File(Paths.cache, filename);
+      file.create();
+      file.write(json);
+      if (await sharing.isAvailableAsync()) {
+        await sharing.shareAsync(file.uri, { mimeType: 'application/json', UTI: 'public.json', dialogTitle: 'Export quality report' });
+      } else {
+        Alert.alert('Quality report saved', file.uri);
+      }
     }
   }
 
@@ -207,6 +237,7 @@ export default function SourceDetailScreen() {
   const scheduledCardCount = studyAvailability?.availableNow ?? 0;
   const guide = source.studyGuide;
   const sourceCurrency = detectSourceCurrency(source.segments.slice(0, 4).map((segment) => segment.text).join(' '));
+  const selectionDiagnostics = parseSelectionDiagnostics(source.generationJob?.batchMetadataJson);
   const generationExperience = describeStudentGeneration(
     source.generationJob,
     source.sourceCardCount,
@@ -420,7 +451,32 @@ export default function SourceDetailScreen() {
               variant="quiet"
               onPress={() => void runAction('guide', () => refreshStudyGuideForSource(source.id))}
             />
+            {readyCardCount > 0 && cloudReadiness?.status === 'ready' ? (
+              <AppButton
+                disabled={Boolean(actionId) || isEnhancing}
+                icon="add-circle-outline"
+                label={actionId === 'more-cards' ? 'Generating...' : 'Generate more cards'}
+                variant="secondary"
+                onPress={() => void runAction('more-cards', async () => {
+                  setMoreCardsNotice(null);
+                  const res = await generateMoreCardsForSource(source.id);
+                  setMoreCardsNotice(
+                    res.addedCount > 0
+                      ? `Added ${res.addedCount} new verified card${res.addedCount === 1 ? '' : 's'} (${res.totalCardCount} total).`
+                      : res.pending
+                        ? 'Generation is queued. Existing cards remain available.'
+                        : 'No additional cards passed the quality and duplicate checks. Some topics may still need review.',
+                  );
+                })}
+              />
+            ) : null}
           </View>
+          {moreCardsNotice ? (
+            <View style={styles.basicModeNotice}>
+              <Ionicons name="sparkles-outline" size={17} color={colors.blueDark} />
+              <Text style={styles.basicModeText}>{moreCardsNotice}</Text>
+            </View>
+          ) : null}
 
           {visibleOutline.length ? (
             <View style={styles.guideBlock}>
@@ -595,6 +651,35 @@ export default function SourceDetailScreen() {
             )}
 
             {source.segments.length > segmentLimit ? <AppButton variant="secondary" label="Show next 20 sections" onPress={() => setSegmentLimit((limit) => limit + 20)} /> : null}
+            {source.generationJob ? (
+              <View style={styles.fileDetails}>
+                <Text style={styles.fileDetailsTitle}>Generation diagnostics</Text>
+                <Text style={styles.fileDetail}>
+                  Model: {source.generationJob.modelId} · Status: {source.generationJob.status}
+                </Text>
+                <Text style={styles.fileDetail}>
+                  Raw AI candidates: {selectionDiagnostics?.rawCandidateCount ?? source.generationJob.remoteCandidateCount} · Published: {source.generationJob.publishedCardCount} · Held for review: {source.generationJob.heldCandidateCount}
+                </Text>
+                {selectionDiagnostics ? (
+                  <Text style={styles.fileDetail}>
+                    Dropped — duplicate: {selectionDiagnostics.droppedDuplicateCount}, low-quality: {selectionDiagnostics.droppedLowQualityCount}, unsafe: {selectionDiagnostics.droppedUnsafeCount}, budget: {selectionDiagnostics.droppedBudgetCount}
+                  </Text>
+                ) : null}
+                {selectionDiagnostics?.sourceCoverage ? (
+                  <Text style={styles.fileDetail}>
+                    Source sections submitted: {selectionDiagnostics.sourceCoverage.submittedSegments}/{selectionDiagnostics.sourceCoverage.totalSegments}. Submitted sections may still contain uncovered topics.
+                  </Text>
+                ) : null}
+                <Text style={styles.fileDetail}>Report includes cards and source excerpts. Identifier removal is best-effort; review before sharing.</Text>
+                <AppButton
+                  disabled={Boolean(actionId)}
+                  icon="download-outline"
+                  label={actionId === 'quality-report' ? 'Exporting...' : 'Export quality report'}
+                  variant="quiet"
+                  onPress={() => void runAction('quality-report', exportQualityReport)}
+                />
+              </View>
+            ) : null}
             <View style={styles.fileDetails}>
               <Text style={styles.fileDetailsTitle}>File record</Text>
               <Text style={styles.fileDetail}>Type: {source.mimeType}</Text>
@@ -630,6 +715,34 @@ export default function SourceDetailScreen() {
     />
     </>
   );
+}
+
+function parseSelectionDiagnostics(batchMetadataJson?: string | null): {
+  rawCandidateCount: number;
+  droppedDuplicateCount: number;
+  droppedLowQualityCount: number;
+  droppedUnsafeCount: number;
+  droppedBudgetCount: number;
+  sourceCoverage?: { totalSegments: number; submittedSegments: number };
+} | null {
+  if (!batchMetadataJson) return null;
+  try {
+    const parsed = JSON.parse(batchMetadataJson) as { selection?: Record<string, unknown>; sourceCoverage?: { totalSegments?: unknown; submittedSegments?: unknown } };
+    const sel = parsed?.selection;
+    if (!sel || typeof sel !== 'object') return null;
+    return {
+      rawCandidateCount: Number(sel.rawCandidateCount ?? 0),
+      droppedDuplicateCount: Number(sel.droppedDuplicateCount ?? 0),
+      droppedLowQualityCount: Number(sel.droppedLowQualityCount ?? 0),
+      droppedUnsafeCount: Number(sel.droppedUnsafeCount ?? 0),
+      droppedBudgetCount: Number(sel.droppedBudgetCount ?? 0),
+      ...(typeof parsed.sourceCoverage?.totalSegments === 'number' && typeof parsed.sourceCoverage.submittedSegments === 'number'
+        ? { sourceCoverage: { totalSegments: parsed.sourceCoverage.totalSegments, submittedSegments: parsed.sourceCoverage.submittedSegments } }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function emphasisDotStyle(emphasis: 'overview' | 'definition' | 'clinical' | 'treatment' | 'safety') {
