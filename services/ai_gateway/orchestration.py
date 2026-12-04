@@ -19,8 +19,11 @@ from .models import (
     CardGenerationResponse,
     ClinicalVignetteRequest,
     ClinicalVignetteResponse,
+    StudyGuideRequest,
+    StudyGuideResponse,
 )
 from .vignette_grounding import validate_clinical_vignettes
+from .study_guide_grounding import validate_study_guide_citations
 from .policies import (
     BARI_CHAT_POLICY,
     CARD_GENERATION_POLICY,
@@ -559,6 +562,82 @@ class GenerationOrchestrator:
                 promptVersion=self.card_policy.prompt_version,
                 schemaVersion=self.card_policy.schema_version,
                 policyConfiguration=_policy_configuration(self.card_policy),
+                errorCategory=getattr(error, "code", "internal_error"),
+                diagnostics=error.diagnostics,
+            ))
+            raise error
+
+    async def generate_study_guide(self, request: StudyGuideRequest) -> StudyGuideResponse:
+        started = monotonic()
+        deadline = started + self.request_budget_seconds
+        policy_configuration = {**_policy_configuration(self.card_policy), "temperature": 0.25, "thinking": "low"}
+        if not hasattr(self.provider, "generate_study_guide"):
+            raise GatewayError("provider_unavailable", "Study guide provider is not enabled.", 503, True)
+        if len({segment.segmentId for segment in request.segments}) != len(request.segments):
+            raise GatewayError("invalid_request", "Source segment identifiers must be unique.", 422)
+        try:
+            with use_budget(RequestBudget(request.requestId, deadline, monotonic)):
+                result = await asyncio.wait_for(
+                    self.provider.generate_study_guide(request),
+                    timeout=max(.001, deadline - monotonic()),
+                )
+            validate_study_guide_citations(result.output, request.segments)
+            provider_id = result.provider_id or self.provider.id
+            model_id = result.model_id or self.provider.model
+            record(TelemetryEvent(
+                requestId=request.requestId,
+                operation="study-guide",
+                provider=provider_id,
+                model=model_id,
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=True,
+                inputTokens=result.usage.inputTokens if result.usage else None,
+                outputTokens=result.usage.outputTokens if result.usage else None,
+                candidateCount=len(result.output.outline),
+                policyId=self.card_policy.policy_id,
+                logicalModelId=logical_model_id(provider_id, model_id),
+                promptVersion="1.0.0",
+                schemaVersion="gateway-study-guide-schema-1.0.0",
+                policyConfiguration=policy_configuration,
+                diagnostics=result.diagnostics,
+            ))
+            return StudyGuideResponse(
+                requestId=request.requestId,
+                providerRequestId=result.request_id,
+                provider=provider_id,
+                model=model_id,
+                guide=result.output,
+                usage=result.usage,
+            )
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                error = GatewayError("provider_timeout", "Study guide deadline exceeded.", 504, True, self.provider.id)
+            if not isinstance(error, GatewayError):
+                error = GatewayError(
+                    "internal_error",
+                    "AI service could not complete this study guide.",
+                    500,
+                    False,
+                    self.provider.id,
+                    {"exceptionType": type(error).__name__},
+                )
+            error.diagnostics["requestId"] = request.requestId
+            error.diagnostics.setdefault("model", _error_model(error, self.provider.model))
+            record(TelemetryEvent(
+                requestId=request.requestId,
+                operation="study-guide",
+                provider=self.provider.id,
+                model=_error_model(error, self.provider.model),
+                latencyMs=round((monotonic() - started) * 1_000),
+                success=False,
+                policyId=self.card_policy.policy_id,
+                logicalModelId=logical_model_id(
+                    self.provider.id,
+                    _error_model(error, self.provider.model),
+                ),
+                promptVersion="1.0.0",
+                schemaVersion="gateway-study-guide-schema-1.0.0",
+                policyConfiguration=policy_configuration,
                 errorCategory=getattr(error, "code", "internal_error"),
                 diagnostics=error.diagnostics,
             ))

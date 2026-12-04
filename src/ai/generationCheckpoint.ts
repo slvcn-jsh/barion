@@ -1,9 +1,15 @@
 import type { BatchGenerationSummary, BatchResult, CoverageState } from '@/ai/batchGeneration';
 import type { CardGenerationProvenance, GroundedCardCandidate, GroundedCardGenerationResult } from '@/ai/types';
+import type { ConceptTarget } from '@/ingestion/concepts';
 
 export const GENERATION_CHECKPOINT_VERSION = 1;
 
-export type BatchProgress = { batches: BatchResult[]; requests: Record<string, GroundedCardGenerationResult> };
+export type BatchProgress = {
+  batches: BatchResult[];
+  requests: Record<string, GroundedCardGenerationResult>;
+  conceptTargets?: ConceptTarget[];
+  sourceSegmentIds?: string[];
+};
 
 /** Persist each validated request, including a primary response before repair. */
 export function serializeBatchProgress(progress: BatchProgress): string {
@@ -15,7 +21,10 @@ export function restoreBatchProgress(serialized: string): BatchProgress | null {
   if (isRecord(value) && value.checkpointVersion === 1) return null;
   if (!isRecord(value) || value.checkpointVersion !== 2 || value.kind !== 'batch-progress'
       || !Array.isArray(value.batches) || value.batches.length > 32 || !value.batches.every(isBatchResult)
-      || !isRecord(value.requests) || Object.keys(value.requests).length > 32) throw new Error('Saved batch progress is invalid.');
+      || !isRecord(value.requests) || Object.keys(value.requests).length > 32
+      || (value.conceptTargets !== undefined && (!Array.isArray(value.conceptTargets)
+        || value.conceptTargets.length > 512 || !value.conceptTargets.every(isConceptTarget)))
+      || (value.sourceSegmentIds !== undefined && !isStringArray(value.sourceSegmentIds))) throw new Error('Saved batch progress is invalid.');
   const batches = value.batches as BatchResult[];
   if (new Set(batches.map((batch) => batch.batchIndex)).size !== batches.length) throw new Error('Duplicate saved batch.');
   for (const [id, result] of Object.entries(value.requests)) {
@@ -23,7 +32,12 @@ export function restoreBatchProgress(serialized: string): BatchProgress | null {
         || result.candidates.length > 512 || !result.candidates.every(isGroundedCardCandidate)
         || !isCardGenerationProvenance(result.provenance)) throw new Error('Saved request progress is invalid.');
   }
-  return { batches, requests: value.requests as Record<string, GroundedCardGenerationResult> };
+  return {
+    batches,
+    requests: value.requests as Record<string, GroundedCardGenerationResult>,
+    ...(value.conceptTargets !== undefined ? { conceptTargets: value.conceptTargets as ConceptTarget[] } : {}),
+    ...(value.sourceSegmentIds !== undefined ? { sourceSegmentIds: value.sourceSegmentIds as string[] } : {}),
+  };
 }
 
 const MAX_CHECKPOINT_CANDIDATES = 512;
@@ -62,6 +76,8 @@ export function serializeGenerationCheckpoint(summary: BatchGenerationSummary): 
       coveredTargetIds: [...summary.coverage.coveredTargetIds],
     },
     batchMetadata: summary.batchMetadata,
+    ...(summary.conceptTargets ? { conceptTargets: summary.conceptTargets } : {}),
+    ...(summary.sourceSegmentIds ? { sourceSegmentIds: summary.sourceSegmentIds } : {}),
   };
   return JSON.stringify(checkpoint);
 }
@@ -87,6 +103,9 @@ export function restoreGenerationCheckpoint(serialized: string): BatchGeneration
     || !isCoverageState(parsed.coverage)
     || !isRecord(parsed.batchMetadata)
     || !isBatchMetadata(parsed.batchMetadata)
+    || (parsed.conceptTargets !== undefined && (!Array.isArray(parsed.conceptTargets)
+      || parsed.conceptTargets.length > 512 || !parsed.conceptTargets.every(isConceptTarget)))
+    || (parsed.sourceSegmentIds !== undefined && !isStringArray(parsed.sourceSegmentIds))
   ) {
     throw new Error('Saved generation checkpoint is incomplete.');
   }
@@ -102,6 +121,8 @@ export function restoreGenerationCheckpoint(serialized: string): BatchGeneration
       coveredTargetIds: new Set(parsed.coverage.coveredTargetIds as string[]),
     },
     batchMetadata: parsed.batchMetadata as BatchGenerationSummary['batchMetadata'],
+    ...(parsed.conceptTargets !== undefined ? { conceptTargets: parsed.conceptTargets as ConceptTarget[] } : {}),
+    ...(parsed.sourceSegmentIds !== undefined ? { sourceSegmentIds: parsed.sourceSegmentIds as string[] } : {}),
   };
 }
 
@@ -133,10 +154,25 @@ function isBatchResult(value: unknown) {
       || !value.candidates.every(isGroundedCardCandidate)
       || !isStringArray(value.conceptsAttempted)
       || !isStringArray(value.conceptsCovered)
+      || !isOptionalString(value.requestId)
+      || (value.requestIds !== undefined && !isStringArray(value.requestIds))
+      || (value.segmentIds !== undefined && !isStringArray(value.segmentIds))
       || !isRecord(value.generationResult)
       || !Array.isArray(value.generationResult.candidates)
       || !value.generationResult.candidates.every(isGroundedCardCandidate)) return false;
   return isCardGenerationProvenance(value.generationResult.provenance);
+}
+
+function isConceptTarget(value: unknown): value is ConceptTarget {
+  return isRecord(value)
+    && ['id', 'term', 'detail', 'locator'].every((key) => typeof value[key] === 'string')
+    && Boolean(value.id) && Boolean(value.term)
+    && ['critical', 'high', 'standard'].includes(String(value.importance))
+    && ['safety', 'treatment', 'clinical', 'definition', 'mechanism', 'overview'].includes(String(value.emphasis))
+    && ['named-concept', 'section', 'myth', 'safety'].includes(String(value.targetType))
+    && ['term', 'question'].includes(String(value.frontStyle))
+    && value.primary === true
+    && isStringArray(value.segmentIds);
 }
 
 function isCardGenerationProvenance(value: unknown): value is CardGenerationProvenance {
@@ -179,6 +215,14 @@ function isBatchMetadata(value: Record<string, unknown>) {
     'repairedTargetCount',
   ];
   return countKeys.every((key) => isNonNegativeInteger(value[key]))
+    && (value.requestCount === undefined || isNonNegativeInteger(value.requestCount))
+    && (value.sourceCoverage === undefined || (
+      isRecord(value.sourceCoverage)
+      && isNonNegativeInteger(value.sourceCoverage.totalSegments)
+      && isNonNegativeInteger(value.sourceCoverage.submittedSegments)
+      && isStringArray(value.sourceCoverage.unsentSegmentIds)
+      && Number(value.sourceCoverage.submittedSegments) + value.sourceCoverage.unsentSegmentIds.length === value.sourceCoverage.totalSegments
+    ))
     && typeof value.gapBatchUsed === 'boolean'
     && isStringArray(value.missingTargetIds)
     && Array.isArray(value.batchDiagnostics)

@@ -36,7 +36,10 @@ type ConceptEntry = {
   targetType: ConceptTargetType;
   frontStyle: ConceptFrontStyle;
 };
-const MAX_CONCEPTS = 20;
+function maxConceptsForSegments(segments: ParsedSegment[]): number {
+  const pages = new Set(segments.map((segment) => segment.locator.trim().toLowerCase()).filter(Boolean)).size;
+  return Math.min(60, Math.max(20, Math.max(pages, segments.length) * 4));
+}
 const CRITICAL_SIGNALS = ['contraindicated','contraindication','fatal','toxicity','overdose','emergency','anaphylaxis','life-threatening','do not','never','avoid','black box'];
 const HIGH_SIGNALS = ['diagnosis','diagnostic criteria','treatment','management','first-line','hallmark','mechanism','pathophysiology','risk factor','side effect','adverse','indication','nursing action','priority'];
 const MEDICAL_TERMS = [
@@ -112,7 +115,7 @@ export function extractConceptTargets(segments: ParsedSegment[]): ConceptTarget[
   }
 
   return deduplicated
-    .slice(0, MAX_CONCEPTS)
+    .slice(0, maxConceptsForSegments(segments))
     .map(([key, entry]) => ({
       id: `target-${key.replace(/\s+/g, '-')}`,
       term: entry.term,

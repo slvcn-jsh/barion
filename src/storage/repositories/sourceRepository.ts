@@ -291,6 +291,7 @@ export async function getSourceDetail(sourceId: string): Promise<SourceDetail | 
       attempt_count AS attemptCount,
       next_attempt_at AS nextAttemptAt,
       duration_ms AS durationMs,
+      batch_metadata_json AS batchMetadataJson,
       created_at AS createdAt,
       updated_at AS updatedAt
     FROM generation_jobs
@@ -543,7 +544,9 @@ export async function refreshStudyGuideForSource(sourceId: string) {
   }
 
   const now = nowIso();
-  const guide = createStudyGuide(segments, source.title);
+  const { generateAiStudyGuide } = await import('@/ai/studyGuide');
+  const guide = (await generateAiStudyGuide(segments, source.title).catch(() => null))
+    ?? createStudyGuide(segments, source.title);
   await runWriteTransaction(db, async (txn) => {
     await upsertSourceStudyGuide(txn, sourceId, guide, now);
   });

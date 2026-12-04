@@ -14,6 +14,8 @@ type Props = {
   revealed: boolean;
   evidenceDisplay?: EvidenceDisplay;
   reviewStyle?: ReviewStyle;
+  qualityFeedback?: 'helpful' | 'unclear' | null;
+  onQualityFeedback?: (rating: 'helpful' | 'unclear') => void;
   onFlip: () => void;
 };
 
@@ -27,7 +29,14 @@ export function getStudyCardRevealAccessibility(prompt: string, revealed: boolea
   };
 }
 
-export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compact' }: Props) {
+export function FlipStudyCard({
+  card,
+  revealed,
+  onFlip,
+  evidenceDisplay = 'compact',
+  qualityFeedback = null,
+  onQualityFeedback,
+}: Props) {
   const clozeMode = isClozePrompt(card.prompt);
   const frontPrompt = clozeMode ? formatClozeFront(card.prompt) : card.prompt;
   const clozeBackParts = clozeMode ? parseClozeBackParts(card.prompt) : null;
@@ -161,6 +170,45 @@ export function FlipStudyCard({ card, revealed, onFlip, evidenceDisplay = 'compa
               ) : null}
               <StructuredAnswer answer={card.answer} variant="study" />
               <SourceProvenance key={`${card.id}:${evidenceDisplay}`} evidence={card.evidence} initialExpanded={evidenceDisplay === 'expanded'} />
+              {onQualityFeedback ? (
+                <View style={styles.feedbackRow}>
+                  <Text style={styles.feedbackLabel}>Card clarity</Text>
+                  <View style={styles.feedbackActions}>
+                    <Pressable
+                      accessibilityLabel="Rate card helpful"
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: qualityFeedback === 'helpful' }}
+                      onPress={() => onQualityFeedback('helpful')}
+                      style={[styles.feedbackChip, qualityFeedback === 'helpful' && styles.feedbackChipActive]}
+                    >
+                      <Ionicons
+                        name="thumbs-up-outline"
+                        size={13}
+                        color={qualityFeedback === 'helpful' ? colors.tealDark : colors.slate}
+                      />
+                      <Text style={[styles.feedbackChipText, qualityFeedback === 'helpful' && styles.feedbackChipTextActive]}>
+                        Helpful
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityLabel="Rate card unclear"
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: qualityFeedback === 'unclear' }}
+                      onPress={() => onQualityFeedback('unclear')}
+                      style={[styles.feedbackChip, qualityFeedback === 'unclear' && styles.feedbackChipWarn]}
+                    >
+                      <Ionicons
+                        name="thumbs-down-outline"
+                        size={13}
+                        color={qualityFeedback === 'unclear' ? colors.coral : colors.slate}
+                      />
+                      <Text style={[styles.feedbackChipText, qualityFeedback === 'unclear' && styles.feedbackChipTextWarn]}>
+                        Unclear
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </View>
           </ScrollView>
         </Animated.View>
@@ -266,6 +314,56 @@ const styles = StyleSheet.create({
   },
   front: {
     backgroundColor: colors.surface,
+  },
+  feedbackActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  feedbackChip: {
+    alignItems: 'center',
+    backgroundColor: colors.canvas,
+    borderColor: colors.line,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 5,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  feedbackChipActive: {
+    backgroundColor: colors.surfaceTeal,
+    borderColor: colors.teal,
+  },
+  feedbackChipText: {
+    color: colors.slate,
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+  },
+  feedbackChipTextActive: {
+    color: colors.tealDark,
+  },
+  feedbackChipTextWarn: {
+    color: colors.coral,
+  },
+  feedbackChipWarn: {
+    backgroundColor: '#fef2f2',
+    borderColor: colors.coral,
+  },
+  feedbackLabel: {
+    color: colors.muted,
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+  },
+  feedbackRow: {
+    alignItems: 'center',
+    borderTopColor: colors.line,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 10,
   },
   prompt: {
     color: colors.ink,

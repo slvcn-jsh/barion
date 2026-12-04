@@ -14,6 +14,7 @@ export type CardGenerationInput = {
   sourceTitle: string;
   segments: SourceContext[];
   maxCandidates: number;
+  excludeTopics?: string[];
   conceptTargets?: {
     id: string;
     term: string;

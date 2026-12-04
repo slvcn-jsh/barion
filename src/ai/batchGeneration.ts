@@ -28,6 +28,9 @@ export type ConceptBatch = {
 
 export type BatchResult = {
   batchIndex: number;
+  requestId?: string;
+  requestIds?: string[];
+  segmentIds?: string[];
   candidates: GroundedCardCandidate[];
   generationResult: GroundedCardGenerationResult;
   conceptsAttempted: string[];
@@ -45,6 +48,12 @@ export type CoverageState = {
 };
 
 export type BatchMetadata = {
+  requestCount?: number;
+  sourceCoverage?: {
+    totalSegments: number;
+    submittedSegments: number;
+    unsentSegmentIds: string[];
+  };
   totalBatches: number;
   batchesCompleted: number;
   totalConcepts: number;
@@ -85,6 +94,8 @@ export type BatchMetadata = {
 };
 
 export type BatchGenerationSummary = {
+  conceptTargets?: ConceptTarget[];
+  sourceSegmentIds?: string[];
   allBatchResults: BatchResult[];
   allCandidates: GroundedCardCandidate[];
   coverage: CoverageState;
@@ -136,7 +147,7 @@ export function selectBatchSegments(
     for (const relevant of segmentsByConcept) {
       const seg = relevant[rank];
       if (!seg || seen.has(seg.id)) continue;
-      if (rank > 0 && result.length > 0 && totalChars + seg.text.length > maxChars) continue;
+      if (result.length > 0 && totalChars + seg.text.length > maxChars) continue;
       seen.add(seg.id);
       result.push(seg);
       totalChars += seg.text.length;
@@ -214,155 +225,223 @@ export async function runBatchedGeneration(
     batchSize?: number;
     maxBatches?: number;
     concurrency?: number;
+    excludeTopics?: string[];
     onBatchComplete?: (result: BatchResult) => Promise<void>;
     resumeBatches?: BatchResult[];
     completedRequests?: Record<string, GroundedCardGenerationResult>;
     onRequestComplete?: (id: string, result: GroundedCardGenerationResult) => Promise<void>;
   } = {},
 ): Promise<BatchGenerationSummary> {
+  const maxBatches = Math.max(1, Math.min(MAX_BATCHES, Math.floor(options.maxBatches ?? MAX_BATCHES)));
+  const plan = planConceptBatches(concepts, options.batchSize ?? BATCH_SIZE, maxBatches);
+  const allBatchResults = [...(options.resumeBatches ?? [])];
+  const allCandidates = allBatchResults.flatMap((batch) => batch.candidates);
+  const completedRequests = { ...options.completedRequests };
+  const requestedIds = new Set(Object.keys(completedRequests));
+  for (const batch of allBatchResults) {
+    for (const id of batch.requestIds ?? [batch.requestId ?? batch.generationResult.provenance.requestId]) {
+      requestedIds.add(id);
+    }
+  }
+  const coverage: CoverageState = {
+    coveredTargetIds: new Set(allBatchResults.flatMap((batch) => batch.conceptsCovered)),
+    batchesCompleted: allBatchResults.length,
+    totalCandidates: allCandidates.length,
+    remoteCandidateCount: allBatchResults.reduce((total, batch) => total + batch.generationResult.provenance.remoteCandidateCount, 0),
+    fallbackCandidateCount: 0,
+    remoteAIUsed: allBatchResults.length > 0,
+    anyFallback: false,
+  };
+  const submittedSegmentIds = new Set<string>();
+  const conceptSegmentIds = new Set<string>();
+  const coveredTopics = collectCoveredTopics(allCandidates);
+  const exclusions = () => [...new Set([...(options.excludeTopics ?? []), ...coveredTopics])].slice(0, 50);
+  const hasBatch = (id: string) => allBatchResults.some((batch) => (
+    (batch.requestId ?? batch.generationResult.provenance.requestId) === id
+  ));
+  const canRequest = (id: string) => Boolean(completedRequests[id]) || requestedIds.size < maxBatches;
+  const plannedSegments = new Set(plan.batches.flatMap((batch) => selectBatchSegments(batch, allSegments).map((segment) => segment.id)));
+  const primaryRequestIds = plan.batches
+    .filter((batch) => selectBatchSegments(batch, allSegments).length > 0)
+    .map((batch) => `${requestId}-b${batch.batchIndex}`);
+  const reservedSweepIds = buildPageSweepChunks(allSegments, plannedSegments).map((_, index) => `${requestId}-sweep-${index}`);
+  const canRepair = (id: string) => Boolean(completedRequests[id]) || (
+    requestedIds.size
+      + primaryRequestIds.filter((key) => !requestedIds.has(key)).length
+      + reservedSweepIds.filter((key) => !requestedIds.has(key)).length < maxBatches
+  );
   const generate: typeof generateGroundedCards = async (currentProvider, input) => {
-    const cached = options.completedRequests?.[input.requestId];
+    const cached = completedRequests[input.requestId];
     if (cached) return cached;
+    if (!canRequest(input.requestId)) throw new Error('Generation request budget exhausted.');
+    // Reserve synchronously before awaiting so concurrent waves share one request budget.
+    requestedIds.add(input.requestId);
     const result = await generateGroundedCards(currentProvider, input);
+    completedRequests[input.requestId] = result;
     await options.onRequestComplete?.(input.requestId, result);
     return result;
   };
-  const batchSize = options.batchSize ?? BATCH_SIZE;
-  const maxBatches = options.maxBatches ?? MAX_BATCHES;
-  if (!concepts.length) {
-    const scopedSegments = capSegmentsToCharBudget(allSegments);
-    const smartResult = await generate(
-      provider,
-      { requestId, sourceId, sourceTitle, maxCandidates: 18, segments: scopedSegments.map((s) => ({ segmentId: s.id, locator: s.locator, sectionPath: s.sectionPath, text: s.text })) },
-    );
-    return {
-      allBatchResults: [{
-        batchIndex: 0,
-        candidates: smartResult.candidates,
-        generationResult: smartResult,
-        conceptsAttempted: [],
-        conceptsCovered: [],
-      }],
-      allCandidates: smartResult.candidates,
-      coverage: { coveredTargetIds: new Set(), batchesCompleted: 0, totalCandidates: smartResult.candidates.length, remoteCandidateCount: smartResult.provenance.remoteCandidateCount, fallbackCandidateCount: 0, remoteAIUsed: true, anyFallback: false },
-      batchMetadata: { totalBatches: 0, batchesCompleted: 0, totalConcepts: 0, criticalConceptCount: 0, highConceptCount: 0, coveredConceptCount: 0, uncoveredCriticalCount: 0, uncoveredHighCount: 0, gapBatchUsed: false, repairAttemptedTargetCount: 0, repairedTargetCount: 0, missingTargetIds: [], batchDiagnostics: [], stoppedReason: 'no_concepts' },
+  const recordSegments = (segments: ParsedSegment[], isConceptBatch: boolean) => {
+    for (const segment of segments) {
+      submittedSegmentIds.add(segment.id);
+      if (isConceptBatch) conceptSegmentIds.add(segment.id);
+    }
+  };
+  const appendBatch = async (
+    id: string,
+    segments: ParsedSegment[],
+    result: GroundedCardGenerationResult,
+    attempted: ConceptTarget[],
+    preferredIndex?: number,
+  ) => {
+    const covered = computeCoveredTargets(result.candidates, concepts);
+    const nextIndex = Math.max(plan.batches.length - 1, ...allBatchResults.map((batch) => batch.batchIndex)) + 1;
+    const batch: BatchResult = {
+      batchIndex: preferredIndex !== undefined && !allBatchResults.some((saved) => saved.batchIndex === preferredIndex)
+        ? preferredIndex : nextIndex,
+      requestId: id,
+      requestIds: [id, `${id}-smart-repair`].filter((key) => requestedIds.has(key)),
+      segmentIds: segments.map((segment) => segment.id),
+      candidates: result.candidates,
+      generationResult: result,
+      conceptsAttempted: attempted.map((concept) => concept.term),
+      conceptsCovered: covered,
     };
+    for (const targetId of covered) coverage.coveredTargetIds.add(targetId);
+    allBatchResults.push(batch);
+    allCandidates.push(...result.candidates);
+    coveredTopics.push(...collectCoveredTopics(result.candidates));
+    coverage.batchesCompleted = allBatchResults.length;
+    coverage.totalCandidates = allCandidates.length;
+    coverage.remoteCandidateCount += result.provenance.remoteCandidateCount;
+    coverage.remoteAIUsed = true;
+    await options.onBatchComplete?.(batch);
+  };
+
+  // Older checkpoints omitted submitted segment IDs. Recover planned scope, never
+  // infer submission from returned candidates: a page can yield zero valid cards.
+  for (const saved of allBatchResults) {
+    const id = saved.requestId ?? saved.generationResult.provenance.requestId;
+    if (id.startsWith(`${requestId}-sweep-`)) continue;
+    const planned = plan.batches.find((batch) => id === `${requestId}-b${batch.batchIndex}`);
+    const attempted = concepts.filter((concept) => saved.conceptsAttempted.includes(concept.term));
+    const segments = saved.segmentIds
+      ? allSegments.filter((segment) => saved.segmentIds!.includes(segment.id))
+      : planned
+        ? selectBatchSegments(planned, allSegments)
+        : id === requestId
+          ? capSegmentsToCharBudget(allSegments)
+          : selectBatchSegments({ batchIndex: saved.batchIndex, concepts: attempted, segmentIds: [] }, allSegments);
+    recordSegments(segments, true);
   }
-  const plan = planConceptBatches(concepts, batchSize, maxBatches);
-  const coverage: CoverageState = { coveredTargetIds: new Set(), batchesCompleted: 0, totalCandidates: 0, remoteCandidateCount: 0, fallbackCandidateCount: 0, remoteAIUsed: false, anyFallback: false };
-  const allBatchResults: BatchResult[] = [...(options.resumeBatches ?? [])];
-  const allCandidates: GroundedCardCandidate[] = allBatchResults.flatMap((batch) => batch.candidates);
-  for (const result of allBatchResults) {
-    for (const id of result.conceptsCovered) coverage.coveredTargetIds.add(id);
-    coverage.remoteCandidateCount += result.generationResult.provenance.remoteCandidateCount;
+
+  if (!concepts.length && !hasBatch(requestId) && canRequest(requestId)) {
+    const segments = capSegmentsToCharBudget(allSegments);
+    if (segments.length) {
+      const result = await generate(provider, {
+        requestId, sourceId, sourceTitle, maxCandidates: 18,
+        segments: segments.map(toSourceSegment),
+        ...(exclusions().length ? { excludeTopics: exclusions() } : {}),
+      });
+      recordSegments(segments, true);
+      await appendBatch(requestId, segments, result, [], 0);
+    }
   }
-  coverage.batchesCompleted = allBatchResults.length;
-  coverage.totalCandidates = allCandidates.length;
-  coverage.remoteAIUsed = allBatchResults.length > 0;
+
   const concurrency = Math.max(1, Math.min(3, Math.floor(options.concurrency ?? 2)));
-  const remainingBatches = plan.batches.filter(
-    (batch) => !allBatchResults.some((saved) => saved.batchIndex === batch.batchIndex),
-  );
+  const remainingBatches = plan.batches.filter((batch) => !hasBatch(`${requestId}-b${batch.batchIndex}`));
   for (let waveStart = 0; waveStart < remainingBatches.length; waveStart += concurrency) {
-    if (isCompletionCriteria(coverage, plan, maxBatches)) break;
+    if (concepts.every((concept) => coverage.coveredTargetIds.has(concept.id))) break;
     const wave = remainingBatches.slice(waveStart, waveStart + concurrency);
-    const runnableWave: { batch: ConceptBatch; segments: ParsedSegment[] }[] = [];
-    for (const batch of wave) {
-      if (coverage.batchesCompleted + runnableWave.length >= maxBatches) break;
-      const batchSegments = selectBatchSegments(batch, allSegments);
-      if (!batchSegments.length) {
-        coverage.batchesCompleted++;
-        continue;
-      }
-      runnableWave.push({ batch, segments: batchSegments });
-    }
-    if (!runnableWave.length) continue;
-
-    const waveResults = await Promise.all(
-      runnableWave.map(async ({ batch, segments: batchSegments }) => {
-        const batchRequestId = `${requestId}-b${batch.batchIndex}`;
-        const batchWords = batchSegments.reduce((total, seg) => total + (seg.text.match(/\S+/g)?.length ?? 0), 0);
-        const segmentCapacity = Math.max(batchSegments.length, Math.ceil(batchWords / 80));
-        const batchMaxCandidates = Math.min(18, Math.max(batch.concepts.length, Math.min(12, segmentCapacity)));
-        const genResult = await generateCompleteBatch(
-          provider,
-          { requestId: batchRequestId, sourceId, sourceTitle },
-          batchSegments,
-          batch.concepts,
-          batchMaxCandidates,
-          generate,
-        );
-        return { batch, genResult };
-      }),
-    );
-
-    for (const { batch, genResult } of waveResults) {
-      coverage.remoteAIUsed = true;
-      coverage.remoteCandidateCount += genResult.provenance.remoteCandidateCount;
-      const newCovered = computeCoveredTargets(genResult.candidates, batch.concepts);
-      for (const targetId of newCovered) coverage.coveredTargetIds.add(targetId);
-      const batchResultObj: BatchResult = {
-        batchIndex: batch.batchIndex,
-        candidates: genResult.candidates,
-        generationResult: genResult,
-        conceptsAttempted: batch.concepts.map((c) => c.term),
-        conceptsCovered: newCovered,
-      };
-      allBatchResults.push(batchResultObj);
-      allCandidates.push(...genResult.candidates);
-      coverage.batchesCompleted++;
-      coverage.totalCandidates = allCandidates.length;
-      if (options.onBatchComplete) await options.onBatchComplete(batchResultObj);
+    let slots = maxBatches - requestedIds.size;
+    const runnableWave = wave.flatMap((batch) => {
+      const id = `${requestId}-b${batch.batchIndex}`;
+      if (!completedRequests[id] && slots-- <= 0) return [];
+      const segments = selectBatchSegments(batch, allSegments);
+      return segments.length ? [{ batch, segments, id }] : [];
+    });
+    const waveExclusions = exclusions();
+    const results = await Promise.all(runnableWave.map(async ({ batch, segments, id }) => {
+      const words = segments.reduce((total, segment) => total + (segment.text.match(/\S+/g)?.length ?? 0), 0);
+      const capacity = Math.max(segments.length, Math.ceil(words / 80));
+      const result = await generateCompleteBatch(
+        provider, { requestId: id, sourceId, sourceTitle }, segments, batch.concepts,
+        Math.min(18, Math.max(batch.concepts.length, Math.min(16, capacity))),
+        generate, waveExclusions, canRepair,
+      );
+      return { batch, segments, id, result };
+    }));
+    for (const { batch, segments, id, result } of results) {
+      recordSegments(segments, true);
+      await appendBatch(id, segments, result, batch.concepts, batch.batchIndex);
     }
   }
-  let gapBatchUsed = false;
-  if (!isCompletionCriteria(coverage, plan, maxBatches) && coverage.batchesCompleted < maxBatches) {
+
+  const repairId = `${requestId}-repair`;
+  if (!hasBatch(repairId) && canRepair(repairId)) {
     const generatedTargetIds = new Set(coveredTargetIds(allCandidates, concepts, () => true));
-    const gapBatch = buildGapBatch(
-      concepts,
-      { ...coverage, coveredTargetIds: generatedTargetIds },
-      allSegments,
-      coverage.batchesCompleted,
-    );
-    if (gapBatch) {
-      gapBatchUsed = true;
-      const gapSegments = selectBatchSegments(gapBatch, allSegments);
-      if (gapSegments.length) {
-        const gapResult = await generateCompleteBatch(
-          provider,
-          { requestId: requestId + '-repair', sourceId, sourceTitle },
-          gapSegments,
-          gapBatch.concepts,
-          Math.min(gapBatch.concepts.length, 18),
-          generate,
+    const gap = buildGapBatch(concepts, { ...coverage, coveredTargetIds: generatedTargetIds }, allSegments, plan.batches.length);
+    if (gap) {
+      const segments = selectBatchSegments(gap, allSegments);
+      if (segments.length) {
+        const result = await generateCompleteBatch(
+          provider, { requestId: repairId, sourceId, sourceTitle }, segments, gap.concepts,
+          Math.min(gap.concepts.length, 18), generate, exclusions(), canRepair,
         );
-        coverage.remoteAIUsed = true;
-        coverage.remoteCandidateCount += gapResult.provenance.remoteCandidateCount;
-        const gapCovered = computeCoveredTargets(gapResult.candidates, gapBatch.concepts);
-        for (const targetId of gapCovered) coverage.coveredTargetIds.add(targetId);
-        const gapResultObj: BatchResult = { batchIndex: gapBatch.batchIndex, candidates: gapResult.candidates, generationResult: gapResult, conceptsAttempted: gapBatch.concepts.map((c) => c.term), conceptsCovered: gapCovered };
-        allBatchResults.push(gapResultObj);
-        allCandidates.push(...gapResult.candidates);
-        coverage.totalCandidates = allCandidates.length;
-        if (options.onBatchComplete) await options.onBatchComplete(gapResultObj);
+        recordSegments(segments, true);
+        await appendBatch(repairId, segments, result, gap.concepts);
       }
     }
   }
+
+  // Build stable sweep chunks from concept submissions only. Removing saved sweep
+  // pages first would shift sweep-0 to different content and reuse wrong cached cards.
+  const sweepChunks = buildPageSweepChunks(allSegments, conceptSegmentIds);
+  for (let index = 0; index < sweepChunks.length; index++) {
+    const id = `${requestId}-sweep-${index}`;
+    const saved = allBatchResults.find((batch) => (batch.requestId ?? batch.generationResult.provenance.requestId) === id);
+    if (saved) {
+      recordSegments(saved.segmentIds
+        ? allSegments.filter((segment) => saved.segmentIds!.includes(segment.id))
+        : sweepChunks[index], false);
+      continue;
+    }
+    if (!canRequest(id)) break;
+    const segments = sweepChunks[index];
+    const result = await generate(provider, {
+      requestId: id, sourceId, sourceTitle,
+      maxCandidates: Math.min(16, Math.max(6, segments.length * 3)),
+      segments: segments.map(toSourceSegment),
+      ...(exclusions().length ? { excludeTopics: exclusions() } : {}),
+    });
+    recordSegments(segments, false);
+    await appendBatch(id, segments, result, []);
+  }
+
+  const substantiveSegments = allSegments.filter((segment) => segment.text.trim().length >= 120);
+  const unsentSegmentIds = substantiveSegments.filter((segment) => !submittedSegmentIds.has(segment.id)).map((segment) => segment.id);
   const missingTargetIds = concepts.filter((concept) => !coverage.coveredTargetIds.has(concept.id)).map((concept) => concept.id);
-  const uncoveredCritical = concepts.filter((c) => c.importance === 'critical' && !coverage.coveredTargetIds.has(c.id)).length;
-  const uncoveredHigh = concepts.filter((c) => c.importance === 'high' && !coverage.coveredTargetIds.has(c.id)).length;
-  const allConceptsCovered = missingTargetIds.length === 0;
-  const stoppedReason: BatchMetadata['stoppedReason'] = allConceptsCovered ? 'all_concepts_covered' : 'max_batches_reached';
+  const gapResult = allBatchResults.find((batch) => (batch.requestId ?? batch.generationResult.provenance.requestId) === repairId);
   return {
     allBatchResults, allCandidates, coverage,
     batchMetadata: {
-      totalBatches: plan.batches.length + (gapBatchUsed ? 1 : 0),
-      batchesCompleted: coverage.batchesCompleted + (gapBatchUsed ? 1 : 0),
-      totalConcepts: concepts.length, criticalConceptCount: plan.criticalConceptCount, highConceptCount: plan.highConceptCount,
-      coveredConceptCount: coverage.coveredTargetIds.size, uncoveredCriticalCount: uncoveredCritical, uncoveredHighCount: uncoveredHigh,
-      gapBatchUsed,
-      repairAttemptedTargetCount: gapBatchUsed ? (allBatchResults.at(-1)?.conceptsAttempted.length ?? 0) : 0,
-      repairedTargetCount: gapBatchUsed ? (allBatchResults.at(-1)?.conceptsCovered.length ?? 0) : 0,
+      requestCount: requestedIds.size,
+      sourceCoverage: {
+        totalSegments: substantiveSegments.length,
+        submittedSegments: substantiveSegments.length - unsentSegmentIds.length,
+        unsentSegmentIds,
+      },
+      totalBatches: Math.max(plan.batches.length, allBatchResults.length),
+      batchesCompleted: allBatchResults.length,
+      totalConcepts: concepts.length,
+      criticalConceptCount: plan.criticalConceptCount,
+      highConceptCount: plan.highConceptCount,
+      coveredConceptCount: coverage.coveredTargetIds.size,
+      uncoveredCriticalCount: concepts.filter((concept) => concept.importance === 'critical' && !coverage.coveredTargetIds.has(concept.id)).length,
+      uncoveredHighCount: concepts.filter((concept) => concept.importance === 'high' && !coverage.coveredTargetIds.has(concept.id)).length,
+      gapBatchUsed: Boolean(gapResult),
+      repairAttemptedTargetCount: gapResult?.conceptsAttempted.length ?? 0,
+      repairedTargetCount: gapResult?.conceptsCovered.length ?? 0,
       missingTargetIds,
       batchDiagnostics: allBatchResults.map((result) => ({
         batchIndex: result.batchIndex,
@@ -373,9 +452,14 @@ export async function runBatchedGeneration(
         fallbackUsed: result.generationResult.provenance.fallbackUsed,
         fallbackReason: result.generationResult.provenance.fallbackReason,
       })),
-      stoppedReason,
+      stoppedReason: unsentSegmentIds.length || missingTargetIds.length
+        ? 'max_batches_reached' : concepts.length ? 'all_concepts_covered' : 'no_concepts',
     },
   };
+}
+
+function toSourceSegment(segment: ParsedSegment) {
+  return { segmentId: segment.id, locator: segment.locator, sectionPath: segment.sectionPath, text: segment.text };
 }
 
 async function generateCompleteBatch(
@@ -385,6 +469,8 @@ async function generateCompleteBatch(
   concepts: ConceptTarget[],
   maxCandidates: number,
   generate: typeof generateGroundedCards = generateGroundedCards,
+  excludeTopics?: string[],
+  canRequest: (id: string) => boolean = () => true,
 ): Promise<GroundedCardGenerationResult> {
   const sourceSegments = segments.map((segment) => ({
     segmentId: segment.id,
@@ -394,14 +480,20 @@ async function generateCompleteBatch(
   }));
   const primary = await generate(
     provider,
-    { ...identity, maxCandidates, segments: sourceSegments, conceptTargets: concepts },
+    {
+      ...identity,
+      maxCandidates,
+      segments: sourceSegments,
+      conceptTargets: concepts,
+      ...(excludeTopics?.length ? { excludeTopics } : {}),
+    },
   );
 
   // Repair missing model output only. Evaluation failures usually indicate
   // source layout or grounding problems; repeating same request wastes quota.
   const covered = new Set(coveredTargetIds(primary.candidates, concepts, () => true));
   const missing = concepts.filter((concept) => !covered.has(concept.id));
-  if (!missing.length) return primary;
+  if (!missing.length || !canRequest(`${identity.requestId}-smart-repair`)) return primary;
 
   const repairSegments = selectBatchSegments(
     {
@@ -426,6 +518,7 @@ async function generateCompleteBatch(
       maxCandidates: missing.length,
       segments: repairSourceSegments,
       conceptTargets: missing,
+      ...(excludeTopics?.length ? { excludeTopics } : {}),
     },
   );
   if (!repair.candidates.length) return primary;
@@ -439,4 +532,34 @@ async function generateCompleteBatch(
       remoteCandidateCount: primary.candidates.length + repair.candidates.length,
     },
   };
+}
+
+function collectCoveredTopics(candidates: GroundedCardCandidate[]): string[] {
+  const topics: string[] = [];
+  for (const candidate of candidates) {
+    const label = candidate.learningObjective?.trim() || candidate.question?.trim();
+    if (label) topics.push(label.slice(0, 120));
+  }
+  return topics;
+}
+
+function buildPageSweepChunks(allSegments: ParsedSegment[], sentSegmentIds: Set<string>): ParsedSegment[][] {
+  const uncovered = allSegments.filter((segment) => !sentSegmentIds.has(segment.id) && segment.text.trim().length >= 120);
+  if (!uncovered.length) return [];
+  const chunks: ParsedSegment[][] = [];
+  let current: ParsedSegment[] = [];
+  let currentChars = 0;
+  for (const segment of uncovered) {
+    if (current.length >= 6 || (current.length > 0 && currentChars + segment.text.length > 28_000)) {
+      chunks.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(segment);
+    currentChars += segment.text.length;
+  }
+  if (current.length) {
+    chunks.push(current);
+  }
+  return chunks;
 }

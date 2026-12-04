@@ -25,9 +25,11 @@ from .models import (
     CardGenerationResponse,
     ClinicalVignetteRequest,
     ClinicalVignetteResponse,
+    StudyGuideRequest,
+    StudyGuideResponse,
 )
 from .orchestration import GenerationOrchestrator
-from .policies import EffectiveTaskPolicy, MODEL_REGISTRY_VERSION, TASK_POLICY_REGISTRY_VERSION
+from .policies import EffectiveTaskPolicy, MODEL_REGISTRY, MODEL_REGISTRY_VERSION, TASK_POLICY_REGISTRY_VERSION
 from .providers.failover import FailoverGenerationProvider
 from .providers.gemini import GeminiGenerationProvider
 from .retrieval import GeminiEmbeddingProvider, HybridRetriever
@@ -133,7 +135,7 @@ def create_app(
         if (
             resolved_settings.environment in {"production", "prod"}
             and request.method == "POST"
-            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/bari/chat/stream", "/v1/clinical-vignettes", "/v1/extract-image"}
+            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/bari/chat/stream", "/v1/clinical-vignettes", "/v1/study-guide", "/v1/extract-image"}
         ):
             origin = request.headers.get("origin")
             if origin and origin not in resolved_settings.allowed_origins:
@@ -246,6 +248,12 @@ def create_app(
                 if resolved_settings.card_generation_policy.fallback_model_id
                 else ()
             ),
+            resolved_settings.bari_chat_policy.model_id,
+            *(
+                record.model_id
+                for record in MODEL_REGISTRY
+                if record.provider == resolved_settings.generation_provider
+            ),
             "gemini-2.5-flash",
             "gemini-2.0-flash",
         }
@@ -286,6 +294,15 @@ def create_app(
         if app.state.orchestrator is None:
             raise GatewayError("provider_unavailable", "Clinical vignette provider is not configured.", 503, True)
         return await app.state.orchestrator.generate_clinical_vignettes(request)
+
+    @app.post("/v1/study-guide", response_model=StudyGuideResponse, dependencies=[Depends(auth)])
+    async def study_guide(request: StudyGuideRequest) -> StudyGuideResponse:
+        total_chars = sum(len(segment.text) for segment in request.segments)
+        if total_chars > resolved_settings.max_input_characters:
+            raise GatewayError("request_too_large", "Study guide input is too large.", 413)
+        if app.state.orchestrator is None:
+            raise GatewayError("provider_unavailable", "Study guide provider is not configured.", 503, True)
+        return await app.state.orchestrator.generate_study_guide(request)
 
     @app.post("/v1/extract-image", dependencies=[Depends(auth)])
     async def extract_slide_image(file: UploadFile = File(...)) -> dict[str, object]:

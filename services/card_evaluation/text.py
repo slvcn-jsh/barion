@@ -8,7 +8,7 @@ from typing import Any
 TOKEN = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)?", re.I)
 STOP = frozenset(
     "a across after all along also an and are as at be been before between both by can did do does "
-    "during each for from had has have how in into involves is it its keep keeps of on or such that "
+    "during each for from had has have how in into involve involves is it its keep keeps of on or such that "
     "the their this through to was were what when where which while who why with within".split()
 )
 

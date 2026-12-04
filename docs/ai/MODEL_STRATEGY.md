@@ -12,10 +12,12 @@ Current implemented policies:
 
 | Task | Policy | Prompt | Schema | Preferred logical model | Evaluation suite |
 | --- | --- | --- | --- | --- | --- |
-| Card generation | `bari-cardgen-v1` | `grounded-card-generation@1.4.0` | `gateway-card-schema-1.2.0` | `gemini-3.8-flash/base` | `bari-cardgen-eval-v1` |
+| Card generation | `bari-cardgen-v1` | `grounded-card-generation@1.5.0` | `gateway-card-schema-1.2.0` | `gemini-3.8-flash/base` | `bari-cardgen-eval-v1` |
 | Bari Chat | `bari-chat-v1` | `bari-chat@1.0.0` | `bari-chat-schema-1.0.0` | `gemini-3.8-flash/base` | `bari-chat-eval-v1` |
 
-Add a policy only when task has implemented runtime behavior. Study-guide, question-generation, classification, extraction, rewrite, validation, and grounding policies remain future work rather than placeholder production configuration.
+Study-guide synthesis is implemented at `POST /v1/study-guide` using the card-generation provider, retry/failover policy, and request deadline. It has its own prompt version `1.0.0` and response schema `gateway-study-guide-schema-1.0.0`, with temperature 0.25 and low thinking. Source-linked excerpts are validated before notes are accepted; this establishes citation integrity rather than medical truth or complete topic coverage. There is no independent study-guide model-routing policy yet.
+
+Add a separate policy only when its runtime behavior exists. Question-generation, classification, extraction, rewrite, validation, and grounding routing policies remain future work.
 
 Runtime overrides are task-scoped. `PRIMARY_GENERATION_MODEL`, `FALLBACK_GENERATION_MODEL`, and `BARION_AI_PROVIDER_*` configure card generation. `BARI_CHAT_MODEL`, `BARI_CHAT_FALLBACK_MODEL`, and `BARI_CHAT_PROVIDER_*` independently configure chat and inherit generation values only when omitted. Startup rejects either effective policy if its worst-case retries plus fallback exceed client deadline.
 

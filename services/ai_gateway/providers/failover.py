@@ -7,8 +7,8 @@ from time import monotonic
 from dataclasses import replace
 
 from ..errors import GatewayError
-from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteRequest
-from .base import BariChatResult, GenerationProvider, ProviderResult, VignetteResult
+from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteRequest, StudyGuideRequest
+from .base import BariChatResult, GenerationProvider, ProviderResult, StudyGuideResult, VignetteResult
 from ..request_context import ACTIVE_BUDGET, RequestBudget, use_budget
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,9 @@ class FailoverGenerationProvider:
 
     async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
         return await self._execute(lambda provider: provider.generate_vignettes(request), request.requestId)
+
+    async def generate_study_guide(self, request: StudyGuideRequest) -> StudyGuideResult:
+        return await self._execute(lambda provider: provider.generate_study_guide(request), request.requestId)
 
     async def stream_bari_chat(
         self,

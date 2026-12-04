@@ -373,6 +373,7 @@ export type GenerationJobSummary = {
   attemptCount: number;
   nextAttemptAt?: string | null;
   durationMs?: number | null;
+  batchMetadataJson?: string | null;
   createdAt: string;
   updatedAt?: string | null;
 };

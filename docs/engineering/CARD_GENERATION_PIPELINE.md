@@ -42,7 +42,25 @@ Smart Enhancement
   -> source screen observes completed job and ready source
 ```
 
-Source screen displays persisted state. Import/retry paths run local baseline first, then create one durable automatic Smart Enhancement job. Startup resumes eligible queued work. Local study controls remain usable while source screen polls active enhancement state.
+Source screen displays persisted state. With Cloud AI enabled and a configured gateway, import/retry paths queue one durable Smart Enhancement directly. Otherwise they use the local baseline. Startup resumes eligible queued work. Existing local study controls remain usable while source screen polls active enhancement state.
+
+## Study-guide and coverage update (2026-12-04)
+
+Cloud Smart Generation first attempts structured notes through authenticated `POST /v1/study-guide`. Notes include source segment IDs, locators, and resolvable excerpts; invalid citations can trigger configured provider failover. Requests contain at most 40 segments, 140,000 characters overall, and 16,000 characters per segment. Notes disclose omitted, shortened, or uncited sections in the persisted overview. Citation checks establish reference integrity, not clinical truth or complete coverage. Local notes remain available if this optional stage fails.
+
+Guide topics augment regex targets, whose document-scaled limit is 60. Card selection allows up to 64 cards, subject to page budgets and unchanged quality/publication gates; these are ceilings, not promised yields. Original source text remains card evidence.
+
+Generation sweeps substantive sections not submitted by concept batches, including documents without extracted targets. A maximum of eight card-generation gateway calls includes primary batches, repairs, and sweeps; primary batches and unseen sections take priority over optional repairs. This is separate from the optional guide call and upstream provider retries. If input exceeds this budget, diagnostics report unsent sections rather than implying complete coverage. Submitted input coverage is distinct from verified-concept and published-card coverage.
+
+Partial checkpoints retain the frozen concept plan, source order, submitted segments, and stable request IDs. Completed responses and publication checkpoints are reused on recovery. Saved AI notes survive publication retries.
+
+`Generate more cards` uses the same durable pipeline under purpose `smart-expansion`, with at most two card-generation calls. It prioritizes less-covered sections, excludes existing prompts, checks candidate facts against current cards, and appends without retiring cards. Repeated clicks share one in-flight operation; queued expansion resumes through normal startup recovery. Zero additions means no new candidate passed the checks, not that every topic is covered.
+
+Source Details provides a JSON quality report: current cards and evidence, candidate dispositions and reasons across source jobs, plus latest coverage/selection diagnostics. Export is local or user-directed sharing; identifier stripping is best-effort. Optional clarity ratings are saved locally, and are excluded from this UI export by default. No model training, external feedback upload, prompt-optimization run, or production deployment is performed by these features. Reviewed benchmark evidence is still required before claiming superior quality or promoting a trained model.
+
+Shorthand normalization preserves negation and increase/decrease direction. Horizontal arrows alone do not establish causality; ambiguous causal paraphrases remain for review. Original citation offsets remain unchanged.
+
+An offline dry run using the local `Psychiatric.pdf` extracted 17 nonempty pages (46,472 characters), found 60 concept targets, and submitted all 17 pages within eight mocked gateway calls even when mocks returned no cards. This verifies input scheduling, not generated-card quality, clinical accuracy, or publication yield. Isolated browser acceptance also checks report download against a mocked 60-candidate job; real model output still requires review.
 
 ## Resolved 60 to 0 transition
 

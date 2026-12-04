@@ -65,3 +65,14 @@ it('masks cloze deletions on the front, highlights revealed terms on back, and r
   expect(screen.getByText('Study note')).toBeTruthy();
   expect(screen.getByText('Watch for hypokalemia.')).toBeTruthy();
 });
+
+it('invokes quality feedback callback from revealed card back', async () => {
+  const onFeedback = jest.fn();
+  const screen = await render(
+    <FlipStudyCard card={card} revealed qualityFeedback={null} onQualityFeedback={onFeedback} onFlip={() => undefined} />,
+  );
+  await fireEvent.press(screen.getByLabelText('Rate card helpful'));
+  expect(onFeedback).toHaveBeenCalledWith('helpful');
+  await fireEvent.press(screen.getByLabelText('Rate card unclear'));
+  expect(onFeedback).toHaveBeenCalledWith('unclear');
+});
