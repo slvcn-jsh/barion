@@ -384,7 +384,7 @@ describe('local-first generation repository', () => {
     state.savedGuide = { title: guide.title, overview: guide.overview, outlineJson: '[]', quickReferenceJson: '[]', discussionJson: '[]' };
     state.latestJobId = 'job-saved';
     state.jobStatus = 'failed';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'saved-request';
     const checkpoint = remoteBatch([localCandidate]);
     checkpoint.conceptTargets = [{
@@ -406,7 +406,7 @@ describe('local-first generation repository', () => {
     const { db, state } = createFakeDatabase(2);
     state.latestJobId = 'job-partial';
     state.jobStatus = 'queued';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'partial-request';
     state.jobAttemptCount = 2;
     state.candidateCheckpointJson = serializeBatchProgress({ batches: [], requests: {}, conceptTargets: [], sourceSegmentIds: ['segment-1'] });
@@ -580,7 +580,7 @@ describe('local-first generation repository', () => {
     state.latestJobId = 'job-checkpointed';
     state.jobStatus = 'failed';
     state.jobPurpose = 'smart-enhancement';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'generation-request-checkpointed';
     state.jobAttemptCount = 3;
     state.candidateCheckpointJson = serializeGenerationCheckpoint(checkpointed);
@@ -622,7 +622,7 @@ describe('local-first generation repository', () => {
     state.latestJobId = 'job-corrupt';
     state.jobStatus = 'failed';
     state.jobPurpose = 'smart-enhancement';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'generation-request-corrupt';
     state.jobAttemptCount = 1;
     state.candidateCheckpointJson = '{"checkpointVersion":1,"allCandidates":"damaged"}';
@@ -707,7 +707,7 @@ describe('local-first generation repository', () => {
     state.latestJobId = 'job-completed';
     state.jobStatus = 'completed';
     state.jobPurpose = 'smart-enhancement';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'generation-request-completed';
     state.jobAttemptCount = 1;
     mockGetDatabase.mockResolvedValue(db);
@@ -736,7 +736,7 @@ describe('local-first generation repository', () => {
     expect(state.jobPurpose).toBe('smart-enhancement');
     expect(state.jobAttemptCount).toBe(0);
     expect(state.jobGenerationKey).toBe(
-      'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0',
+      'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0',
     );
     expect(state.sourceStatus).toBe('waiting-for-generation');
   });
@@ -746,7 +746,7 @@ describe('local-first generation repository', () => {
     state.latestJobId = 'job-queued';
     state.jobStatus = 'queued';
     state.jobPurpose = 'smart-enhancement';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'generation-request-stable';
     state.jobAttemptCount = 1;
     mockGetDatabase.mockResolvedValue(db);
@@ -773,7 +773,7 @@ describe('local-first generation repository', () => {
     state.latestJobId = 'job-exhausted';
     state.jobStatus = 'queued';
     state.jobPurpose = 'smart-enhancement';
-    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.5.0';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
     state.jobRequestId = 'generation-request-exhausted';
     state.jobAttemptCount = 3;
     mockGetDatabase.mockResolvedValue(db);

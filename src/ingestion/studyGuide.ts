@@ -36,6 +36,7 @@ export type StudyGuideCoverage = {
   citedSegments: number;
   omittedSegmentIds: string[];
   truncatedSegmentIds: string[];
+  omittedItemCount?: number;
   partial: boolean;
 };
 

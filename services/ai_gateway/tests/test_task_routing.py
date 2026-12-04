@@ -90,6 +90,7 @@ def test_health_reports_effective_logical_and_physical_task_policy(monkeypatch):
 
     assert payload["cardGeneration"]["logicalModelId"] == "gemini-3.8-flash/base"
     assert payload["cardGeneration"]["model"] == "gemini-3.8-flash"
+    assert payload["cardGeneration"]["promptVersion"] == "1.6.0"
     assert payload["bariChat"]["logicalModelId"] == "gemini:custom-chat-model"
     assert payload["bariChat"]["model"] == "custom-chat-model"
     assert payload["bariChat"]["maxAttempts"] == 2

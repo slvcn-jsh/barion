@@ -43,6 +43,23 @@ const segments: ParsedSegment[] = [
 ];
 
 describe('AI study guide client', () => {
+  it('uses verified excerpts as planning hints instead of unverified guide explanations', () => {
+    const guide: GeneratedStudyGuide = {
+      title: 'Named markers', overview: 'A review of supplied markers.',
+      outline: [], discussionQuestions: [],
+      quickReference: [{
+        id: 'marker', term: 'Marker Q', detail: 'An invented definition absent from the notes.',
+        locator: 'Page 1', segmentId: 'marker-page', evidenceText: 'Marker Q is listed without a definition.',
+      }],
+    };
+    const targets = extractStudyGuideConceptTargets(guide, [{
+      id: 'marker-page', locator: 'Page 1', sectionPath: '',
+      text: 'Marker Q is listed without a definition.', startOffset: 0, endOffset: 40,
+    }]);
+    expect(targets[0].detail).toBe('Marker Q is listed without a definition.');
+    expect(targets[0].detail).not.toContain('invented');
+  });
+
   beforeEach(() => {
     mockedCloudAllowed.mockResolvedValue(true);
     mockedConfig.mockReturnValue({
@@ -179,6 +196,34 @@ describe('AI study guide client', () => {
     const body = JSON.parse((fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
     expect(body.segments).toHaveLength(40);
     expect(body.segments[39].segmentId).toBe('extra-39');
+  });
+
+  it('marks a guide partial after server omissions even when every supplied section is cited', async () => {
+    const payload = await guideResponse().json();
+    payload.omittedItemCount = 1;
+    payload.guide.overview = 'Partial study guide: 1 item was omitted because source citations could not be resolved.\n\n' + 'Review notes. '.repeat(110);
+    const guide = await generateAiStudyGuide([segments[0]], 'Notes', {
+      fetchImpl: jest.fn(async () => new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch,
+      accessTokenProvider: async () => 'token',
+    });
+    expect(guide?.coverage).toEqual(expect.objectContaining({ submittedSegments: 1, citedSegments: 1, omittedItemCount: 1, partial: true }));
+    expect(guide?.overview).toContain('1 item was omitted because source citations could not be resolved.');
+    expect(guide?.overview.match(/Partial study guide:/g)).toHaveLength(1);
+    expect(guide!.overview.length).toBeLessThanOrEqual(1500);
+  });
+
+  it('counts locally omitted invalid entries from a response without omission metadata', async () => {
+    const payload = await guideResponse().json();
+    payload.guide.quickReference = [{
+      id: 'invalid-ref', term: 'Unknown term', detail: 'Unsupported explanation.',
+      locator: segments[0].locator, segmentId: segments[0].id, evidenceText: 'This quote is absent.',
+    }];
+    const guide = await generateAiStudyGuide([segments[0]], 'Notes', {
+      fetchImpl: jest.fn(async () => new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch,
+      accessTokenProvider: async () => 'token',
+    });
+    expect(guide?.quickReference).toHaveLength(0);
+    expect(guide?.coverage).toEqual(expect.objectContaining({ omittedItemCount: 1, partial: true }));
   });
 
   it('never grounds an unmatched guide target in the first source segment', () => {

@@ -191,7 +191,7 @@ test.describe('local-first card generation', () => {
       remote_candidate_count: 60,
       failure_reason: null,
     }));
-    expect(remoteJob.generation_key).toContain(':smart-enhancement:grounded-card-generation:1.5.0');
+    expect(remoteJob.generation_key).toContain(':smart-enhancement:grounded-card-generation:1.6.0');
     expect(remoteJob.attempt_count).toBe(1);
     expect(remoteCandidates).toHaveLength(60);
     expect(remoteJob.published_card_count).toBeGreaterThan(0);

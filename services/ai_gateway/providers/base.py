@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteOutput, GeneratedCardOutput, ProviderUsage, StudyGuideOutput
+from ..models import BariChatRequest, CardGenerationRequest, ClinicalVignetteOutput, GeneratedCardOutput, ProviderUsage, StudyGuideCitationIssue, StudyGuideOutput
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +46,8 @@ class StudyGuideResult:
     provider_id: str | None = None
     model_id: str | None = None
     diagnostics: dict[str, Any] | None = None
+    omitted_item_count: int = 0
+    citation_issues: tuple[StudyGuideCitationIssue, ...] = ()
 
 
 class GenerationProvider(Protocol):

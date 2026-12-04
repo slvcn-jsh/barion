@@ -2,14 +2,17 @@ import { buildGroundedCardRequest, GROUNDED_CARD_PROMPT } from '@/ai/prompts';
 
 describe('grounded card prompt', () => {
   it('requires active recall, structured answers, learning objectives, and verbatim evidence', () => {
-    expect(GROUNDED_CARD_PROMPT.version).toBe('1.5.0');
+    expect(GROUNDED_CARD_PROMPT.version).toBe('1.6.0');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('active-recall');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Answer:');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Why it matters:');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Study note:');
     expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('learning objective');
-    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('exact character-for-character verbatim evidenceText');
-    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('direct core answer must reuse the source wording');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('exact character-for-character contiguous evidenceText');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Every fact, number, qualifier, and clinical term');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Default to Answer-only');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('NEW LINE');
+    expect(GROUNDED_CARD_PROMPT.systemPrompt).toContain('Never fill gaps from medical familiarity or study-guide prose');
   });
 
   it('serializes source segments without changing evidence text', () => {
@@ -22,7 +25,7 @@ describe('grounded card prompt', () => {
       segments: [{ segmentId: 'segment-1', locator: 'Page 2', sectionPath: 'Metformin', text: evidence }],
     });
 
-    expect(request.promptVersion).toBe('1.5.0');
+    expect(request.promptVersion).toBe('1.6.0');
     expect(request.minCandidates).toBe(1);
     expect(JSON.parse(request.userPrompt)).toEqual(expect.objectContaining({
       targetCandidates: 1,

@@ -22,7 +22,7 @@ class SourceSegment(StrictModel):
 class CardGenerationRequest(StrictModel):
     requestId: str = Field(min_length=1, max_length=200)
     promptId: Literal["grounded-card-generation"]
-    promptVersion: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"]
+    promptVersion: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"]
     systemPrompt: str = Field(min_length=1, max_length=8_000)
     userPrompt: str = Field(min_length=1, max_length=200_000)
     minCandidates: int = Field(default=1, ge=1, le=100)
@@ -288,6 +288,12 @@ class StudyGuideOutput(StrictModel):
     discussionQuestions: list[StudyGuideDiscussionQuestion] = Field(default_factory=list, max_length=12)
 
 
+class StudyGuideCitationIssue(StrictModel):
+    collection: Literal["outline", "quickReference", "discussionQuestions"]
+    index: int = Field(ge=0)
+    reason: Literal["duplicate_id", "unknown_segment", "locator_mismatch", "unresolved_excerpt", "ambiguous_excerpt"]
+
+
 class StudyGuideResponse(StrictModel):
     requestId: str
     providerRequestId: str | None = None
@@ -295,3 +301,5 @@ class StudyGuideResponse(StrictModel):
     model: str
     guide: StudyGuideOutput
     usage: ProviderUsage | None = None
+    omittedItemCount: int = Field(default=0, ge=0, le=72)
+    citationIssues: list[StudyGuideCitationIssue] = Field(default_factory=list, max_length=72)

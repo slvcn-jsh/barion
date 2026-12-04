@@ -5,8 +5,11 @@ import re
 from .models import Card, NormalizedCard, SourceReference
 from .text import canonical_json, sha256_text
 
-NORMALIZATION_VERSION = "1.0.0"
+NORMALIZATION_VERSION = "1.0.1"
 _LABEL = re.compile(r"(?im)^\s*(?:\d+[.)]\s*)?(?:[-•*]\s*)?(?:\*{1,2})?\s*(answer|why\s+it\s+matters|study\s+note)\s*(?:\*{1,2})?\s*[:\-]\s*(?:\*{1,2})?\s*")
+_INLINE_OPTIONAL_LABEL = re.compile(
+    r"(?i)(?<!\S)((?:\*{1,2})?(?:why\s+it\s+matters|study\s+note)\s*(?:\*{1,2})?\s*[:\-])"
+)
 
 
 def normalize_card(card: Card) -> NormalizedCard:
@@ -50,6 +53,11 @@ def _parse_answer(answer: str, system: str, warnings: list[str]) -> tuple[str, s
     raw = answer.strip()
     if system == "quizlet":
         return _clean(raw), "", ""
+    first_label = _LABEL.match(raw)
+    if first_label and first_label.group(1).lower() == "answer":
+        # Providers sometimes flatten explicit optional sections onto one line.
+        # Insert boundaries only; all section content still enters evaluation.
+        raw = _INLINE_OPTIONAL_LABEL.sub(r"\n\1", raw)
     matches = list(_LABEL.finditer(raw))
     if not matches:
         warnings.append("MONOLITHIC_ANSWER_LABELS_MISSING")
@@ -64,6 +72,7 @@ def _parse_answer(answer: str, system: str, warnings: list[str]) -> tuple[str, s
         value = _clean(raw[match.end():end])
         if name in seen:
             warnings.append(f"DUPLICATE_{name.upper().replace(' ', '_')}_LABEL")
+            values[name] = f"{values[name]}; {value}".strip("; ")
             continue
         seen.add(name)
         values[name] = value
