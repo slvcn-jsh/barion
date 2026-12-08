@@ -2,6 +2,10 @@
  * Capture genuine live web screenshots of Barion for the automated portfolio AVP.
  * Runs against the deployed origin (default https://barion-lemon.vercel.app) using
  * an isolated guest browser context and the built-in curated sample deck.
+ *
+ * Writes capture-manifest.json as UTF-8 LF and records observation timestamp
+ * (capturedAt) rather than an observed deployed Git revision (which remains null
+ * unless an explicit --source-commit provenance input is supplied).
  */
 import assert from 'node:assert/strict';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
@@ -15,6 +19,8 @@ function parseArg(prefix, fallback) {
 
 const origin = parseArg('--url', 'https://barion-lemon.vercel.app').replace(/\/+$/, '');
 const outDir = resolve(parseArg('--out', 'tmp/barion-avp/captures'));
+const sourceCommit = parseArg('--source-commit', '');
+const capturedAt = parseArg('--captured-at', new Date().toISOString());
 
 await mkdir(outDir, { recursive: true });
 
@@ -122,7 +128,8 @@ try {
   assert.equal(httpFailures.length, 0, `HTTP failures detected: ${JSON.stringify(httpFailures)}`);
 
   const manifest = {
-    capturedAt: new Date().toISOString(),
+    capturedAt,
+    ...(sourceCommit ? { sourceCommit } : {}),
     url: origin,
     crossOriginIsolated: isolated,
     viewport: '1280x800@2x',

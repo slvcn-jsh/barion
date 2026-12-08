@@ -19,7 +19,13 @@ import shutil
 import subprocess
 import textwrap
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+except ImportError:  # pragma: no cover - optional for text/metadata-only helpers
+    Image = None
+    ImageDraw = None
+    ImageFont = None
+    ImageOps = None
 
 SIZE = (1280, 720)
 CROSSFADE_SECONDS = 0.45
@@ -183,7 +189,13 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, check=True, capture_output=True, text=True, encoding="utf-8")
 
 
+def require_pillow() -> None:
+    if Image is None or ImageDraw is None or ImageFont is None or ImageOps is None:
+        raise RuntimeError("Pillow is required for AVP frame and poster rendering.")
+
+
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    require_pillow()
     candidates = (
         Path("C:/Windows/Fonts") / ("segoeuib.ttf" if bold else "segoeui.ttf"),
         Path("/usr/share/fonts/truetype/dejavu") / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"),
@@ -234,6 +246,7 @@ def render_frame(
     live_host: str,
     commit: str,
 ) -> Path:
+    require_pillow()
     canvas = Image.new("RGB", SIZE, COLORS["canvas"])
     draw = ImageDraw.Draw(canvas)
 
@@ -378,7 +391,7 @@ def synthesize_narration(chapter: Chapter, work_dir: Path, voice: str, silent: b
     text_file = work_dir / f"{chapter.key}.txt"
     raw_wav = work_dir / f"{chapter.key}-raw.wav"
     ps_script = work_dir / "narrate.ps1"
-    text_file.write_text(chapter.narration, encoding="utf-8-sig")
+    text_file.write_text(chapter.narration, encoding="utf-8-sig", newline="\n")
     if not ps_script.exists():
         ps_script.write_text(
             "param([string]$InputText,[string]$OutputAudio,[string]$VoiceName)\n"
@@ -392,6 +405,7 @@ def synthesize_narration(chapter: Chapter, work_dir: Path, voice: str, silent: b
             "  $speaker.Speak([IO.File]::ReadAllText($InputText))\n"
             "} finally { $speaker.Dispose() }\n",
             encoding="utf-8",
+            newline="\n",
         )
     run(
         "powershell.exe",
@@ -453,6 +467,54 @@ def format_mmss(seconds: float) -> str:
 
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_text_lf(path: Path, content: str) -> Path:
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    path.write_text(normalized, encoding="utf-8", newline="\n")
+    return path
+
+
+def write_json_lf(path: Path, payload: dict[str, object]) -> Path:
+    return write_text_lf(path, json.dumps(payload, indent=2) + "\n")
+
+
+def build_metadata_payload(
+    deliverables: dict[str, Path],
+    live_url: str,
+    source_commit: str,
+    total_duration: float,
+    voice: str,
+    silent: bool,
+    chapter_durations: list[float],
+    generated_at: str | None = None,
+    resolution: tuple[int, int] = SIZE,
+) -> dict[str, object]:
+    return {
+        "generatedAt": generated_at if generated_at is not None else datetime.now(timezone.utc).isoformat(),
+        "liveUrl": live_url,
+        "sourceCommit": source_commit,
+        "resolution": f"{resolution[0]}x{resolution[1]}",
+        "durationSeconds": round(total_duration, 2),
+        "narration": "silent" if silent else voice,
+        "chapters": [
+            {
+                "key": ch.key,
+                "title": ch.title,
+                "screenshot": ch.screenshot,
+                "clipSeconds": round(dur, 2),
+            }
+            for ch, dur in zip(CHAPTERS, chapter_durations)
+        ],
+        "assets": [
+            {
+                "path": public_path,
+                "bytes": file_path.stat().st_size,
+                "sha256": sha256_file(file_path),
+            }
+            for public_path, file_path in deliverables.items()
+        ],
+    }
 
 
 def assemble_video(
@@ -585,10 +647,11 @@ def write_captions_and_transcript(
         cursor = end - CROSSFADE_SECONDS if idx < len(CHAPTERS) - 1 else end
 
     vtt_path = media_dir / "walkthrough.vtt"
-    vtt_path.write_text("\n".join(vtt_lines), encoding="utf-8")
+    write_text_lf(vtt_path, "\n".join(vtt_lines))
 
     css_path = media_dir / "overview.css"
-    css_path.write_text(
+    write_text_lf(
+        css_path,
         """* { box-sizing: border-box; }
 :root {
   color-scheme: light;
@@ -692,7 +755,6 @@ a:focus-visible {
   outline-offset: 3px;
 }
 """,
-        encoding="utf-8",
     )
 
     narration_note = (
@@ -701,7 +763,8 @@ a:focus-visible {
         else f"Automated local narration ({voice}) with English WebVTT captions."
     )
     transcript_path = out_dir / "transcript.html"
-    transcript_path.write_text(
+    write_text_lf(
+        transcript_path,
         f"""<!doctype html>
 <html lang="en">
 <head>
@@ -731,7 +794,6 @@ a:focus-visible {
 </body>
 </html>
 """,
-        encoding="utf-8",
     )
     return vtt_path, css_path, transcript_path
 
@@ -743,9 +805,11 @@ def main() -> None:
     parser.add_argument("--voice", default="Microsoft Zira Desktop")
     parser.add_argument("--commit", default="0a86e2c")
     parser.add_argument("--live-url", default="https://barion-lemon.vercel.app")
+    parser.add_argument("--generated-at", default=None)
     parser.add_argument("--silent", action="store_true")
     args = parser.parse_args()
 
+    require_pillow()
     captures_dir = args.captures_dir.resolve()
     out_dir = args.out_dir.resolve()
     media_dir = out_dir / "media"
@@ -789,32 +853,17 @@ def main() -> None:
         "/demos/barion/media/overview.css": css_path,
         "/demos/barion/transcript.html": transcript_path,
     }
-    metadata = {
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "liveUrl": args.live_url,
-        "sourceCommit": args.commit,
-        "resolution": f"{SIZE[0]}x{SIZE[1]}",
-        "durationSeconds": round(total_duration, 2),
-        "narration": "silent" if args.silent else args.voice,
-        "chapters": [
-            {
-                "key": ch.key,
-                "title": ch.title,
-                "screenshot": ch.screenshot,
-                "clipSeconds": round(dur, 2),
-            }
-            for ch, (_, dur) in zip(CHAPTERS, audio_clips)
-        ],
-        "assets": [
-            {
-                "path": public_path,
-                "bytes": file_path.stat().st_size,
-                "sha256": sha256_file(file_path),
-            }
-            for public_path, file_path in deliverables.items()
-        ],
-    }
-    (media_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    metadata = build_metadata_payload(
+        deliverables=deliverables,
+        live_url=args.live_url,
+        source_commit=args.commit,
+        total_duration=total_duration,
+        voice=args.voice,
+        silent=args.silent,
+        chapter_durations=[dur for _, dur in audio_clips],
+        generated_at=args.generated_at,
+    )
+    write_json_lf(media_dir / "metadata.json", metadata)
     print(f"Built Barion AVP ({round(total_duration, 1)}s, {out_mp4.stat().st_size} bytes) at {out_mp4}")
 
 

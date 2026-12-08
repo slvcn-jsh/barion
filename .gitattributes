@@ -1,0 +1,9 @@
+# Preserve canonical showcase package raw bytes (LF text, preserved historical evidence, binary media)
+showcase/** -text
+
+# Keep showcase packaging, verification scripts, and docs LF-consistent across Windows and Linux
+scripts/package-barion-showcase.mjs text eol=lf
+scripts/verify-showcase-package.mjs text eol=lf
+scripts/__tests__/showcase-package.test.cjs text eol=lf
+scripts/__tests__/test_build_barion_avp.py text eol=lf
+README.md text eol=lf
