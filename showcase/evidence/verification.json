@@ -1,0 +1,44 @@
+{
+  "project": "Barion",
+  "executedOn": "2026-12-06",
+  "timezone": "Asia/Manila",
+  "kind": "Live web showcase verification and automated frontend/backend test record",
+  "repository": "https://github.com/slvcn-jsh/barion",
+  "baseCommit": "0a86e2c05c9d5531ca16a07f3d79b458e4abbae6",
+  "demoUrl": "https://barion-lemon.vercel.app",
+  "result": {
+    "frontendSuitesPassed": 84,
+    "frontendTestsPassed": 511,
+    "backendTestsPassed": 432,
+    "backendTestsSkipped": 2,
+    "liveWebIsolationVerified": true,
+    "avpCaptures": 8
+  },
+  "publicDemoBoundaries": {
+    "signupRequiredForLocalStudy": false,
+    "isolatedVisitorStorage": "Browser OPFS SQLite per visitor",
+    "cloudAiRequiresSignIn": true,
+    "medicalAdvice": false
+  },
+  "liveHeaders": {
+    "crossOriginOpenerPolicy": "same-origin",
+    "crossOriginEmbedderPolicy": "credentialless",
+    "xFrameOptions": "DENY",
+    "crossOriginIsolated": true
+  },
+  "sha256": {
+    "src/scheduler/fsrs.ts": "c4fd1fc28e346d873c80047f61b99e9e2eb072ad52fea5422e265af4ee5d3971",
+    "src/ai/generate.ts": "85f30d156246c541dd18a35d68ac1952ec62b041b635b2c4b1938fe619ccf89a",
+    "services/ai_gateway/study_guide_grounding.py": "0b80e4b7aec546be3aa79cd66da4ae53a4e149fb7ab0ffb1228cbc407790c408",
+    "services/ai_gateway/prompts.py": "effd86fd2b5b94ed8123e3c8475b5bfdec2c1bead897b486ad2161cc403768f1"
+  },
+  "scope": [
+    "Live web app isolation and built-in curated sample deck review",
+    "TS-FSRS scheduling, instant undo, study modes, and source provenance",
+    "AI gateway security, study-guide citation retention, and card evidence grounding"
+  ],
+  "limitations": [
+    "Guest visitors test local study, FSRS review, backups, and extractive note import without an account; cloud AI calls require optional sign-in.",
+    "Passing automated suites and live header checks does not establish native store readiness or medical accuracy."
+  ]
+}

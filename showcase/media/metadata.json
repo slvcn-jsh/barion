@@ -1,0 +1,85 @@
+{
+  "generatedAt": "2026-12-06T06:37:15.056268+00:00",
+  "liveUrl": "https://barion-lemon.vercel.app",
+  "sourceCommit": "0a86e2c",
+  "resolution": "1280x720",
+  "durationSeconds": 81.27,
+  "narration": "Microsoft Zira Desktop",
+  "chapters": [
+    {
+      "key": "overview",
+      "title": "From source material to the next review.",
+      "screenshot": "01-home.png",
+      "clipSeconds": 11.09
+    },
+    {
+      "key": "recall",
+      "title": "Recall first, then check the answer.",
+      "screenshot": "02-study-front.png",
+      "clipSeconds": 9.37
+    },
+    {
+      "key": "provenance",
+      "title": "Every answer linked to source text.",
+      "screenshot": "03-study-evidence.png",
+      "clipSeconds": 9.78
+    },
+    {
+      "key": "scheduling",
+      "title": "Deterministic scheduling with instant undo.",
+      "screenshot": "04-study-undo.png",
+      "clipSeconds": 9.41
+    },
+    {
+      "key": "modes",
+      "title": "Separate long-term recall from cramming.",
+      "screenshot": "05-modes.png",
+      "clipSeconds": 10.81
+    },
+    {
+      "key": "sources",
+      "title": "Inspectable sources and review gates.",
+      "screenshot": "06-source-detail.png",
+      "clipSeconds": 10.4
+    },
+    {
+      "key": "bari",
+      "title": "Grounded tutor with clear AI boundaries.",
+      "screenshot": "07-bari-tutor.png",
+      "clipSeconds": 11.12
+    },
+    {
+      "key": "privacy",
+      "title": "Your library stays on your device.",
+      "screenshot": "08-data-privacy.png",
+      "clipSeconds": 12.42
+    }
+  ],
+  "assets": [
+    {
+      "path": "/demos/barion/media/barion-avp.mp4",
+      "bytes": 2679371,
+      "sha256": "67f89bf5f96f546a06faa6e3583485549eb5e83ce73bd2f023e9876f22270445"
+    },
+    {
+      "path": "/demos/barion/media/poster.jpg",
+      "bytes": 98360,
+      "sha256": "6ea27b1a011d6b42ad3313db3643ce8126bb91c8c63e5f178ef862f2a2004bc4"
+    },
+    {
+      "path": "/demos/barion/media/walkthrough.vtt",
+      "bytes": 1796,
+      "sha256": "41684abf92f6996e71ffbdbc1d4ce5470c77fc0301139fc45d4073cfc0a1845f"
+    },
+    {
+      "path": "/demos/barion/media/overview.css",
+      "bytes": 1853,
+      "sha256": "cb69dca8ab7078b0b4b74007d557acf5e1ddff6980b2f446be97dde9071c1ec5"
+    },
+    {
+      "path": "/demos/barion/transcript.html",
+      "bytes": 5450,
+      "sha256": "4b2554e5fe6406c24eb006af16728764ed793b12591388bb6bee3a6c0323655b"
+    }
+  ]
+}

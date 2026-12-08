@@ -1,0 +1,56 @@
+WEBVTT
+
+NOTE Automated Barion walkthrough from live browser captures; study aid only.
+
+00:00:00.350 --> 00:00:04.314
+Barion is a local-first learning application running live in the
+browser.
+
+00:00:04.314 --> 00:00:10.342
+Visitors can open the built-in curated sample deck right away with
+isolated local SQLite storage and no signup.
+
+00:00:10.992 --> 00:00:13.227
+Study sessions start with active recall.
+
+00:00:13.227 --> 00:00:19.260
+Each card shows one focused prompt at a time so learners test their
+memory before revealing the explanation.
+
+00:00:19.910 --> 00:00:23.982
+Revealing the card links the answer to an expandable source excerpt.
+
+00:00:23.982 --> 00:00:28.593
+Four TS-FSRS buttons show exact next-review intervals before you
+rate recall.
+
+00:00:29.243 --> 00:00:37.551
+Rating a card updates local spaced-repetition state immediately,
+advances the session counter, and provides one-tap undo if you
+choose the wrong rating.
+
+00:00:38.201 --> 00:00:47.908
+Barion separates long-term spaced repetition from short-term
+cramming, practice tests, and matching games, so extra drills never
+corrupt your FSRS schedule.
+
+00:00:48.558 --> 00:00:57.856
+In Sources, you can inspect extracted text sections, import notes or
+selectable-text PDFs locally, and review held drafts before they
+enter your study deck.
+
+00:00:58.506 --> 00:01:03.515
+The Bari tutor modal separates strict source quotes from broader
+tutor explanations.
+
+00:01:03.515 --> 00:01:08.524
+Local study works without an account, while cloud AI calls require
+optional sign-in.
+
+00:01:09.174 --> 00:01:15.296
+Your study library stays in local SQLite storage with portable
+backup export and opt-in cloud sync.
+
+00:01:15.296 --> 00:01:20.491
+Try the live web app directly from the portfolio—study aid only, not
+medical advice.

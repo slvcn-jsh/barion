@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "projectSlug": "barion",
+  "repositoryUrl": "https://github.com/slvcn-jsh/barion",
+  "packageSource": {
+    "baselineRevision": "fe6a67b74755d40b6e06a3cb1dae28b486c1feed",
+    "workingTree": "clean",
+    "changesSha256": null
+  },
+  "revisions": {
+    "testedRevision": "0a86e2c05c9d5531ca16a07f3d79b458e4abbae6",
+    "testedDate": "2026-12-06",
+    "mediaRevision": "0a86e2c05c9d5531ca16a07f3d79b458e4abbae6",
+    "mediaDate": "2026-12-06",
+    "observedDeployedRevision": null,
+    "observedDeployedAt": null,
+    "deploymentStatusNote": "No unauthenticated deployed-revision endpoint is exposed by Barion static web export; live revision remains unobserved.",
+    "attributionNote": "Historical AVP and test verification record belong to commit 0a86e2c (2026-12-06); packageSource identifies the Phase 4 producer baseline and local source inputs."
+  },
+  "demo": {
+    "kind": "external-launch",
+    "url": "https://barion-lemon.vercel.app",
+    "resetSupported": false,
+    "resetNote": "Erasing local data in Privacy sets library-erased=true and suppresses automatic sample-deck re-seeding; recover by importing a saved format-4 JSON backup, clearing browser site data, or opening a fresh private window.",
+    "signupRequiredForLocalStudy": false,
+    "cloudAiRequiresSignIn": true,
+    "medicalAdvice": false,
+    "storage": "browser-opfs-sqlite-per-visitor",
+    "requiredHeaders": {
+      "crossOriginOpenerPolicy": "same-origin",
+      "crossOriginEmbedderPolicy": "credentialless",
+      "xFrameOptions": "DENY"
+    }
+  },
+  "avp": {
+    "status": "approved",
+    "durationSeconds": 81.27,
+    "width": 1280,
+    "height": 720,
+    "captureMethod": "narrated-live-browser-capture-sequence",
+    "narrationKind": "synthetic-speech",
+    "voice": "Microsoft Zira Desktop",
+    "sourceObservedAt": "2026-12-06T06:36:40.356Z",
+    "sourceAttribution": "historical-record; deployed-revision-unobserved",
+    "captionsMode": "webvtt",
+    "isVerbatimTranscript": true,
+    "chapters": [
+      {
+        "key": "overview",
+        "title": "From source material to the next review.",
+        "screenshot": "01-home.png",
+        "clipSeconds": 11.09
+      },
+      {
+        "key": "recall",
+        "title": "Recall first, then check the answer.",
+        "screenshot": "02-study-front.png",
+        "clipSeconds": 9.37
+      },
+      {
+        "key": "provenance",
+        "title": "Every answer linked to source text.",
+        "screenshot": "03-study-evidence.png",
+        "clipSeconds": 9.78
+      },
+      {
+        "key": "scheduling",
+        "title": "Deterministic scheduling with instant undo.",
+        "screenshot": "04-study-undo.png",
+        "clipSeconds": 9.41
+      },
+      {
+        "key": "modes",
+        "title": "Separate long-term recall from cramming.",
+        "screenshot": "05-modes.png",
+        "clipSeconds": 10.81
+      },
+      {
+        "key": "sources",
+        "title": "Inspectable sources and review gates.",
+        "screenshot": "06-source-detail.png",
+        "clipSeconds": 10.4
+      },
+      {
+        "key": "bari",
+        "title": "Grounded tutor with clear AI boundaries.",
+        "screenshot": "07-bari-tutor.png",
+        "clipSeconds": 11.12
+      },
+      {
+        "key": "privacy",
+        "title": "Your library stays on your device.",
+        "screenshot": "08-data-privacy.png",
+        "clipSeconds": 12.42
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "role": "home",
+      "file": "captures/barion-current-home.webp",
+      "width": 1366,
+      "height": 900,
+      "capturedAt": "2026-11-15T16:40:52.004Z",
+      "priorDisplayDate": "2026-11-16",
+      "sourceBaseRevision": "7e83b70917ff68b68bb5eaacaa458b2f096795a7",
+      "sourceWorkingTree": "modified",
+      "historical": true,
+      "attributionNote": "Historical 2026-11-15 capture (previously displayed 2026-11-16) from a modified local development tree on base 7e83b70; predates the 2026-12-06 AVP."
+    },
+    {
+      "role": "source",
+      "file": "captures/barion-current-source.webp",
+      "width": 390,
+      "height": 844,
+      "capturedAt": "2026-11-15T16:40:52.004Z",
+      "priorDisplayDate": "2026-11-16",
+      "sourceBaseRevision": "7e83b70917ff68b68bb5eaacaa458b2f096795a7",
+      "sourceWorkingTree": "modified",
+      "historical": true,
+      "attributionNote": "Historical 2026-11-15 capture (previously displayed 2026-11-16) from a modified local development tree on base 7e83b70; predates the 2026-12-06 AVP."
+    }
+  ],
+  "evidence": {
+    "file": "evidence/verification.json",
+    "kind": "historical-application-verification",
+    "contentEncoding": "utf8-preserved"
+  },
+  "files": [
+    {
+      "role": "screenshot-home",
+      "sourcePath": "captures/barion-current-home.webp",
+      "portfolioPath": "/images/barion-current-home.webp",
+      "bytes": 52382,
+      "sha256": "864f650092070f2f9e5fd73dd29ceff994dc89858f99405146ce7db125e35c86",
+      "encoding": "binary"
+    },
+    {
+      "role": "screenshot-source",
+      "sourcePath": "captures/barion-current-source.webp",
+      "portfolioPath": "/images/barion-current-source.webp",
+      "bytes": 27252,
+      "sha256": "7fe1ddb28afda31e427511d441e822c5cc4099b99d9e92c10e725f60c1a19e11",
+      "encoding": "binary"
+    },
+    {
+      "role": "verification",
+      "sourcePath": "evidence/verification.json",
+      "portfolioPath": "/evidence/barion-verification.json",
+      "bytes": 1943,
+      "sha256": "b87a6504326ddf73453a437ea36eefcbf67cfe7346ee01c09e0c6ff246d25a2f",
+      "encoding": "utf8-preserved"
+    },
+    {
+      "role": "avp",
+      "sourcePath": "media/barion-avp.mp4",
+      "portfolioPath": "/demos/barion/media/barion-avp.mp4",
+      "bytes": 2679371,
+      "sha256": "67f89bf5f96f546a06faa6e3583485549eb5e83ce73bd2f023e9876f22270445",
+      "encoding": "binary"
+    },
+    {
+      "role": "metadata",
+      "sourcePath": "media/metadata.json",
+      "portfolioPath": "/demos/barion/media/metadata.json",
+      "bytes": 2400,
+      "sha256": "1e2f53e31ffca23ef740d5f717a53ce40b46b4089ca73a96c490ed599d116618",
+      "encoding": "utf8-lf"
+    },
+    {
+      "role": "stylesheet",
+      "sourcePath": "media/overview.css",
+      "portfolioPath": "/demos/barion/media/overview.css",
+      "bytes": 1853,
+      "sha256": "cb69dca8ab7078b0b4b74007d557acf5e1ddff6980b2f446be97dde9071c1ec5",
+      "encoding": "utf8-lf"
+    },
+    {
+      "role": "poster",
+      "sourcePath": "media/poster.jpg",
+      "portfolioPath": "/demos/barion/media/poster.jpg",
+      "bytes": 98360,
+      "sha256": "6ea27b1a011d6b42ad3313db3643ce8126bb91c8c63e5f178ef862f2a2004bc4",
+      "encoding": "binary"
+    },
+    {
+      "role": "captions",
+      "sourcePath": "media/walkthrough.vtt",
+      "portfolioPath": "/demos/barion/media/walkthrough.vtt",
+      "bytes": 1796,
+      "sha256": "41684abf92f6996e71ffbdbc1d4ce5470c77fc0301139fc45d4073cfc0a1845f",
+      "encoding": "utf8-lf"
+    },
+    {
+      "role": "transcript",
+      "sourcePath": "transcript.html",
+      "portfolioPath": "/demos/barion/transcript.html",
+      "bytes": 5450,
+      "sha256": "4b2554e5fe6406c24eb006af16728764ed793b12591388bb6bee3a6c0323655b",
+      "encoding": "utf8-lf"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Timed transcript of the Barion live web walkthrough showing active recall, source provenance, FSRS scheduling, and local-first privacy.">
+  <title>Barion · AVP Walkthrough Transcript</title>
+  <link rel="stylesheet" href="/demos/barion/media/overview.css">
+</head>
+<body>
+  <a href="#main" class="skip">Skip to transcript</a>
+  <header class="site-header wrap">
+    <a href="/projects/barion#product">← Back to Barion showcase</a>
+    <span class="status">Barion · Live web demo · Study aid only</span>
+  </header>
+  <main id="main" class="wrap transcript">
+    <p class="eyebrow">AVP Walkthrough Transcript</p>
+    <h1>Barion live web walkthrough</h1>
+    <p>This transcript accompanies the narrated Barion audiovisual presentation captured from the live web deployment using the built-in curated sample deck and isolated browser SQLite storage.</p>
+    <p class="muted">81 seconds · Live app https://barion-lemon.vercel.app · Source commit 0a86e2c · Automated local narration (Microsoft Zira Desktop) with English WebVTT captions.</p>
+    <article id="overview">
+      <p class="eyebrow">00:00–00:11 · LIVE WEB APP · NO SIGNUP</p>
+      <h2>From source material to the next review.</h2>
+      <p>Barion is a local-first learning application running live in the browser. Visitors can open the built-in curated sample deck right away with isolated local SQLite storage and no signup.</p>
+      <p class="caption-source">Capture: <code>01-home.png</code> — Live dashboard at barion-lemon.vercel.app showing the built-in curated sample deck.</p>
+    </article>
+    <article id="recall">
+      <p class="eyebrow">00:11–00:20 · ACTIVE RECALL</p>
+      <h2>Recall first, then check the answer.</h2>
+      <p>Study sessions start with active recall. Each card shows one focused prompt at a time so learners test their memory before revealing the explanation.</p>
+      <p class="caption-source">Capture: <code>02-study-front.png</code> — Front of the flip card with keyboard shortcut support and reveal control.</p>
+    </article>
+    <article id="provenance">
+      <p class="eyebrow">00:20–00:29 · SOURCE PROVENANCE</p>
+      <h2>Every answer linked to source text.</h2>
+      <p>Revealing the card links the answer to an expandable source excerpt. Four TS-FSRS buttons show exact next-review intervals before you rate recall.</p>
+      <p class="caption-source">Capture: <code>03-study-evidence.png</code> — Expanded source provenance alongside Again, Hard, Good, and Easy scheduling intervals.</p>
+    </article>
+    <article id="scheduling">
+      <p class="eyebrow">00:29–00:38 · REPLAYABLE FSRS</p>
+      <h2>Deterministic scheduling with instant undo.</h2>
+      <p>Rating a card updates local spaced-repetition state immediately, advances the session counter, and provides one-tap undo if you choose the wrong rating.</p>
+      <p class="caption-source">Capture: <code>04-study-undo.png</code> — Updated session counter and Undo last rating control after grading a card.</p>
+    </article>
+    <article id="modes">
+      <p class="eyebrow">00:38–00:49 · STUDY MODES</p>
+      <h2>Separate long-term recall from cramming.</h2>
+      <p>Barion separates long-term spaced repetition from short-term cramming, practice tests, and matching games, so extra drills never corrupt your FSRS schedule.</p>
+      <p class="caption-source">Capture: <code>05-modes.png</code> — Study mode selector comparing spaced repetition, cram loop, practice test, and match.</p>
+    </article>
+    <article id="sources">
+      <p class="eyebrow">00:48–00:59 · LOCAL SOURCES</p>
+      <h2>Inspectable sources and review gates.</h2>
+      <p>In Sources, you can inspect extracted text sections, import notes or selectable-text PDFs locally, and review held drafts before they enter your study deck.</p>
+      <p class="caption-source">Capture: <code>06-source-detail.png</code> — Source detail view with traceable text excerpts and held-draft review controls.</p>
+    </article>
+    <article id="bari">
+      <p class="eyebrow">00:58–01:09 · BARI TUTOR</p>
+      <h2>Grounded tutor with clear AI boundaries.</h2>
+      <p>The Bari tutor modal separates strict source quotes from broader tutor explanations. Local study works without an account, while cloud AI calls require optional sign-in.</p>
+      <p class="caption-source">Capture: <code>07-bari-tutor.png</code> — Bari tutor modal showing Strict quotes vs Smart Tutor mode and guest AI boundary.</p>
+    </article>
+    <article id="privacy">
+      <p class="eyebrow">01:09–01:21 · PORTABLE &amp; LOCAL-FIRST</p>
+      <h2>Your library stays on your device.</h2>
+      <p>Your study library stays in local SQLite storage with portable backup export and opt-in cloud sync. Try the live web app directly from the portfolio—study aid only, not medical advice.</p>
+      <p class="caption-source">Capture: <code>08-data-privacy.png</code> — Offline data summary, portable backup export, and opt-in cloud sync controls.</p>
+    </article>
+  </main>
+  <footer class="wrap">
+    <p>Barion is a study aid, not medical advice. Cloud AI features require optional sign-in; local study and note import run offline in the browser.</p>
+  </footer>
+</body>
+</html>
