@@ -1,0 +1,19 @@
+# Opt-in repo-local hooks: `no_auto_install: true` prevents `lefthook run` from
+# installing hooks into the shared `.git/hooks` directory across worktrees.
+# Run manually with `lefthook run pre-commit --no-auto-install`, or rely on CI.
+no_auto_install: true
+pre-commit:
+  parallel: true
+  commands:
+    whitespace:
+      run: git diff --cached --check
+    secrets:
+      run: gitleaks git --pre-commit --staged --redact --no-banner
+pre-push:
+  commands:
+    lint:
+      run: npm run lint
+    typecheck:
+      run: npm run typecheck
+    scripts:
+      run: npm run test:scripts

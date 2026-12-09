@@ -7,7 +7,31 @@ on:
   schedule:
     - cron: '0 4 * * 1'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  secret-scan:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan commits for leaked secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+          GITLEAKS_VERSION: '8.30.1'
   fast-ci:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -22,6 +46,59 @@ jobs:
       - run: python -m pytest services/card_evaluation/tests services/card_benchmark/tests services/ai_gateway/tests services/ingestion_api/tests -q
       - run: python -m services.card_benchmark.pilot_adjudication services/card_benchmark/fixtures/pilot_adjudication_sample_a.json --secondary services/card_benchmark/fixtures/pilot_adjudication_sample_b.json --out tmp/quality/pilot-adjudication.json --markdown-out tmp/quality/pilot-adjudication.md
       - run: npm run test:scripts
+      - name: Verify canonical showcase package
+        env:
+          # Pre-reconciliation baseline (origin/master 28e4070).
+          # Flip to 'true' in the showcase reconciliation PR so deleting all showcase
+          # indicators cannot silently bypass this gate after adoption.
+          REQUIRE_SHOWCASE_VERIFICATION: 'false'
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const cp = require('node:child_process');
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const scripts = (pkg && typeof pkg.scripts === 'object' && pkg.scripts) || {};
+          const indicators = {
+            'showcase/': fs.existsSync('showcase'),
+            'showcase/manifest.json': fs.existsSync('showcase/manifest.json'),
+            'scripts/verify-showcase-package.mjs': fs.existsSync('scripts/verify-showcase-package.mjs'),
+            'scripts/package-barion-showcase.mjs': fs.existsSync('scripts/package-barion-showcase.mjs'),
+            'package.json scripts["showcase:verify"]': Boolean(scripts['showcase:verify']),
+            'package.json scripts["showcase:package"]': Boolean(scripts['showcase:package']),
+          };
+
+          const present = Object.entries(indicators).filter(([, ok]) => ok).map(([name]) => name);
+          const missing = Object.entries(indicators).filter(([, ok]) => !ok).map(([name]) => name);
+          const required = process.env.REQUIRE_SHOWCASE_VERIFICATION === 'true';
+
+          if (present.length === 0) {
+            if (required) {
+              console.error('Showcase verification is required (REQUIRE_SHOWCASE_VERIFICATION=true), but all canonical showcase indicators are missing:', missing.join(', '));
+              process.exit(1);
+            }
+            console.log('Pre-reconciliation baseline: all canonical showcase integration indicators are absent; skipping showcase:verify.');
+            process.exit(0);
+          }
+
+          if (missing.length > 0) {
+            console.error('Incomplete canonical showcase integration detected (fail-closed).');
+            console.error('Present:', present.join(', '));
+            console.error('Missing:', missing.join(', '));
+            process.exit(1);
+          }
+
+          const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+          const result = cp.spawnSync(npmCmd, ['run', 'showcase:verify', '--', '--source', 'showcase'], {
+            stdio: 'inherit',
+            shell: process.platform === 'win32',
+          });
+          if (result.error) {
+            console.error('Failed to execute showcase:verify:', result.error.message);
+            process.exit(1);
+          }
+          process.exit(typeof result.status === 'number' ? result.status : 1);
+          EOF
       - run: npm run native:readiness
       - run: npx expo install --check
       - run: npm run lint
@@ -35,6 +112,7 @@ jobs:
       - run: git diff --check
   browser-acceptance:
     if: github.event_name != 'schedule'
+    needs: [fast-ci, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -71,6 +149,7 @@ jobs:
           if-no-files-found: ignore
   docker-containers:
     if: github.event_name != 'schedule'
+    needs: [fast-ci, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
