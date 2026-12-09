@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: '22.13.1', cache: npm }
@@ -117,7 +117,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12', cache: pip, cache-dependency-path: services/ai_gateway/requirements.txt }
       - uses: actions/setup-node@v4
         with: { node-version: '22.13.1', cache: npm }
@@ -196,7 +196,7 @@ jobs:
     environment: quality-benchmark
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
       - run: pip install -r services/card_benchmark/requirements.txt
       # Private benchmark PDFs are intentionally absent from a fresh checkout.
