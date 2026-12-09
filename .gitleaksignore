@@ -1,0 +1,6 @@
+# Pre-existing benign documentation and unit-test placeholders verified on origin/master (28e4070).
+# Pinned by exact gitleaks fingerprint so any new secret on any other line still fails CI and local hooks.
+7e83b70917ff68b68bb5eaacaa458b2f096795a7:.agents/skills/write-a-test/references/advanced/authentication-flows.md:generic-api-key:46
+23a71da5d02ad89e4a9ccfabf889878de3868f56:services/ai_gateway/tests/test_gateway.py:generic-api-key:551
+.agents/skills/write-a-test/references/advanced/authentication-flows.md:generic-api-key:46
+services/ai_gateway/tests/test_gateway.py:generic-api-key:879
