@@ -444,39 +444,19 @@ describe('Bari Chat Client', () => {
     expect(result.generation.requestId).toBe('req-fallback-1');
   });
 
-  it('falls back to POST /v1/bari/chat when stream endpoint returns 503', async () => {
-    const requestedUrls: string[] = [];
-    const mockFetch = async (input: RequestInfo | URL) => {
-      const url = String(input);
-      requestedUrls.push(url);
-      if (url.endsWith('/v1/bari/chat/stream')) {
-        return {
-          ok: false,
-          status: 503,
-          json: async () => ({ error: { code: 'provider_unavailable', message: 'Upstream busy', recoverable: true } }),
-        } as unknown as Response;
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          message: 'Online answer from non-stream fallback.',
-          citations: [],
-          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-503-recover' },
-        }),
-      } as unknown as Response;
-    };
-
+  it('uses local evidence without duplicate cloud requests after HTTP 503', async () => {
+    const mockFetch = jest.fn(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: { code: 'provider_unavailable', message: 'Upstream busy', recoverable: true } }),
+    }) as unknown as Response);
     const result = await sendBariChatMessageStream(
       { message: 'Explain preload reduction.', mode: 'explain', evidence: [] },
-      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+      { config: baseConfig, fetchImplementation: mockFetch },
     );
-
-    expect(requestedUrls).toEqual([
-      'http://gateway.test/v1/bari/chat/stream',
-      'http://gateway.test/v1/bari/chat',
-    ]);
-    expect(result.message).toBe('Online answer from non-stream fallback.');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(result.generation.provider).toBe('local-fallback');
+    expect(result.warnings).toContain('fallback_reason:provider_unavailable');
   });
 
   it('retries once on transient 503 before succeeding', async () => {
@@ -510,50 +490,131 @@ describe('Bari Chat Client', () => {
     expect(result.message).toBe('Recovered on retry.');
   });
 
-  it('falls back to POST /v1/bari/chat when SSE stream emits non-recoverable internal_error before deltas', async () => {
-    const requestedUrls: string[] = [];
+  it('does not replay an SSE internal error through the JSON endpoint', async () => {
+    const mockFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/event-stream' }),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(
+            'event: error\ndata: {"code":"internal_error","message":"Request failed","recoverable":false}\n\n',
+          ));
+          controller.close();
+        },
+      }),
+    }) as unknown as Response);
+    await expect(sendBariChatMessageStream(
+      { message: 'Explain furosemide.', mode: 'explain' },
+      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+    )).rejects.toMatchObject({ code: 'internal_error' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['provider_unavailable', 'provider_unavailable'],
+    ['provider_timeout', 'timeout_error'],
+    ['provider_rate_limited', 'rate_limited'],
+    ['provider_quota_exhausted', 'quota_exhausted'],
+    ['provider_authentication_error', 'authentication_error'],
+    ['provider_billing_required', 'billing_required'],
+    ['provider_safety_refusal', 'safety_refusal'],
+    ['provider_output_truncated', 'output_truncated'],
+    ['provider_rejected_request', 'configuration_error'],
+  ])('maps SSE %s directly without firing duplicate fallback chat request', async (streamCode, expectedCode) => {
     const encoder = new TextEncoder();
     const sseBody = [
-      'event: meta\ndata: {"requestId":"req-stream-err","evidence":[],"mode":"explain"}\n\n',
-      'event: error\ndata: {"code":"internal_error","message":"AI service could not complete this request.","recoverable":false}\n\n',
+      'event: meta\ndata: {"requestId":"req-err-map","evidence":[],"mode":"explain"}\n\n',
+      `event: error\ndata: ${JSON.stringify({ code: streamCode, message: 'Provider error', recoverable: true })}\n\n`,
     ].join('');
 
-    const mockFetch = async (input: RequestInfo | URL) => {
-      const url = String(input);
-      requestedUrls.push(url);
-      if (url.endsWith('/v1/bari/chat/stream')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'text/event-stream' }),
-          body: new ReadableStream({
-            start(controller) {
-              controller.enqueue(encoder.encode(sseBody));
-              controller.close();
-            },
-          }),
-        } as unknown as Response;
-      }
+    const requestedUrls: string[] = [];
+    const mockFetch = jest.fn(async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
       return {
         ok: true,
         status: 200,
-        json: async () => ({
-          message: 'Recovered via non-streaming endpoint.',
-          citations: [],
-          generation: { provider: 'gemini', model: 'gemini-2.5-flash', requestId: 'req-recover-sse' },
+        headers: new Headers({ 'content-type': 'text/event-stream' }),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseBody));
+            controller.close();
+          },
         }),
       } as unknown as Response;
-    };
+    });
 
-    const result = await sendBariChatMessageStream(
-      { message: 'Explain furosemide.', mode: 'explain', evidence: [] },
-      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+    await expect(
+      sendBariChatMessageStream(
+        { message: 'Explain furosemide.', mode: 'explain', evidence: [] },
+        { config: baseConfig, fetchImplementation: mockFetch, allowFallback: false },
+      ),
+    ).rejects.toMatchObject({ code: expectedCode });
+
+    expect(requestedUrls).toEqual(['http://gateway.test/v1/bari/chat/stream']);
+  });
+
+  it('preserves timeout classification and never duplicates request after partial stream failure', async () => {
+    const encoder = new TextEncoder();
+    const sseBody = [
+      'event: meta\ndata: {"requestId":"req-partial","evidence":[],"mode":"explain"}\n\n',
+      'event: delta\ndata: {"text":"Partial answer "}\n\n',
+      'event: error\ndata: {"code":"provider_timeout","message":"Stream timed out","recoverable":false,"partialStream":true,"retryAfterSeconds":5}\n\n',
+    ].join('');
+
+    const mockFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/event-stream' }),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      }),
+    }) as unknown as Response);
+
+    const fallbackResult = await sendBariChatMessageStream(
+      {
+        message: 'Explain loop diuretics',
+        mode: 'explain',
+        evidence: [
+          {
+            segmentId: 'seg-1',
+            locator: 'Page 1',
+            sectionPath: 'Renal',
+            text: 'Loop diuretics inhibit NKCC2 in the thick ascending limb.',
+          },
+        ],
+      },
+      { config: baseConfig, fetchImplementation: mockFetch, allowFallback: true },
     );
 
-    expect(requestedUrls).toEqual([
-      'http://gateway.test/v1/bari/chat/stream',
-      'http://gateway.test/v1/bari/chat',
-    ]);
-    expect(result.message).toBe('Recovered via non-streaming endpoint.');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(fallbackResult.generation.provider).toBe('local-fallback');
+    expect(fallbackResult.warnings).toContain('offline_fallback_partial_stream');
+    expect(fallbackResult.warnings).toContain('fallback_reason:timeout_error');
+  });
+
+  it('aborts retry backoff immediately when caller cancels without issuing a second request', async () => {
+    const controller = new AbortController();
+    const mockFetch = jest.fn(async () => {
+      setTimeout(() => controller.abort(), 10);
+      return {
+        ok: false,
+        status: 503,
+        body: { cancel: async () => undefined },
+        json: async () => ({ error: { code: 'provider_unavailable', message: 'Busy', recoverable: true } }),
+      } as unknown as Response;
+    });
+
+    await expect(
+      sendBariChatMessage(
+        { message: 'Explain NKCC2', evidence: [] },
+        { config: baseConfig, fetchImplementation: mockFetch, signal: controller.signal, allowFallback: true },
+      ),
+    ).rejects.toMatchObject({ code: 'cancelled' });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

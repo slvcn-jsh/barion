@@ -2,6 +2,237 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readEnvValue } = require('./development-env');
 
+const EXACT_SUPABASE_ORIGIN_PATTERN = /^https:\/\/[a-z0-9][a-z0-9-]*\.supabase\.co$/;
+const TRUSTED_RENDER_ORIGIN = 'https://barion.onrender.com';
+const FORBIDDEN_CSP_DIRECTIVE_OVERRIDES = new Set([
+  'script-src-elem',
+  'child-src',
+  'style-src-elem',
+  'style-src-attr',
+]);
+const SECURITY_HEADER_NAMES = new Set([
+  'content-security-policy',
+  'content-security-policy-report-only',
+  'cross-origin-opener-policy',
+  'cross-origin-embedder-policy',
+  'x-content-type-options',
+  'x-frame-options',
+  'referrer-policy',
+  'permissions-policy',
+]);
+
+function normalizeCspToken(rawToken) {
+  const token = String(rawToken || '').trim();
+  if (!token) return '';
+  if (/^'(?:nonce|sha256|sha384|sha512)-/i.test(token)) {
+    return token;
+  }
+  if (/^'[^']*'$/.test(token)) {
+    return token.toLowerCase();
+  }
+  if (/^[a-z][a-z0-9+.-]*:$/i.test(token)) {
+    return token.toLowerCase();
+  }
+  const schemeMatch = token.match(/^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)(.*)$/i);
+  if (schemeMatch) {
+    return `${schemeMatch[1].toLowerCase()}://${schemeMatch[2].toLowerCase()}${schemeMatch[3]}`;
+  }
+  if (/^[\w.*-]+$/i.test(token) && token.includes('.')) {
+    return token.toLowerCase();
+  }
+  return token;
+}
+
+function parseCspDirectives(cspValue) {
+  const directives = new Map();
+  for (const segment of String(cspValue || '').split(';')) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(/\s+/);
+    const name = tokens[0].toLowerCase();
+    if (directives.has(name)) {
+      throw new Error(`Content-Security-Policy must not contain duplicate directive ${name}.`);
+    }
+    const normalizedValues = tokens.slice(1).map(normalizeCspToken).filter(Boolean);
+    if (!normalizedValues.length) {
+      throw new Error(`Content-Security-Policy directive ${name} must specify source expressions.`);
+    }
+    directives.set(name, normalizedValues);
+  }
+  return directives;
+}
+
+function assertExactDirectiveSet(directives, name, expectedTokens, contextLabel) {
+  const values = directives.get(name);
+  if (!values || !values.length) {
+    throw new Error(`${contextLabel} Content-Security-Policy must define ${name}.`);
+  }
+  const actualSet = new Set(values);
+  for (const expected of expectedTokens) {
+    if (!actualSet.has(expected)) {
+      throw new Error(`${contextLabel} Content-Security-Policy ${name} must include ${expected}.`);
+    }
+  }
+  for (const actual of actualSet) {
+    if (!expectedTokens.has(actual)) {
+      throw new Error(`${contextLabel} Content-Security-Policy ${name} must not allow ${actual}.`);
+    }
+  }
+  return values;
+}
+
+function assertBoundedDirectiveSubset(directives, name, requiredTokens, allowedTokens, contextLabel) {
+  const values = directives.get(name);
+  if (!values || !values.length) {
+    throw new Error(`${contextLabel} Content-Security-Policy must define ${name}.`);
+  }
+  const actualSet = new Set(values);
+  for (const required of requiredTokens) {
+    if (!actualSet.has(required)) {
+      throw new Error(`${contextLabel} Content-Security-Policy ${name} must include ${required}.`);
+    }
+  }
+  for (const actual of actualSet) {
+    if (!allowedTokens.has(actual)) {
+      throw new Error(`${contextLabel} Content-Security-Policy ${name} must not allow ${actual}.`);
+    }
+  }
+  return values;
+}
+
+function extractTrustedSupabaseOriginFromCsp(cspHeaderValue) {
+  const directives = parseCspDirectives(cspHeaderValue);
+  const connectValues = directives.get('connect-src') || [];
+  const matches = connectValues.filter((token) => EXACT_SUPABASE_ORIGIN_PATTERN.test(token));
+  if (matches.length !== 1) {
+    throw new Error('Content-Security-Policy connect-src must contain exactly one exact https://<project-ref>.supabase.co origin.');
+  }
+  return matches[0];
+}
+
+function validateVercelCsp(cspHeaderValue, options = {}) {
+  const contextLabel = options.contextLabel || 'vercel.json';
+  if (!cspHeaderValue || typeof cspHeaderValue !== 'string' || !cspHeaderValue.trim()) {
+    throw new Error(`${contextLabel} must set a non-empty Content-Security-Policy header.`);
+  }
+  const directives = parseCspDirectives(cspHeaderValue);
+
+  for (const overrideDirective of FORBIDDEN_CSP_DIRECTIVE_OVERRIDES) {
+    if (directives.has(overrideDirective)) {
+      throw new Error(`${contextLabel} Content-Security-Policy must not define overriding directive ${overrideDirective}.`);
+    }
+  }
+  if (directives.has('frame-src')) {
+    assertExactDirectiveSet(directives, 'frame-src', new Set(["'none'"]), contextLabel);
+  }
+  for (const [directiveName, values] of directives.entries()) {
+    if (['style-src', 'script-src'].includes(directiveName)) continue;
+    for (const token of values) {
+      if (token === "'unsafe-inline'" || token === "'unsafe-eval'" || token === '*' || token === 'http:' || token === 'https:') {
+        throw new Error(`${contextLabel} Content-Security-Policy ${directiveName} must not allow ${token}.`);
+      }
+    }
+  }
+
+  assertExactDirectiveSet(directives, 'default-src', new Set(["'self'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'base-uri', new Set(["'self'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'form-action', new Set(["'self'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'frame-ancestors', new Set(["'none'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'object-src', new Set(["'none'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'script-src', new Set(["'self'", "'wasm-unsafe-eval'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'script-src-attr', new Set(["'none'"]), contextLabel);
+  assertExactDirectiveSet(directives, 'worker-src', new Set(["'self'", 'blob:']), contextLabel);
+
+  assertBoundedDirectiveSubset(directives, 'style-src', ["'self'"], new Set(["'self'", "'unsafe-inline'"]), contextLabel);
+  assertBoundedDirectiveSubset(directives, 'img-src', ["'self'"], new Set(["'self'", 'data:', 'blob:']), contextLabel);
+  assertBoundedDirectiveSubset(directives, 'font-src', ["'self'"], new Set(["'self'", 'data:']), contextLabel);
+
+  const connectValues = directives.get('connect-src');
+  if (!connectValues || !connectValues.length) {
+    throw new Error(`${contextLabel} Content-Security-Policy must define connect-src.`);
+  }
+  const connectSet = new Set(connectValues);
+  if (!connectSet.has("'self'")) {
+    throw new Error(`${contextLabel} Content-Security-Policy connect-src must include 'self'.`);
+  }
+  if (!connectSet.has(TRUSTED_RENDER_ORIGIN)) {
+    throw new Error(`${contextLabel} Content-Security-Policy connect-src must include ${TRUSTED_RENDER_ORIGIN}.`);
+  }
+
+  const supabaseOrigins = connectValues.filter((token) => EXACT_SUPABASE_ORIGIN_PATTERN.test(token));
+  if (supabaseOrigins.length !== 1) {
+    throw new Error(
+      `${contextLabel} Content-Security-Policy connect-src must include exactly one exact https://<project-ref>.supabase.co origin.`,
+    );
+  }
+  if (options.expectedSupabaseOrigin && supabaseOrigins[0] !== normalizeCspToken(options.expectedSupabaseOrigin)) {
+    throw new Error(
+      `${contextLabel} Content-Security-Policy connect-src Supabase origin ${supabaseOrigins[0]} does not match expected ${options.expectedSupabaseOrigin}.`,
+    );
+  }
+
+  const allowedConnectTokens = new Set(["'self'", 'data:', 'blob:', TRUSTED_RENDER_ORIGIN, supabaseOrigins[0]]);
+  for (const token of connectValues) {
+    if (!allowedConnectTokens.has(token)) {
+      throw new Error(`${contextLabel} Content-Security-Policy connect-src must not allow ${token}.`);
+    }
+  }
+
+  return true;
+}
+
+function getNormalizedHeader(headersInput, headerName) {
+  const target = headerName.toLowerCase();
+  if (!headersInput) return undefined;
+  if (typeof headersInput.get === 'function') {
+    const val = headersInput.get(target);
+    return val == null ? undefined : String(val);
+  }
+  for (const [key, value] of Object.entries(headersInput)) {
+    if (String(key).toLowerCase() === target && value !== undefined && value !== null) {
+      return String(value);
+    }
+  }
+  return undefined;
+}
+
+function validateSecurityHeaders(headersInput, contextLabel = 'vercel.json', cspOptions = {}) {
+  const getLower = (name) => (getNormalizedHeader(headersInput, name) || '').trim().toLowerCase();
+  if (getLower('cross-origin-opener-policy') !== 'same-origin') {
+    throw new Error(`${contextLabel} must set Cross-Origin-Opener-Policy: same-origin for SQLite Web.`);
+  }
+  if (getLower('cross-origin-embedder-policy') !== 'credentialless') {
+    throw new Error(`${contextLabel} must set Cross-Origin-Embedder-Policy: credentialless for SQLite Web.`);
+  }
+  if (getLower('x-content-type-options') !== 'nosniff') {
+    throw new Error(`${contextLabel} must set X-Content-Type-Options: nosniff.`);
+  }
+  if (getLower('x-frame-options') !== 'deny') {
+    throw new Error(`${contextLabel} must set X-Frame-Options: DENY.`);
+  }
+  if (getLower('referrer-policy') !== 'strict-origin-when-cross-origin') {
+    throw new Error(`${contextLabel} must set Referrer-Policy: strict-origin-when-cross-origin.`);
+  }
+  const permissionsRaw = getLower('permissions-policy');
+  const permissionEntries = new Set(
+    permissionsRaw.split(',').map((entry) => entry.replace(/\s+/g, '')).filter(Boolean),
+  );
+  for (const requiredPermission of ['camera=()', 'microphone=()', 'geolocation=()']) {
+    if (!permissionEntries.has(requiredPermission)) {
+      throw new Error(`${contextLabel} Permissions-Policy must restrict ${requiredPermission}.`);
+    }
+  }
+  if (permissionEntries.size !== 3) {
+    throw new Error(`${contextLabel} Permissions-Policy must only disable camera, microphone, and geolocation.`);
+  }
+  if (getNormalizedHeader(headersInput, 'content-security-policy-report-only')) {
+    throw new Error(`${contextLabel} must not ship Content-Security-Policy-Report-Only.`);
+  }
+  const cspHeader = getNormalizedHeader(headersInput, 'content-security-policy');
+  validateVercelCsp(cspHeader, { ...cspOptions, contextLabel });
+  return true;
+}
+
 function validateVercelConfig(configPath) {
   let raw;
   try {
@@ -13,22 +244,42 @@ function validateVercelConfig(configPath) {
     throw new Error('vercel.json outputDirectory must be "dist".');
   }
   const headerRules = Array.isArray(raw.headers) ? raw.headers : [];
-  const rootRule = headerRules.find((rule) => rule && rule.source === '/(.*)');
-  const headerMap = new Map(
-    (Array.isArray(rootRule?.headers) ? rootRule.headers : []).map((entry) => [
-      String(entry.key || '').toLowerCase(),
-      String(entry.value || '').toLowerCase(),
+  const rootRules = headerRules.filter((rule) => rule && rule.source === '/(.*)');
+  if (rootRules.length !== 1) {
+    throw new Error('vercel.json must define exactly one header rule for "/(.*)".');
+  }
+  const seenSources = new Set();
+  for (const rule of headerRules) {
+    if (!rule || typeof rule.source !== 'string') {
+      throw new Error('vercel.json header rules must define a string source.');
+    }
+    if (seenSources.has(rule.source)) {
+      throw new Error(`vercel.json contains duplicate header rule source: ${rule.source}`);
+    }
+    seenSources.add(rule.source);
+    const seenKeys = new Set();
+    for (const entry of Array.isArray(rule.headers) ? rule.headers : []) {
+      const key = String(entry?.key || '').trim().toLowerCase();
+      if (!key) {
+        throw new Error(`vercel.json header rule ${rule.source} contains an empty header key.`);
+      }
+      if (seenKeys.has(key)) {
+        throw new Error(`vercel.json header rule ${rule.source} defines duplicate header ${entry.key}.`);
+      }
+      seenKeys.add(key);
+      if (rule.source !== '/(.*)' && SECURITY_HEADER_NAMES.has(key)) {
+        throw new Error(`vercel.json header rule ${rule.source} must not override security header ${entry.key}.`);
+      }
+    }
+  }
+  const headerEntries = Array.isArray(rootRules[0].headers) ? rootRules[0].headers : [];
+  const rawHeaderMap = new Map(
+    headerEntries.map((entry) => [
+      String(entry.key || '').trim().toLowerCase(),
+      String(entry.value || ''),
     ]),
   );
-  if (headerMap.get('cross-origin-opener-policy') !== 'same-origin') {
-    throw new Error('vercel.json must set Cross-Origin-Opener-Policy: same-origin for SQLite Web.');
-  }
-  if (headerMap.get('cross-origin-embedder-policy') !== 'credentialless') {
-    throw new Error('vercel.json must set Cross-Origin-Embedder-Policy: credentialless for SQLite Web.');
-  }
-  if (headerMap.get('x-content-type-options') !== 'nosniff') {
-    throw new Error('vercel.json must set X-Content-Type-Options: nosniff.');
-  }
+  validateSecurityHeaders(rawHeaderMap, 'vercel.json');
   const rewrites = Array.isArray(raw.rewrites) ? raw.rewrites : [];
   if (!rewrites.some((rule) => rule && rule.destination === '/index.html')) {
     throw new Error('vercel.json must include an SPA rewrite to /index.html.');
@@ -133,11 +384,7 @@ async function verifyLiveEndpoints({ webUrl, gatewayUrl, ingestionUrl, retries =
       if (response.status !== 200) {
         throw new Error(`Web route ${route} returned HTTP ${response.status}`);
       }
-      const coop = (response.headers.get('cross-origin-opener-policy') || '').toLowerCase();
-      const coep = (response.headers.get('cross-origin-embedder-policy') || '').toLowerCase();
-      if (coop !== 'same-origin' || coep !== 'credentialless') {
-        throw new Error(`Web route ${route} is missing COOP/COEP SQLite isolation headers.`);
-      }
+      validateSecurityHeaders(response.headers, `Web route ${route}`);
     }
     checks.push({ check: 'web-isolation', status: 'pass' });
   }
@@ -234,7 +481,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  parseCspDirectives,
+  extractTrustedSupabaseOriginFromCsp,
   validateVercelConfig,
+  validateVercelCsp,
+  validateSecurityHeaders,
   validateRenderBlueprint,
   scanDistForLeakedSecrets,
   verifyLiveEndpoints,

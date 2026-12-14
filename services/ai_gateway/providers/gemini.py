@@ -570,98 +570,267 @@ class GeminiGenerationProvider:
         )
         body = self._build_bari_chat_payload(request, conversation_history)
         started = monotonic()
-        remaining = remaining_seconds()
-        if remaining is not None and remaining <= .001:
-            raise GatewayError(
-                "provider_timeout",
-                "Chat provider timed out.",
-                504,
-                True,
-                self.id,
-                {"requestId": logical_request_id(), "model": self.model, "timeoutPhase": "provider-budget"},
-            )
-        timeout = min(self.timeout_seconds, remaining) if remaining is not None else self.timeout_seconds
-        try:
-            async with self._client.stream(
-                "POST",
-                url,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": self._api_key,
-                },
-                json=body,
-                timeout=timeout,
-            ) as response:
-                if not response.is_success:
-                    await response.aread()
-                    raise _provider_http_error(response, started, 1)
+        retry_history: list[dict[str, Any]] = []
 
-                provider_request_id = (
-                    _first_header(response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid")
-                    or f"bari-{uuid4()}"
+        for attempt in range(1, self._max_attempts + 1):
+            remaining = remaining_seconds()
+            if remaining is not None and remaining <= .001:
+                diagnostics: dict[str, Any] = {
+                    "requestId": logical_request_id(),
+                    "model": self.model,
+                    "timeoutPhase": "provider-budget",
+                }
+                _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, bool(retry_history))
+                raise GatewayError(
+                    "provider_timeout",
+                    "Chat provider timed out.",
+                    504,
+                    True,
+                    self.id,
+                    diagnostics,
                 )
-                last_usage: dict[str, Any] = {}
-                accumulated_text: list[str] = []
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip()
-                    if not line or line.startswith(":") or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        chunk_payload = json.loads(data_str)
-                    except ValueError:
-                        continue
-                    if not isinstance(chunk_payload, dict):
-                        continue
-                    if isinstance(chunk_payload.get("usageMetadata"), dict):
-                        last_usage = chunk_payload["usageMetadata"]
-                    try:
-                        _raise_for_generation_stop(chunk_payload, response, started, 1)
-                        delta_text = _stream_delta_text(chunk_payload)
-                    except (ValueError, KeyError, TypeError):
-                        delta_text = ""
-                    if delta_text:
-                        accumulated_text.append(delta_text)
-                        yield {"type": "delta", "text": delta_text}
+            timeout = min(self.timeout_seconds, remaining) if remaining is not None else self.timeout_seconds
+            emitted_delta = False
+            emitted_chars = 0
+            retry_delay: float | None = None
 
-                if not "".join(accumulated_text).strip():
+            try:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self._api_key,
+                    },
+                    json=body,
+                    timeout=timeout,
+                ) as response:
+                    if not response.is_success:
+                        await response.aread()
+                        normalized = _provider_http_error(response, started, attempt)
+                        normalized.diagnostics.setdefault("model", self.model)
+                        is_retryable_status = (
+                            response.status_code in _RETRYABLE_STATUS_CODES and normalized.recoverable
+                        )
+                        if is_retryable_status and attempt < self._max_attempts:
+                            delay = self._retry_delay(attempt, response)
+                            remaining = remaining_seconds()
+                            if delay > self._retry_max_delay_seconds or (
+                                remaining is not None and delay + .001 >= remaining
+                            ):
+                                normalized.diagnostics.update(
+                                    {"retryDeferred": True, "retryAfterSeconds": math.ceil(delay)}
+                                )
+                                _add_retry_diagnostics(
+                                    normalized.diagnostics, self._max_attempts, retry_history, False
+                                )
+                                raise normalized
+                            retry_history.append(_response_retry_record(response, attempt, delay))
+                            retry_delay = delay
+                        else:
+                            _add_retry_diagnostics(
+                                normalized.diagnostics, self._max_attempts, retry_history, is_retryable_status
+                            )
+                            raise normalized
+                    else:
+                        provider_request_id = (
+                            _first_header(
+                                response.headers, "x-request-id", "x-goog-request-id", "x-guploader-uploadid"
+                            )
+                            or f"bari-{uuid4()}"
+                        )
+                        last_usage: dict[str, Any] = {}
+                        accumulated_text: list[str] = []
+                        async for raw_line in response.aiter_lines():
+                            chunk_remaining = remaining_seconds()
+                            if chunk_remaining is not None and chunk_remaining <= .001:
+                                raise TimeoutError("Chat provider timed out.")
+                            line = raw_line.strip()
+                            if not line or line.startswith(":") or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                chunk_payload = json.loads(data_str)
+                            except ValueError:
+                                continue
+                            if not isinstance(chunk_payload, dict):
+                                continue
+                            if isinstance(chunk_payload.get("usageMetadata"), dict):
+                                last_usage = chunk_payload["usageMetadata"]
+                            try:
+                                _raise_for_generation_stop(chunk_payload, response, started, attempt)
+                                delta_text = _stream_delta_text(chunk_payload)
+                            except (ValueError, KeyError, TypeError):
+                                delta_text = ""
+                            if delta_text:
+                                emitted_delta = True
+                                emitted_chars += len(delta_text)
+                                accumulated_text.append(delta_text)
+                                yield {"type": "delta", "text": delta_text}
+
+                        if not "".join(accumulated_text).strip():
+                            if not emitted_delta and attempt < self._max_attempts:
+                                delay = self._retry_delay(attempt)
+                                remaining = remaining_seconds()
+                                if remaining is not None and delay + .001 >= remaining:
+                                    diagnostics = {
+                                        "attempt": attempt,
+                                        "model": self.model,
+                                        "requestId": logical_request_id(),
+                                        "retryDeferred": True,
+                                    }
+                                    _add_retry_diagnostics(
+                                        diagnostics, self._max_attempts, retry_history, False
+                                    )
+                                    raise GatewayError(
+                                        "invalid_provider_response",
+                                        "Chat provider returned empty stream response.",
+                                        502,
+                                        True,
+                                        self.id,
+                                        diagnostics,
+                                    )
+                                retry_history.append(
+                                    {
+                                        "attempt": attempt,
+                                        "providerStatus": response.status_code,
+                                        "emptyStream": True,
+                                        "delayMs": round(delay * 1_000),
+                                    }
+                                )
+                                retry_delay = delay
+                            else:
+                                diagnostics = {
+                                    "attempt": attempt,
+                                    "model": self.model,
+                                    "requestId": logical_request_id(),
+                                }
+                                if emitted_delta:
+                                    diagnostics["partialStream"] = True
+                                _add_retry_diagnostics(
+                                    diagnostics, self._max_attempts, retry_history, not emitted_delta
+                                )
+                                raise GatewayError(
+                                    "invalid_provider_response",
+                                    "Chat provider returned empty stream response.",
+                                    502,
+                                    not emitted_delta,
+                                    self.id,
+                                    diagnostics,
+                                )
+                        else:
+                            yield {
+                                "type": "done",
+                                "provider": self.id,
+                                "model": self.model,
+                                "requestId": provider_request_id,
+                                "usage": ProviderUsage(
+                                    inputTokens=_non_negative_int(last_usage.get("promptTokenCount")),
+                                    outputTokens=_non_negative_int(last_usage.get("candidatesTokenCount")),
+                                ),
+                                "diagnostics": _success_retry_diagnostics(
+                                    attempt, self._max_attempts, retry_history
+                                ),
+                            }
+                            return
+            except GatewayError as error:
+                error.diagnostics.setdefault("model", self.model)
+                if emitted_delta:
+                    error.diagnostics["partialStream"] = True
+                    error.diagnostics["emittedChars"] = emitted_chars
+                    error.recoverable = False
+                if "retriesExhausted" not in error.diagnostics:
+                    _add_retry_diagnostics(error.diagnostics, self._max_attempts, retry_history, False)
+                raise
+            except (httpx.TimeoutException, TimeoutError) as error:
+                diagnostics = _transport_diagnostics(error, started, attempt)
+                diagnostics["model"] = self.model
+                if emitted_delta:
+                    diagnostics["partialStream"] = True
+                    diagnostics["emittedChars"] = emitted_chars
+                    _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, False)
                     raise GatewayError(
-                        "invalid_provider_response",
-                        "Chat provider returned empty stream response.",
-                        502,
+                        "provider_timeout",
+                        "Chat provider timed out.",
+                        504,
+                        False,
+                        self.id,
+                        diagnostics,
+                    ) from error
+                if attempt < self._max_attempts:
+                    delay = self._retry_delay(attempt)
+                    remaining = remaining_seconds()
+                    if remaining is not None and delay + .001 >= remaining:
+                        diagnostics["retryDeferred"] = True
+                        _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, False)
+                        raise GatewayError(
+                            "provider_timeout",
+                            "Chat provider timed out.",
+                            504,
+                            True,
+                            self.id,
+                            diagnostics,
+                        ) from error
+                    retry_history.append(_transport_retry_record(error, attempt, delay))
+                    retry_delay = delay
+                else:
+                    _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, True)
+                    raise GatewayError(
+                        "provider_timeout",
+                        "Chat provider timed out.",
+                        504,
                         True,
                         self.id,
-                    )
-                yield {
-                    "type": "done",
-                    "provider": self.id,
-                    "model": self.model,
-                    "requestId": provider_request_id,
-                    "usage": ProviderUsage(
-                        inputTokens=_non_negative_int(last_usage.get("promptTokenCount")),
-                        outputTokens=_non_negative_int(last_usage.get("candidatesTokenCount")),
-                    ),
-                }
-        except (httpx.TimeoutException, TimeoutError) as error:
-            raise GatewayError(
-                "provider_timeout",
-                "Chat provider timed out.",
-                504,
-                True,
-                self.id,
-                _transport_diagnostics(error, started, 1),
-            ) from error
-        except httpx.TransportError as error:
-            raise GatewayError(
-                "provider_unavailable",
-                "Chat provider is unavailable.",
-                503,
-                True,
-                self.id,
-                _transport_diagnostics(error, started, 1),
-            ) from error
+                        diagnostics,
+                    ) from error
+            except httpx.TransportError as error:
+                diagnostics = _transport_diagnostics(error, started, attempt)
+                diagnostics["model"] = self.model
+                if emitted_delta:
+                    diagnostics["partialStream"] = True
+                    diagnostics["emittedChars"] = emitted_chars
+                    _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, False)
+                    raise GatewayError(
+                        "provider_unavailable",
+                        "Chat provider stream was interrupted.",
+                        503,
+                        False,
+                        self.id,
+                        diagnostics,
+                    ) from error
+                if attempt < self._max_attempts:
+                    delay = self._retry_delay(attempt)
+                    remaining = remaining_seconds()
+                    if remaining is not None and delay + .001 >= remaining:
+                        diagnostics["retryDeferred"] = True
+                        _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, False)
+                        raise GatewayError(
+                            "provider_unavailable",
+                            "Chat provider is unavailable.",
+                            503,
+                            True,
+                            self.id,
+                            diagnostics,
+                        ) from error
+                    retry_history.append(_transport_retry_record(error, attempt, delay))
+                    retry_delay = delay
+                else:
+                    _add_retry_diagnostics(diagnostics, self._max_attempts, retry_history, True)
+                    raise GatewayError(
+                        "provider_unavailable",
+                        "Chat provider is unavailable.",
+                        503,
+                        True,
+                        self.id,
+                        diagnostics,
+                    ) from error
+
+            if retry_delay is not None:
+                await self._sleep(retry_delay)
+
+        raise AssertionError("Streaming retry loop exited without completion or error.")
 
     async def generate_vignettes(self, request: ClinicalVignetteRequest) -> VignetteResult:
         url = (

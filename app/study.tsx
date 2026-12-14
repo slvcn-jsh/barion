@@ -50,7 +50,7 @@ import {
 } from '@/study/engine';
 import { studyQueueEmptyCopy } from '@/study/availability';
 import { recordStudyActivity } from '@/study/repository';
-import { colors, fonts, radii } from '@/theme/colors';
+import { colors, fonts, radii, webFocusOutline } from '@/theme/colors';
 import { recordCardQualityFeedback } from '@/evaluation/qualityFeedback';
 import { evaluateShortAnswer } from '@/testing/shortAnswerGrading';
 
@@ -583,7 +583,7 @@ export default function StudyScreen() {
           <Ionicons
             name={trust.tone === 'review' ? 'alert-circle-outline' : 'link-outline'}
             size={19}
-            color={trust.tone === 'review' ? '#9a5b09' : colors.tealDark}
+            color={trust.tone === 'review' ? colors.warningText : colors.tealDark}
           />
           <Text style={[styles.safetyNoticeText, trust.tone === 'review' && styles.safetyNoticeTextWarn]}>
             This card is pending source confirmation and has been held out of normal study.
@@ -603,7 +603,7 @@ export default function StudyScreen() {
             multiline
             onChangeText={setRecallDraft}
             placeholder={learnActivity === 'clinical reasoning' ? 'Reason through the case or say your answer aloud…' : 'Write the key idea, sequence, or explanation from memory…'}
-            placeholderTextColor={colors.slate}
+            placeholderTextColor={colors.muted}
             style={styles.recallInput}
             value={recallDraft}
           />
@@ -770,6 +770,7 @@ function RatingButton({
   onPress: () => void;
 }) {
   const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
 
   return (
     <Pressable
@@ -778,11 +779,14 @@ function RatingButton({
       disabled={disabled}
       onBlur={() => setFocused(false)}
       onFocus={() => setFocused(true)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.ratingButton,
         styles[tone],
         disabled && styles.ratingDisabled,
+        hovered && !disabled && !pressed && styles.ratingHovered,
         focused && !disabled && styles.ratingFocused,
         pressed && !disabled && styles.ratingPressed,
       ]}
@@ -802,8 +806,8 @@ const styles = StyleSheet.create({
   activityHintText: { color: colors.tealDark, flex: 1, fontFamily: fonts.semibold, fontSize: 11, lineHeight: 17 },
   audioBar: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 10 },
   calm: {
-    backgroundColor: '#eaf8f2',
-    borderColor: '#b9e2d4',
+    backgroundColor: colors.successSurface,
+    borderColor: colors.successBorder,
   },
   completeBody: { color: colors.muted, fontFamily: fonts.regular, fontSize: 14, lineHeight: 22, maxWidth: 520, textAlign: 'center' },
   completeCard: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, gap: 12, maxWidth: 620, padding: 30, width: '100%' },
@@ -820,8 +824,8 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   danger: {
-    backgroundColor: colors.coral,
-    borderColor: colors.coral,
+    backgroundColor: colors.red,
+    borderColor: colors.red,
   },
   gradeGrid: {
     flexDirection: 'row',
@@ -840,7 +844,7 @@ const styles = StyleSheet.create({
   modeLine: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
   primary: {
     backgroundColor: colors.surfaceTeal,
-    borderColor: '#b8e7df',
+    borderColor: colors.tealBorder,
   },
   primaryActions: {
     flexDirection: 'row',
@@ -860,11 +864,11 @@ const styles = StyleSheet.create({
   },
   profileChip: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, flexDirection: 'row', gap: 6, paddingHorizontal: 10, paddingVertical: 7 },
   profileChipText: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, textTransform: 'capitalize' },
-  advisoryAlert: { color: '#9a5b09', fontFamily: fonts.semibold, fontSize: 11, lineHeight: 17 },
+  advisoryAlert: { color: colors.warningText, fontFamily: fonts.semibold, fontSize: 11, lineHeight: 17 },
   advisoryBadge: { borderRadius: radii.pill, fontFamily: fonts.bold, fontSize: 10, overflow: 'hidden', paddingHorizontal: 8, paddingVertical: 4 },
   advisoryBadgeMid: { backgroundColor: colors.surfaceMuted, color: colors.blueDark },
-  advisoryBadgeStrong: { backgroundColor: '#eaf8f2', color: colors.green },
-  advisoryBadgeWarn: { backgroundColor: colors.warningSurface, color: '#9a5b09' },
+  advisoryBadgeStrong: { backgroundColor: colors.successSurface, color: colors.tealDark },
+  advisoryBadgeWarn: { backgroundColor: colors.warningSurface, color: colors.warningText },
   advisoryTopline: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', maxWidth: '100%' },
   recallComparison: { backgroundColor: colors.surface, borderColor: colors.lineStrong, borderRadius: radii.md, borderWidth: 1, gap: 7, maxWidth: '100%', padding: 14 },
   recallHelp: { color: colors.muted, fontFamily: fonts.regular, fontSize: 10, lineHeight: 16 },
@@ -888,9 +892,13 @@ const styles = StyleSheet.create({
   ratingFocused: {
     borderColor: colors.blueDark,
     borderWidth: 2,
+    ...webFocusOutline,
+  },
+  ratingHovered: {
+    opacity: 0.92,
   },
   ratingHelper: {
-    color: colors.muted,
+    color: colors.inkSoft,
     fontFamily: fonts.semibold,
     fontSize: 12,
   },
@@ -919,7 +927,7 @@ const styles = StyleSheet.create({
   safetyNotice: {
     alignItems: 'center',
     backgroundColor: colors.surfaceTeal,
-    borderColor: '#c7e9df',
+    borderColor: colors.tealBorder,
     borderRadius: radii.md,
     borderWidth: 1,
     flexDirection: 'row',
@@ -934,11 +942,11 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   safetyNoticeTextWarn: {
-    color: '#9a5b09',
+    color: colors.warningText,
   },
   safetyNoticeWarn: {
     backgroundColor: colors.warningSurface,
-    borderColor: '#efd59f',
+    borderColor: colors.warningBorder,
   },
   shortcutHint: {
     color: colors.muted,
@@ -952,6 +960,6 @@ const styles = StyleSheet.create({
   },
   warn: {
     backgroundColor: colors.warningSurface,
-    borderColor: '#efd59f',
+    borderColor: colors.warningBorder,
   },
 });

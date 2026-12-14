@@ -1,4 +1,16 @@
-import type { GenerationJobSummary } from '@/domain/types';
+import type { GenerationJobSummary, SourceDetail } from '@/domain/types';
+
+export function canOfferOfflineBasicFallback(
+  source: Pick<SourceDetail, 'segmentCount' | 'sourceCardCount' | 'sha256' | 'status'>,
+  state: { isBusy: boolean; isEnhancing: boolean },
+): boolean {
+  return source.segmentCount > 0
+    && source.sourceCardCount === 0
+    && source.sha256 !== 'built-in-curated-demo-v1'
+    && !state.isBusy
+    && !state.isEnhancing
+    && (source.status === 'waiting-for-generation' || source.status === 'failed' || source.status === 'action-required');
+}
 
 export type StudentGenerationExperience = {
   title: string;

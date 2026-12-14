@@ -403,23 +403,40 @@ class GenerationOrchestrator:
         provider_diagnostics: dict[str, object] | None = None
 
         try:
-            with use_budget(RequestBudget(request_id, started + self.request_budget_seconds, monotonic)):
+            deadline = started + self.request_budget_seconds
+            with use_budget(RequestBudget(request_id, deadline, monotonic)):
                 if hasattr(self.chat_provider, "stream_bari_chat"):
-                    async for event in self.chat_provider.stream_bari_chat(enriched_request, history):
-                        if event.get("type") == "delta" and isinstance(event.get("text"), str):
-                            chunks.append(event["text"])
-                            yield ("delta", {"text": event["text"]})
-                        elif event.get("type") == "done":
-                            provider_id = str(event.get("provider") or provider_id)
-                            model_id = str(event.get("model") or model_id)
-                            provider_request_id = str(event.get("requestId") or "") or None
-                            usage = event.get("usage")
-                            if isinstance(event.get("diagnostics"), dict):
-                                provider_diagnostics = event["diagnostics"]
+                    stream_iter = self.chat_provider.stream_bari_chat(enriched_request, history).__aiter__()
+                    try:
+                        while True:
+                            step_remaining = deadline - monotonic()
+                            if step_remaining <= .001:
+                                raise TimeoutError("Chat deadline exceeded.")
+                            try:
+                                event = await asyncio.wait_for(stream_iter.__anext__(), timeout=step_remaining)
+                            except StopAsyncIteration:
+                                break
+                            if event.get("type") == "delta" and isinstance(event.get("text"), str):
+                                chunks.append(event["text"])
+                                yield ("delta", {"text": event["text"]})
+                            elif event.get("type") == "done":
+                                provider_id = str(event.get("provider") or provider_id)
+                                model_id = str(event.get("model") or model_id)
+                                provider_request_id = str(event.get("requestId") or "") or None
+                                usage = event.get("usage")
+                                if isinstance(event.get("diagnostics"), dict):
+                                    provider_diagnostics = event["diagnostics"]
+                    finally:
+                        aclose = getattr(stream_iter, "aclose", None)
+                        if aclose is not None:
+                            try:
+                                await aclose()
+                            except Exception:
+                                pass
                 else:
                     result = await asyncio.wait_for(
                         self.chat_provider.bari_chat(enriched_request, history),
-                        timeout=max(.001, started + self.request_budget_seconds - monotonic()),
+                        timeout=max(.001, deadline - monotonic()),
                     )
                     provider_id = result.provider_id or provider_id
                     model_id = result.model_id or model_id
@@ -474,9 +491,13 @@ class GenerationOrchestrator:
             yield ("done", final_response.model_dump())
         except Exception as error:
             if isinstance(error, TimeoutError):
-                error = GatewayError("provider_timeout", "Chat deadline exceeded.", 504, True, self.chat_provider.id)
+                error = GatewayError("provider_timeout", "Chat deadline exceeded.", 504, not bool(chunks), self.chat_provider.id)
             if not isinstance(error, GatewayError):
                 error = GatewayError("internal_error", "AI service could not complete this request.", 500, False, self.chat_provider.id)
+            has_partial_stream = bool(chunks) or bool((error.diagnostics or {}).get("partialStream"))
+            if has_partial_stream:
+                error.diagnostics = {**(error.diagnostics or {}), "partialStream": True}
+            error_diagnostics = {**(error.diagnostics or {}), "streaming": True}
             record(TelemetryEvent(
                 requestId=request_id,
                 operation="bari-chat",
@@ -490,9 +511,18 @@ class GenerationOrchestrator:
                 schemaVersion=self.chat_policy.schema_version,
                 policyConfiguration=_policy_configuration(self.chat_policy),
                 errorCategory=error.code,
-                diagnostics={"streaming": True},
+                diagnostics=error_diagnostics,
             ))
-            yield ("error", {"code": error.code, "message": error.message, "recoverable": error.recoverable})
+            error_payload: dict[str, object] = {
+                "code": error.code,
+                "message": error.message,
+                "recoverable": False if has_partial_stream else error.recoverable,
+                "partialStream": has_partial_stream,
+            }
+            retry_after = (error.diagnostics or {}).get("retryAfterSeconds")
+            if isinstance(retry_after, (int, float)):
+                error_payload["retryAfterSeconds"] = retry_after
+            yield ("error", error_payload)
 
     async def generate_clinical_vignettes(self, request: ClinicalVignetteRequest) -> ClinicalVignetteResponse:
         started = monotonic()

@@ -33,9 +33,34 @@ describe('AppButton accessibility', () => {
     );
   });
 
+  it('applies hover styling only when enabled and not pressed', () => {
+    expect(getAppButtonStyle('primary', false, false, false, undefined, true)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ opacity: 0.9 })]),
+    );
+    expect(getAppButtonStyle('secondary', false, false, false, undefined, true)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ backgroundColor: colors.line })]),
+    );
+    expect(getAppButtonStyle('primary', true, false, false, undefined, true)).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ opacity: 0.9 })]),
+    );
+    expect(getAppButtonStyle('secondary', false, false, true, undefined, true)).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ backgroundColor: colors.line })]),
+    );
+  });
+
   it('keeps audited action text pairs above WCAG AA contrast', () => {
     expect(contrastRatio(colors.surface, colors.blueDark)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(colors.surface, colors.red)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(colors.blueDark, colors.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.warningText, colors.warningSurface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.tealDark, colors.surfaceTeal)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.tealDark, colors.successSurface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.ink, colors.surfaceMuted)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.inkSoft, colors.warningSurface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.inkSoft, colors.successSurface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.inkSoft, colors.surfaceTeal)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.muted, colors.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.muted, colors.canvas)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.muted, colors.line)).toBeGreaterThanOrEqual(3.0);
   });
 });

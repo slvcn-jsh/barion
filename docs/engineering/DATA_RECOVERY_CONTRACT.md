@@ -1,10 +1,10 @@
 # Data recovery contract
 
-Barion learning backups remain format 4 and database schema 27. The recovery fixes preserve the production `ts-fsrs` scheduler and do not replace it with the separate study prototype.
+Barion learning backups are format 5 and database schema 29. The recovery fixes preserve the production `ts-fsrs` scheduler and do not replace it with the separate study prototype.
 
 ## Backup integrity and snapshots
 
-The importer verifies SHA-256 against the original versioned payload before adding tables introduced in later backup formats. Formats 1–4 therefore retain their original integrity contract. Normalized inspected envelopes receive a checksum of the normalized payload after the original check succeeds. Unsupported, fractional or unreadable format identifiers are rejected.
+The importer verifies SHA-256 against the original versioned payload before adding tables introduced in later backup formats. Formats 1–5 therefore retain their original integrity contract. Normalized inspected envelopes receive a checksum of the normalized payload after the original check succeeds. Unsupported, fractional or unreadable format identifiers are rejected.
 
 Exports read all supported tables through one compound SQLite statement. This gives the rows one statement snapshot, including Expo SQLite web where unrelated single statements can enter a connection-wide transaction. Export also waits in the existing repository transaction queue, so it cannot split a multi-statement review or generation publication.
 

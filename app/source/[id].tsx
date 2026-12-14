@@ -10,7 +10,7 @@ import { EmptyState, ErrorState, LoadErrorNotice, LoadingState } from '@/compone
 import { getSourceStatusMeta, SourceStatusPill } from '@/components/SourceStatusPill';
 import { buildBariDeckEvidence, retrieveRelevantSegmentsForQuery } from '@/ai/bariChat';
 import { inspectCloudAiReadiness, type CloudAiReadiness } from '@/ai/cloudReadiness';
-import { describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
+import { canOfferOfflineBasicFallback, describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
 import type { SourceDetail, StudyQueueResult } from '@/domain/types';
 import { useScreenActivity } from '@/hooks/useScreenActivity';
 import { initializeDatabase } from '@/storage/database';
@@ -23,12 +23,13 @@ import {
   enhanceDraftsForSource,
   generateLocalFirstStudySetForSource,
   generateMoreCardsForSource,
+  generateOfflineBasicCardsFallbackForSource,
   getSourceDetail,
   getStudyQueueResult,
   refreshStudyGuideForSource,
   retrySourceProcessing,
 } from '@/storage/repository';
-import { colors, fonts, radii } from '@/theme/colors';
+import { colors, fonts, radii, webFocusOutline } from '@/theme/colors';
 
 const pipelineSteps = [
   { label: 'Imported', icon: 'cloud-done-outline' as const },
@@ -51,6 +52,10 @@ export default function SourceDetailScreen() {
   const [actionId, setActionId] = useState<string | null>(null);
   const [showSourceDetails, setShowSourceDetails] = useState(false);
   const [showFullGuide, setShowFullGuide] = useState(false);
+  const [guideToggleFocused, setGuideToggleFocused] = useState(false);
+  const [guideToggleHovered, setGuideToggleHovered] = useState(false);
+  const [detailsToggleFocused, setDetailsToggleFocused] = useState(false);
+  const [detailsToggleHovered, setDetailsToggleHovered] = useState(false);
   const [confirmation, setConfirmation] = useState<'cards' | 'source' | null>(null);
   const [moreCardsNotice, setMoreCardsNotice] = useState<string | null>(null);
   const [showBari, setShowBari] = useState(false);
@@ -223,6 +228,7 @@ export default function SourceDetailScreen() {
   const canRetry = (source.status === 'action-required' || source.status === 'failed' || isWaitingForGeneration)
     && !isBusy
     && !isEnhancing;
+  const canGenerateOfflineBasic = canOfferOfflineBasicFallback(source, { isBusy, isEnhancing });
   const hasGuide = Boolean(source.studyGuide?.outline.length || source.studyGuide?.quickReference.length);
   const pipelineStage = source.status === 'ready'
     ? 5
@@ -257,7 +263,7 @@ export default function SourceDetailScreen() {
           <Ionicons name="checkmark-circle" size={19} color={colors.green} />
           <View style={styles.duplicateCopy}>
             <Text style={styles.cardTitle}>Already in your library</Text>
-            <Text style={styles.smallText}>Barion opened the existing study set. No duplicate source or cards were added.</Text>
+            <Text style={[styles.smallText, styles.duplicateText]}>Barion opened the existing study set. No duplicate source or cards were added.</Text>
           </View>
         </View>
       ) : null}
@@ -299,7 +305,7 @@ export default function SourceDetailScreen() {
                   <Ionicons
                     name={complete ? 'checkmark' : step.icon}
                     size={16}
-                    color={complete ? colors.surface : current ? colors.blue : colors.slate}
+                    color={complete ? colors.surface : current ? colors.blue : colors.muted}
                   />
                 </View>
                 <Text style={[styles.pipelineLabel, (complete || current) && styles.pipelineLabelActive]}>{step.label}</Text>
@@ -310,7 +316,7 @@ export default function SourceDetailScreen() {
         {canRetry ? (
           <View style={styles.issueActions}>
             <AppButton
-              disabled={actionId === 'retry'}
+              disabled={Boolean(actionId)}
               icon="refresh"
               label={actionId === 'retry' ? 'Trying again…' : isWaitingForGeneration ? 'Retry Smart Generation now' : 'Try processing again'}
               onPress={() => void runAction(
@@ -318,6 +324,15 @@ export default function SourceDetailScreen() {
                 () => isWaitingForGeneration ? enhanceDraftsForSource(source.id) : retrySourceProcessing(source.id),
               )}
             />
+            {canGenerateOfflineBasic ? (
+              <AppButton
+                disabled={Boolean(actionId)}
+                icon="flash-outline"
+                label={actionId === 'offline-basic' ? 'Creating offline cards…' : 'Generate offline basic cards'}
+                variant="secondary"
+                onPress={() => void runAction('offline-basic', () => generateOfflineBasicCardsFallbackForSource(source.id))}
+              />
+            ) : null}
             <AppButton icon="add" label="Choose another file" variant="secondary" onPress={() => router.replace('/sources')} />
           </View>
         ) : null}
@@ -537,7 +552,21 @@ export default function SourceDetailScreen() {
           ) : null}
 
           {guide.outline.length > 4 || guide.quickReference.length > 8 || guide.discussionQuestions.length > 3 ? (
-            <Pressable accessibilityRole="button" onPress={() => setShowFullGuide((value) => !value)} style={styles.expandGuide}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showFullGuide }}
+              onBlur={() => setGuideToggleFocused(false)}
+              onFocus={() => setGuideToggleFocused(true)}
+              onHoverIn={() => setGuideToggleHovered(true)}
+              onHoverOut={() => setGuideToggleHovered(false)}
+              onPress={() => setShowFullGuide((value) => !value)}
+              style={({ pressed }) => [
+                styles.expandGuide,
+                guideToggleHovered && !pressed && styles.interactiveLightHovered,
+                guideToggleFocused && styles.interactiveLightFocused,
+                pressed && styles.interactivePressed,
+              ]}
+            >
               <Text style={styles.expandGuideText}>{showFullGuide ? 'Show less' : 'Show complete guide'}</Text>
               <Ionicons name={showFullGuide ? 'chevron-up' : 'chevron-down'} size={18} color={colors.blueDark} />
             </Pressable>
@@ -612,8 +641,17 @@ export default function SourceDetailScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: showSourceDetails }}
+          onBlur={() => setDetailsToggleFocused(false)}
+          onFocus={() => setDetailsToggleFocused(true)}
+          onHoverIn={() => setDetailsToggleHovered(true)}
+          onHoverOut={() => setDetailsToggleHovered(false)}
           onPress={() => setShowSourceDetails((value) => !value)}
-          style={styles.sourceDetailsToggle}
+          style={({ pressed }) => [
+            styles.sourceDetailsToggle,
+            detailsToggleHovered && !pressed && styles.interactiveLightHovered,
+            detailsToggleFocused && styles.interactiveLightFocused,
+            pressed && styles.interactivePressed,
+          ]}
         >
           <View style={styles.sourceDetailsLabel}>
             <Ionicons name="document-text-outline" size={19} color={colors.blue} />
@@ -622,7 +660,7 @@ export default function SourceDetailScreen() {
               <Text style={styles.smallText}>Evidence excerpts and file information</Text>
             </View>
           </View>
-          <Ionicons name={showSourceDetails ? 'chevron-up' : 'chevron-down'} size={20} color={colors.slate} />
+          <Ionicons name={showSourceDetails ? 'chevron-up' : 'chevron-down'} size={20} color={colors.muted} />
         </Pressable>
 
         {showSourceDetails ? (
@@ -645,7 +683,7 @@ export default function SourceDetailScreen() {
               </View>
             )) : (
               <View style={styles.emptySegment}>
-                <Ionicons name="scan-outline" size={23} color={colors.slate} />
+                <Ionicons name="scan-outline" size={23} color={colors.muted} />
                 <Text style={styles.smallText}>{isBusy ? 'Text extraction is still underway.' : 'No readable evidence sections were created from this file.'}</Text>
               </View>
             )}
@@ -780,7 +818,7 @@ const styles = StyleSheet.create({
   busyNote: { color: colors.blueDark, fontFamily: fonts.semibold, fontSize: 12, textAlign: 'center' },
   cardTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 16, lineHeight: 22 },
   completeCopy: { flex: 1, gap: 4, minWidth: 180 },
-  completeIcon: { alignItems: 'center', backgroundColor: '#eaf8f2', borderRadius: 15, height: 52, justifyContent: 'center', width: 52 },
+  completeIcon: { alignItems: 'center', backgroundColor: colors.successSurface, borderRadius: 15, height: 52, justifyContent: 'center', width: 52 },
   completePanel: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.lg, borderWidth: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 14, padding: 18 },
   container: { gap: 20, marginHorizontal: 'auto', maxWidth: 1050, padding: 18, paddingBottom: 48, width: '100%' },
   countBadge: { backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, color: colors.blueDark, fontFamily: fonts.bold, minWidth: 34, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 6, textAlign: 'center' },
@@ -788,7 +826,8 @@ const styles = StyleSheet.create({
   curatedText: { color: colors.tealDark, fontFamily: fonts.bold, fontSize: 10 },
   documentIcon: { alignItems: 'center', backgroundColor: colors.surface, borderRadius: 17, height: 58, justifyContent: 'center', width: 58 },
   duplicateCopy: { flex: 1, gap: 2 },
-  duplicateNotice: { alignItems: 'center', backgroundColor: '#eaf8f2', borderColor: '#b9e2d4', borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 10, padding: 13 },
+  duplicateNotice: { alignItems: 'center', backgroundColor: colors.successSurface, borderColor: colors.successBorder, borderRadius: radii.md, borderWidth: 1, flexDirection: 'row', gap: 10, padding: 13 },
+  duplicateText: { color: colors.inkSoft },
   clinicalDot: { backgroundColor: colors.blue },
   definitionDot: { backgroundColor: colors.indigo },
   difficultyPill: { backgroundColor: colors.surfaceMuted, borderRadius: radii.pill, color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, overflow: 'hidden', paddingHorizontal: 9, paddingVertical: 5 },
@@ -799,7 +838,7 @@ const styles = StyleSheet.create({
   emphasisDot: { borderRadius: radii.pill, height: 9, marginTop: 6, width: 9 },
   emptySegment: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderStyle: 'dashed', borderWidth: 1, flexDirection: 'row', gap: 10, padding: 18 },
   eyebrow: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.25 },
-  expandGuide: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', gap: 5, minHeight: 38, paddingRight: 8 },
+  expandGuide: { alignItems: 'center', alignSelf: 'flex-start', borderRadius: radii.sm, flexDirection: 'row', gap: 5, minHeight: 44, paddingHorizontal: 8 },
   expandGuideText: { color: colors.blueDark, fontFamily: fonts.bold, fontSize: 13 },
   fact: { alignItems: 'center', backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, flex: 1, flexBasis: 180, flexDirection: 'row', gap: 11, minWidth: 145, padding: 14 },
   factGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
@@ -824,6 +863,9 @@ const styles = StyleSheet.create({
   hero: { alignItems: 'flex-start', backgroundColor: colors.surfaceMuted, borderRadius: radii.lg, flexDirection: 'row', gap: 15, padding: 20 },
   heroCopy: { flex: 1, gap: 7 },
   issueActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  interactiveLightFocused: { borderColor: colors.blueDark, borderWidth: 2, ...webFocusOutline },
+  interactiveLightHovered: { backgroundColor: colors.surfaceMuted },
+  interactivePressed: { opacity: 0.82 },
   manageActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   manageCopy: { flex: 1, gap: 3, minWidth: 200 },
   manageHeading: { alignItems: 'center', flexDirection: 'row', gap: 11 },
@@ -832,12 +874,12 @@ const styles = StyleSheet.create({
   outlineSection: { gap: 8 },
   outlineTitle: { color: colors.ink, flex: 1, fontFamily: fonts.bold, fontSize: 15, lineHeight: 21 },
   outlineTitleRow: { alignItems: 'flex-start', flexDirection: 'row', gap: 9 },
-  overviewDot: { backgroundColor: colors.slate },
+  overviewDot: { backgroundColor: colors.muted },
   pipeline: { flexDirection: 'row', justifyContent: 'space-between' },
   pipelineIcon: { alignItems: 'center', backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.pill, borderWidth: 1, height: 32, justifyContent: 'center', width: 32 },
   pipelineIconComplete: { backgroundColor: colors.teal, borderColor: colors.teal },
   pipelineIconCurrent: { backgroundColor: colors.surfaceMuted, borderColor: colors.blue },
-  pipelineLabel: { color: colors.slate, fontFamily: fonts.semibold, fontSize: 9, textAlign: 'center' },
+  pipelineLabel: { color: colors.muted, fontFamily: fonts.semibold, fontSize: 9, textAlign: 'center' },
   pipelineLabelActive: { color: colors.inkSoft },
   pipelineStep: { alignItems: 'center', flex: 1, gap: 5 },
   progressFill: { backgroundColor: colors.blue, borderRadius: radii.pill, height: '100%' },
@@ -847,7 +889,7 @@ const styles = StyleSheet.create({
   referenceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   referenceItem: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: radii.sm, borderWidth: 1, flexBasis: 200, flexGrow: 1, gap: 4, maxWidth: '100%', minWidth: 0, padding: 11 },
   referenceTerm: { color: colors.ink, fontFamily: fonts.bold, fontSize: 13, lineHeight: 18 },
-  safetyDot: { backgroundColor: colors.coral },
+  safetyDot: { backgroundColor: colors.red },
   sectionHeading: { alignItems: 'flex-end', flexDirection: 'row', gap: 12, justifyContent: 'space-between' },
   sectionTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 20, lineHeight: 27 },
   segment: { backgroundColor: colors.surface, borderColor: colors.line, borderRadius: radii.md, borderWidth: 1, gap: 9, padding: 15 },

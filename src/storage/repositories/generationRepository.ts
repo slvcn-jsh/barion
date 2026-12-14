@@ -59,14 +59,35 @@ const MAX_SMART_ENHANCEMENT_ATTEMPTS = 3;
 const MAX_PUBLICATION_ATTEMPTS = 2;
 let resumeQueuedJobsPromise: Promise<number> | null = null;
 
-const inFlightGeneration = new Map<string, Promise<number>>();
+type GenerationStrategy = 'local-baseline' | 'smart-enhancement' | 'smart-expansion';
+
+type GenerationRunOptions = {
+  force?: boolean;
+  onlyWhenEmpty?: boolean;
+  expectedQueuedJobId?: string;
+};
+
+type GenerationRunOutcome = {
+  count: number;
+  executed: boolean;
+};
+
+type InFlightGenerationEntry = {
+  promise?: Promise<number>;
+  outcome: Promise<GenerationRunOutcome>;
+};
+
+const inFlightGenerationByKey = new Map<string, InFlightGenerationEntry>();
+const sourceGenerationTail = new Map<string, Promise<unknown>>();
 const inFlightExpansion = new Map<string, Promise<{ addedCount: number; totalCardCount: number; pending: boolean }>>();
 
 export async function waitForGenerationIdle(): Promise<void> {
-  await Promise.allSettled([...inFlightGeneration.values(), ...inFlightExpansion.values()]);
+  await Promise.allSettled([
+    ...Array.from(inFlightGenerationByKey.values(), (entry) => entry.outcome),
+    ...sourceGenerationTail.values(),
+    ...inFlightExpansion.values(),
+  ]);
 }
-
-type GenerationStrategy = 'local-baseline' | 'smart-enhancement' | 'smart-expansion';
 
 export async function generateDraftsForSource(sourceId: string): Promise<number> {
   return runSourceGeneration(sourceId, 'local-baseline');
@@ -96,6 +117,10 @@ export async function generateLocalFirstStudySetForSource(sourceId: string): Pro
   }
 
   return runSourceGeneration(sourceId, 'local-baseline');
+}
+
+export function generateOfflineBasicCardsFallbackForSource(sourceId: string): Promise<number> {
+  return runSourceGeneration(sourceId, 'local-baseline', { onlyWhenEmpty: true });
 }
 
 export async function enhanceDraftsForSource(
@@ -186,26 +211,71 @@ export async function queueSmartEnhancementForSource(sourceId: string): Promise<
   return queued;
 }
 
+function buildInFlightRequestKey(
+  sourceId: string,
+  strategy: GenerationStrategy,
+  options?: GenerationRunOptions,
+): string {
+  return [
+    sourceId,
+    strategy,
+    options?.onlyWhenEmpty ? 'only-empty' : 'normal',
+    options?.force ? 'force' : 'default',
+    options?.expectedQueuedJobId ?? '',
+  ].join(':');
+}
+
+function runSourceGenerationWithOutcome(
+  sourceId: string,
+  strategy: GenerationStrategy,
+  options?: GenerationRunOptions,
+): InFlightGenerationEntry {
+  const requestKey = buildInFlightRequestKey(sourceId, strategy, options);
+  const active = inFlightGenerationByKey.get(requestKey);
+  if (active) return active;
+
+  const previous = sourceGenerationTail.get(sourceId);
+  let entry!: InFlightGenerationEntry;
+  const outcome = (async () => {
+    if (previous) {
+      await previous.catch(() => undefined);
+    }
+    return generateDraftsForSourceInternal(sourceId, strategy, options);
+  })();
+  const tail = outcome.catch(() => undefined).finally(() => {
+    if (sourceGenerationTail.get(sourceId) === tail) {
+      sourceGenerationTail.delete(sourceId);
+    }
+  });
+  const settledCleanup = outcome.catch(() => undefined).finally(() => {
+    if (inFlightGenerationByKey.get(requestKey) === entry) {
+      inFlightGenerationByKey.delete(requestKey);
+    }
+  });
+  void settledCleanup;
+  entry = { outcome };
+  inFlightGenerationByKey.set(requestKey, entry);
+  sourceGenerationTail.set(sourceId, tail);
+  return entry;
+}
+
 function runSourceGeneration(
   sourceId: string,
   strategy: GenerationStrategy,
-  options?: { force?: boolean },
+  options?: GenerationRunOptions,
 ): Promise<number> {
-  const active = inFlightGeneration.get(sourceId);
-  if (active) return active;
-
-  const promise = generateDraftsForSourceInternal(sourceId, strategy, options).finally(() => {
-    inFlightGeneration.delete(sourceId);
-  });
-  inFlightGeneration.set(sourceId, promise);
-  return promise;
+  const entry = runSourceGenerationWithOutcome(sourceId, strategy, options);
+  if (!entry.promise) {
+    entry.promise = entry.outcome.then((result) => result.count);
+  }
+  return entry.promise;
 }
 
 async function generateDraftsForSourceInternal(
   sourceId: string,
   strategy: GenerationStrategy,
-  options?: { force?: boolean },
-): Promise<number> {
+  options?: GenerationRunOptions,
+): Promise<GenerationRunOutcome> {
   const db = await getDatabase();
   const source = await db.getFirstAsync<{ title: string; sha256: string; defaultDeckId: string | null; sourceCardCount: number }>(
     `SELECT sources.title, sources.sha256, sources.default_deck_id AS defaultDeckId,
@@ -218,7 +288,7 @@ async function generateDraftsForSourceInternal(
     throw new Error('Source not found.');
   }
   if (source.sha256 === 'built-in-curated-demo-v1') {
-    return strategy === 'smart-expansion' ? 0 : Number(source.sourceCardCount ?? 0);
+    return { count: strategy === 'smart-expansion' ? 0 : Number(source.sourceCardCount ?? 0), executed: false };
   }
 
   const rows = await db.getAllAsync<ParsedSegment>(
@@ -240,7 +310,9 @@ async function generateDraftsForSourceInternal(
   }
 
   const expansion = strategy === 'smart-expansion';
-  if (strategy !== 'local-baseline' && !await cloudTransmissionAllowed()) return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+  if (strategy !== 'local-baseline' && !await cloudTransmissionAllowed()) {
+    return { count: expansion ? 0 : Number(source.sourceCardCount ?? 0), executed: false };
+  }
   // Keep the saved AI notes when resuming publication or adding cards.
   let studyGuide = await readSavedStudyGuide(db, sourceId) ?? createStudyGuide(rows, source.title);
   let requestId = createId('generation-request');
@@ -281,7 +353,73 @@ async function generateDraftsForSourceInternal(
   let skipGeneration = false;
   let retryExhausted = false;
   let candidateCheckpointJson: string | null = null;
+  let preservedActiveCount: number | null = null;
   await runWriteTransaction(db, async (txn) => {
+    if (options?.onlyWhenEmpty) {
+      const activeNow = await txn.getFirstAsync<CountRow>(
+        `SELECT COUNT(*) AS count
+         FROM cards
+         JOIN notes ON notes.id = cards.note_id
+         WHERE notes.source_id = ? AND cards.deleted_at IS NULL`,
+        sourceId,
+      );
+      if (Number(activeNow?.count ?? 0) > 0) {
+        preservedActiveCount = Number(activeNow?.count ?? 0);
+        skipGeneration = true;
+        return;
+      }
+    }
+    let expectedQueuedJob: {
+      id: string;
+      status: string;
+      purpose: string;
+      generationKey: string | null;
+      requestId: string | null;
+      attemptCount: number;
+      nextAttemptAt: string | null;
+      candidateCheckpointJson: string | null;
+    } | null = null;
+    if (options?.expectedQueuedJobId) {
+      expectedQueuedJob = await txn.getFirstAsync<{
+        id: string;
+        status: string;
+        purpose: string;
+        generationKey: string | null;
+        requestId: string | null;
+        attemptCount: number;
+        nextAttemptAt: string | null;
+        candidateCheckpointJson: string | null;
+      }>(
+        `SELECT id, status, purpose, generation_key AS generationKey,
+                request_id AS requestId,
+                COALESCE(attempt_count, 0) AS attemptCount,
+                next_attempt_at AS nextAttemptAt,
+                candidate_checkpoint_json AS candidateCheckpointJson
+         FROM generation_jobs
+         WHERE id = ? AND source_id = ?
+         LIMIT 1`,
+        options.expectedQueuedJobId,
+        sourceId,
+      );
+      const latestForSource = await txn.getFirstAsync<{ id: string }>(
+        `SELECT id
+         FROM generation_jobs
+         WHERE source_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+        sourceId,
+      );
+      if (
+        !expectedQueuedJob
+        || expectedQueuedJob.status !== 'queued'
+        || expectedQueuedJob.purpose !== strategy
+        || latestForSource?.id !== expectedQueuedJob.id
+        || (expectedQueuedJob.nextAttemptAt !== null && expectedQueuedJob.nextAttemptAt > startedAt)
+      ) {
+        skipGeneration = true;
+        return;
+      }
+    }
     const activeJob = await txn.getFirstAsync<{ id: string }>(
       `SELECT id
        FROM generation_jobs
@@ -294,22 +432,24 @@ async function generateDraftsForSourceInternal(
       skipGeneration = true;
       return;
     }
-    const equivalentJob = await txn.getFirstAsync<{
-      id: string;
-      requestId: string | null;
-      status: string;
-      attemptCount: number;
-      candidateCheckpointJson: string | null;
-    }>(
-      `SELECT id, request_id AS requestId, status,
-              COALESCE(attempt_count, 0) AS attemptCount,
-              candidate_checkpoint_json AS candidateCheckpointJson
-       FROM generation_jobs
-       WHERE generation_key = ?
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`,
-      generationKey,
-    );
+    const equivalentJob = options?.expectedQueuedJobId
+      ? expectedQueuedJob
+      : await txn.getFirstAsync<{
+          id: string;
+          requestId: string | null;
+          status: string;
+          attemptCount: number;
+          candidateCheckpointJson: string | null;
+        }>(
+          `SELECT id, request_id AS requestId, status,
+                  COALESCE(attempt_count, 0) AS attemptCount,
+                  candidate_checkpoint_json AS candidateCheckpointJson
+           FROM generation_jobs
+           WHERE generation_key = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT 1`,
+          generationKey,
+        );
     if (equivalentJob?.status === 'completed' && !options?.force && (strategy === 'smart-enhancement' || source.sourceCardCount > 0)) {
       skipGeneration = true;
       return;
@@ -337,7 +477,7 @@ async function generateDraftsForSourceInternal(
         "UPDATE sources SET status = 'waiting-for-generation', ingestion_error = NULL WHERE id = ?",
         sourceId,
       );
-      await txn.runAsync(
+      const resumedCheckpoint = await txn.runAsync(
         `UPDATE generation_jobs
          SET status = 'publishing', summary = 'Resuming saved cards and source plan.',
              failure_reason = NULL, next_attempt_at = NULL, attempt_count = ?, updated_at = ?
@@ -346,6 +486,9 @@ async function generateDraftsForSourceInternal(
         startedAt,
         jobId,
       );
+      if (options?.expectedQueuedJobId && resumedCheckpoint.changes === 0) {
+        skipGeneration = true;
+      }
       return;
     }
     if (equivalentJob?.status === 'queued') {
@@ -363,7 +506,7 @@ async function generateDraftsForSourceInternal(
         resumedSourceStatus,
         sourceId,
       );
-      await txn.runAsync(
+      const resumedQueued = await txn.runAsync(
         `UPDATE generation_jobs
          SET status = 'running', summary = 'Preparing source-grounded study cards.',
              generation_mode = NULL, provider_id = ?, model_id = ?,
@@ -385,6 +528,13 @@ async function generateDraftsForSourceInternal(
         startedAt,
         jobId,
       );
+      if (options?.expectedQueuedJobId && resumedQueued.changes === 0) {
+        skipGeneration = true;
+      }
+      return;
+    }
+    if (options?.expectedQueuedJobId) {
+      skipGeneration = true;
       return;
     }
     await txn.runAsync(
@@ -439,7 +589,10 @@ async function generateDraftsForSourceInternal(
   });
 
   if (skipGeneration) {
-    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+    return {
+      count: preservedActiveCount !== null ? preservedActiveCount : (expansion ? 0 : Number(source.sourceCardCount ?? 0)),
+      executed: false,
+    };
   }
   if (retryExhausted) {
     await markGenerationJobFailed(
@@ -450,7 +603,7 @@ async function generateDraftsForSourceInternal(
       startedAtMs,
       nowIso(),
     );
-    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+    return { count: expansion ? 0 : Number(source.sourceCardCount ?? 0), executed: true };
   }
 
   if (!localBaseline && !provider && !candidateCheckpointJson) {
@@ -462,7 +615,7 @@ async function generateDraftsForSourceInternal(
       startedAtMs,
       nowIso(),
     );
-    return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+    return { count: expansion ? 0 : Number(source.sourceCardCount ?? 0), executed: true };
   }
 
   let batchGenerationResult: BatchGenerationSummary;
@@ -579,7 +732,7 @@ async function generateDraftsForSourceInternal(
         heldCandidateCount: 0,
         durationMs: Date.now() - startedAtMs,
       });
-      return expansion ? 0 : Number(source.sourceCardCount ?? 0);
+      return { count: expansion ? 0 : Number(source.sourceCardCount ?? 0), executed: true };
     }
     await markGenerationJobFailed(db, jobId, sourceId, failure.code, startedAtMs, completedAt, {
       providerRequestId: failure.providerRequestId,
@@ -694,11 +847,13 @@ async function generateDraftsForSourceInternal(
   let publishedCardCount = 0;
   let heldCandidateCount = 0;
   let publicationFailureCount = 0;
+  let abortedForExistingCards = false;
 
   try {
     while (true) {
       candidateIds.length = 0;
       publishedCardCount = 0;
+      abortedForExistingCards = false;
       try {
         await runWriteTransaction(db, async (txn) => {
       const latestJob = await txn.getFirstAsync<{ id: string }>(
@@ -711,6 +866,31 @@ async function generateDraftsForSourceInternal(
       );
       if (latestJob?.id !== jobId) {
         throw new Error('A newer deck preparation replaced this request.');
+      }
+
+      if (options?.onlyWhenEmpty) {
+        const activeBeforePublish = await txn.getFirstAsync<CountRow>(
+          `SELECT COUNT(*) AS count
+           FROM cards
+           JOIN notes ON notes.id = cards.note_id
+           WHERE notes.source_id = ? AND cards.deleted_at IS NULL`,
+          sourceId,
+        );
+        if (Number(activeBeforePublish?.count ?? 0) > 0) {
+          candidateIds.length = 0;
+          await txn.runAsync(
+            `UPDATE generation_jobs
+             SET status = 'superseded', summary = ?, published_card_count = 0, held_candidate_count = 0, updated_at = ?
+             WHERE id = ?`,
+            'Existing study cards were preserved; offline basic generation skipped.',
+            now,
+            jobId,
+          );
+          await txn.runAsync(`UPDATE sources SET status = 'ready', ingestion_error = NULL WHERE id = ?`, sourceId);
+          publishedCardCount = Number(activeBeforePublish?.count ?? 0);
+          abortedForExistingCards = true;
+          return;
+        }
       }
 
       await upsertSourceStudyGuide(txn, sourceId, studyGuide, now);
@@ -792,7 +972,7 @@ async function generateDraftsForSourceInternal(
         return;
       }
 
-      if (candidateIds.length && !expansion) {
+      if (candidateIds.length && !expansion && !options?.onlyWhenEmpty) {
         const selectedSegmentIds = [...new Set(selection.selected.map(({ candidate }) => candidate.segmentId))];
         await trashUntouchedAutoCardsForRegeneration(
           txn,
@@ -879,6 +1059,10 @@ async function generateDraftsForSourceInternal(
       }
     }
 
+    if (abortedForExistingCards) {
+      return { count: publishedCardCount, executed: false };
+    }
+
     if (!generatedDrafts.length) {
       logGenerationDiagnostics({
         requestId,
@@ -897,7 +1081,7 @@ async function generateDraftsForSourceInternal(
         durationMs: Date.now() - startedAtMs,
         selection: batchMetadata.selection,
       });
-      return 0;
+      return { count: 0, executed: true };
     }
 
   } catch (error) {
@@ -950,7 +1134,7 @@ async function generateDraftsForSourceInternal(
     selection: batchMetadata.selection,
   });
 
-  return publishedCardCount;
+  return { count: publishedCardCount, executed: true };
 }
 
 async function buildLocalBaselineBatch(
@@ -1252,8 +1436,9 @@ export function resumeQueuedGenerationJobs() {
 async function resumeQueuedGenerationJobsOnce() {
   const db = await getDatabase();
   const now = nowIso();
-  const queued = await db.getAllAsync<{ sourceId: string; purpose: GenerationStrategy }>(
-    `SELECT generation_jobs.source_id AS sourceId,
+  const queued = await db.getAllAsync<{ jobId: string; sourceId: string; purpose: GenerationStrategy }>(
+    `SELECT generation_jobs.id AS jobId,
+            generation_jobs.source_id AS sourceId,
             generation_jobs.purpose AS purpose
      FROM generation_jobs
      JOIN sources ON sources.id = generation_jobs.source_id
@@ -1278,14 +1463,14 @@ async function resumeQueuedGenerationJobsOnce() {
   let completed = 0;
   for (const item of queued) {
     try {
-      if (item.purpose === 'local-baseline') {
-        await generateDraftsForSource(item.sourceId);
-      } else if (item.purpose === 'smart-expansion') {
-        await runSourceGeneration(item.sourceId, 'smart-expansion');
-      } else {
-        await enhanceDraftsForSource(item.sourceId);
+      const outcome = await runSourceGenerationWithOutcome(
+        item.sourceId,
+        item.purpose,
+        { expectedQueuedJobId: item.jobId },
+      ).outcome;
+      if (outcome.executed) {
+        completed += 1;
       }
-      completed += 1;
     } catch {
       // generateDraftsForSource persists terminal state and safe learner copy.
     }
@@ -1995,7 +2180,7 @@ export function generateMoreCardsForSource(
     if (!readExpoPublicGatewayConfig()?.gatewayUrl) {
       throw new BarionAIError('configuration_error', 'Smart Generation gateway is not configured.');
     }
-    if (inFlightGeneration.has(sourceId)) {
+    if (sourceGenerationTail.has(sourceId)) {
       throw new Error('Wait for the current generation to finish before adding cards.');
     }
     const addedCount = await runSourceGeneration(sourceId, 'smart-expansion', { force: true });

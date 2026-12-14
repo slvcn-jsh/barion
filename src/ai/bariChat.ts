@@ -78,14 +78,16 @@ export async function sendBariChatMessageStream(
   }
 
   const abortController = new AbortController();
+  const deadlineMs = Date.now() + config.timeoutMs;
   const cancel = () => abortController.abort();
   options.signal?.addEventListener('abort', cancel, { once: true });
   if (options.signal?.aborted) cancel();
   const timeout = setTimeout(cancel, config.timeoutMs);
   let receivedDelta = false;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
-    const response = await postGatewayChatJson(
+    const response = await withChatAbort(() => postGatewayChatJson(
       `${config.gatewayUrl}/v1/bari/chat/stream`,
       config,
       payload,
@@ -93,32 +95,45 @@ export async function sendBariChatMessageStream(
       accessTokenProvider,
       abortController.signal,
       options.signal,
-    );
+    ), abortController.signal);
 
-    if (
-      response.status === 404
-      || response.status === 405
-      || response.status === 502
-      || response.status === 503
-      || response.status === 504
-    ) {
-      return await sendBariChatMessage(payload, options);
+    if (response.status === 404 || response.status === 405) {
+      // Only an unsupported route proves the streaming handler did not run AI.
+      void response.body?.cancel?.().catch(() => undefined);
+      if (Date.now() >= deadlineMs) cancel();
+      const jsonResponse = await withChatAbort(() => postGatewayChatJson(
+        `${config.gatewayUrl}/v1/bari/chat`,
+        config,
+        payload,
+        fetchImplementation,
+        accessTokenProvider,
+        abortController.signal,
+        options.signal,
+      ), abortController.signal);
+      if (!jsonResponse.ok) {
+        throw await withChatAbort(() => readGatewayFailure(jsonResponse, config.model), abortController.signal);
+      }
+      const data: unknown = await withChatAbort(() => jsonResponse.json(), abortController.signal);
+      return parseGatewayChatResponsePayload(data, config.model);
     }
     if (!response.ok) {
-      throw await readGatewayFailure(response, config.model);
+      throw await withChatAbort(() => readGatewayFailure(response, config.model), abortController.signal);
     }
 
     const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
-    const reader = response.body && typeof response.body.getReader === 'function'
+    if (contentType.includes('application/json')) {
+      const data: unknown = await withChatAbort(() => response.json(), abortController.signal);
+      return parseGatewayChatResponsePayload(data, config.model);
+    }
+    reader = contentType.includes('text/event-stream') && typeof response.body?.getReader === 'function'
       ? response.body.getReader()
       : null;
 
-    if (!contentType.includes('text/event-stream') || !reader) {
-      if (contentType.includes('application/json')) {
-        const data: unknown = await response.json();
-        return parseGatewayChatResponsePayload(data, config.model);
-      }
-      return await sendBariChatMessage(payload, options);
+    if (!reader) {
+      void response.body?.cancel?.().catch(() => undefined);
+      throw new BarionAIError('invalid_provider_response', 'Gateway did not return a readable chat response.', {
+        recoverable: false,
+      });
     }
 
     const decoder = new TextDecoder();
@@ -149,12 +164,17 @@ export async function sendBariChatMessageStream(
         accumulated += eventData.text;
         callbacks.onDelta?.(accumulated);
       } else if (eventName === 'error') {
+        if (eventData.partialStream === true) receivedDelta = true;
         const code = normalizeStreamErrorCode(eventData.code);
         const message = typeof eventData.message === 'string' ? eventData.message : 'Streaming chat failed.';
+        const retryAfterSeconds = Number.isFinite(eventData.retryAfterSeconds) && Number(eventData.retryAfterSeconds) >= 0
+          ? Number(eventData.retryAfterSeconds)
+          : undefined;
         throw new BarionAIError(code, message, {
-          recoverable: eventData.recoverable !== false,
+          recoverable: eventData.recoverable !== false && !receivedDelta,
           providerId: 'barion-gateway',
           modelId: config.model,
+          retryAfterSeconds,
         });
       } else if (eventName === 'done') {
         finalResult = parseGatewayChatResponsePayload(eventData, config.model);
@@ -162,7 +182,8 @@ export async function sendBariChatMessageStream(
     };
 
     while (true) {
-      const { value, done } = await reader.read();
+      const activeReader = reader;
+      const { value, done } = await withChatAbort(() => activeReader.read(), abortController.signal);
       if (value) {
         buffer += decoder.decode(value, { stream: !done });
         const normalized = buffer.replace(/\r\n/g, '\n');
@@ -170,8 +191,11 @@ export async function sendBariChatMessageStream(
         buffer = parts.pop() ?? '';
         for (const block of parts) {
           if (block.trim()) processBlock(block);
+          if (abortController.signal.aborted) throw new Error('Chat request aborted.');
+          if (finalResult) break;
         }
       }
+      if (finalResult) break;
       if (done) {
         if (buffer.trim()) processBlock(buffer);
         break;
@@ -188,30 +212,38 @@ export async function sendBariChatMessageStream(
     return finalResult;
   } catch (error) {
     if (options.signal?.aborted || (error instanceof BarionAIError && error.code === 'cancelled')) {
-      throw error instanceof BarionAIError ? error : new BarionAIError('cancelled', 'Chat cancelled.');
-    }
-    const isNonTransientAuthOrQuota = error instanceof BarionAIError && (
-      error.code === 'cloud_disabled'
-      || error.code === 'authentication_error'
-      || error.code === 'rate_limited'
-      || error.code === 'quota_exhausted'
-      || error.code === 'billing_required'
-      || error.code === 'safety_refusal'
-    );
-    if (!receivedDelta && !abortController.signal.aborted && !isNonTransientAuthOrQuota) {
-      return await sendBariChatMessage(payload, options);
+      throw new BarionAIError('cancelled', 'Chat cancelled.');
     }
     const normalizedError = error instanceof BarionAIError
       ? error
       : abortController.signal.aborted
-        ? new BarionAIError('timeout_error', 'Bari chat request timed out.', { recoverable: true, providerId: 'barion-gateway', modelId: config.model })
-        : new BarionAIError('network_error', 'Unable to reach Bari AI gateway.', { recoverable: true, providerId: 'barion-gateway', modelId: config.model });
+        ? new BarionAIError('timeout_error', 'Bari chat request timed out.', { recoverable: !receivedDelta, providerId: 'barion-gateway', modelId: config.model })
+        : new BarionAIError('network_error', 'Unable to reach Bari AI gateway.', { recoverable: !receivedDelta, providerId: 'barion-gateway', modelId: config.model });
     if (!allowFallback) throw normalizedError;
-    return generateLocalBariFallback(payload, normalizedError);
+    return generateLocalBariFallback(payload, normalizedError, { partialStream: receivedDelta });
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener('abort', cancel);
+    abortController.abort();
+    // Do not let a stalled underlying cancel promise extend the user deadline.
+    try {
+      void reader?.cancel?.().catch(() => undefined);
+    } finally {
+      reader?.releaseLock?.();
+    }
   }
+}
+
+async function withChatAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw new Error('Chat request aborted.');
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Chat request aborted.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve().then(() => {
+      if (signal.aborted) throw new Error('Chat request aborted.');
+      return operation();
+    }).then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 async function postGatewayChatJson(
@@ -244,6 +276,8 @@ async function postGatewayChatJson(
   const configuredToken = config.accessToken?.trim() || null;
   let accessToken = configuredToken || (accessTokenProvider ? await accessTokenProvider(false) : null);
 
+  if (outerSignal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+  if (requestSignal.aborted) throw new Error('Chat request aborted.');
   let response = await fetchImplementation(url, {
     method: 'POST',
     headers: {
@@ -255,8 +289,11 @@ async function postGatewayChatJson(
   });
 
   if (response.status === 401 && accessTokenProvider && !configuredToken) {
+    void response.body?.cancel?.().catch(() => undefined);
     accessToken = await accessTokenProvider(true);
     await requireCloudTransmission();
+    if (outerSignal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+    if (requestSignal.aborted) throw new Error('Chat request aborted.');
     response = await fetchImplementation(url, {
       method: 'POST',
       headers: {
@@ -274,14 +311,24 @@ const STREAM_ERROR_CODES: Record<string, AIErrorCode> = {
   cancelled: 'cancelled',
   cloud_disabled: 'cloud_disabled',
   quota_exhausted: 'quota_exhausted',
+  provider_quota_exhausted: 'quota_exhausted',
   billing_required: 'billing_required',
+  provider_billing_required: 'billing_required',
   output_truncated: 'output_truncated',
+  provider_output_truncated: 'output_truncated',
   safety_refusal: 'safety_refusal',
+  provider_safety_refusal: 'safety_refusal',
   configuration_error: 'configuration_error',
+  model_not_allowed: 'configuration_error',
+  invalid_request: 'configuration_error',
+  provider_rejected_request: 'configuration_error',
   network_error: 'network_error',
   timeout_error: 'timeout_error',
+  provider_timeout: 'timeout_error',
   authentication_error: 'authentication_error',
+  provider_authentication_error: 'authentication_error',
   rate_limited: 'rate_limited',
+  provider_rate_limited: 'rate_limited',
   request_too_large: 'request_too_large',
   model_unavailable: 'model_unavailable',
   provider_unavailable: 'provider_unavailable',
@@ -398,6 +445,8 @@ async function requestGatewayChat(
         ) {
           await response.body?.cancel?.().catch(() => undefined);
           await sleepWithSignal(retryDelayMs, abortController.signal);
+          if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+          if (abortController.signal.aborted) break;
           continue;
         }
 
@@ -415,6 +464,8 @@ async function requestGatewayChat(
           && !abortController.signal.aborted
         ) {
           await sleepWithSignal(retryDelayMs, abortController.signal);
+          if (signal?.aborted) throw new BarionAIError('cancelled', 'Chat cancelled.');
+          if (abortController.signal.aborted) break;
           continue;
         }
         throw innerError;
@@ -574,16 +625,25 @@ function extractBestCompleteSentences(text: string, queryTokens: string[], maxCh
   return chosen.join(' ');
 }
 
-function buildFallbackWarnings(baseWarnings: string[], error?: unknown): string[] {
-  if (error instanceof BarionAIError) {
-    return [...baseWarnings, `fallback_reason:${error.code}`];
+function buildFallbackWarnings(
+  baseWarnings: string[],
+  error?: unknown,
+  options?: { partialStream?: boolean },
+): string[] {
+  const next = [...baseWarnings];
+  if (options?.partialStream) {
+    next.push('offline_fallback_partial_stream');
   }
-  return baseWarnings;
+  if (error instanceof BarionAIError) {
+    next.push(`fallback_reason:${error.code}`);
+  }
+  return next;
 }
 
 export function generateLocalBariFallback(
   payload: BariChatRequestPayload,
   error?: unknown,
+  options?: { partialStream?: boolean },
 ): BariChatResponsePayload {
   const evidence = payload.evidence ?? [];
   let queryTokens = tokenizeChatText(payload.message);
@@ -604,7 +664,7 @@ export function generateLocalBariFallback(
       citations: [],
       evidence: [],
       actions: [],
-      warnings: buildFallbackWarnings(['offline_fallback_no_evidence'], error),
+      warnings: buildFallbackWarnings(['offline_fallback_no_evidence'], error, options),
       generation: {
         provider: 'local-fallback',
         model: 'deterministic-retrieval',
@@ -638,7 +698,7 @@ export function generateLocalBariFallback(
       citations: [{ segmentId: primary.segmentId, locator: primary.locator, sectionPath: primary.sectionPath, text: excerpt }],
       evidence: [primary],
       actions: [],
-      warnings: buildFallbackWarnings(['offline_fallback_low_match'], error),
+      warnings: buildFallbackWarnings(['offline_fallback_low_match'], error, options),
       generation: {
         provider: 'local-fallback',
         model: 'deterministic-retrieval',
@@ -672,7 +732,7 @@ export function generateLocalBariFallback(
     citations,
     evidence: matchedSegments,
     actions: [],
-    warnings: buildFallbackWarnings([], error),
+    warnings: buildFallbackWarnings([], error, options),
     generation: {
       provider: 'local-fallback',
       model: 'deterministic-retrieval',

@@ -160,9 +160,9 @@ export default function SignInScreen() {
             </Text>
             <Text style={styles.body}>
               {mode === 'signin'
-                ? 'Sign in for authenticated cloud AI when the service is configured. Study data stays on this device.'
+                ? 'Sign in for authenticated cloud AI and optional opt-in cloud sync when configured. Signing in does not automatically enable synchronization; your local library stays on this device.'
                 : mode === 'signup'
-                ? 'Create an account for configured cloud services. Cross-device library sync is not available.'
+                ? 'Create an account for authenticated cloud AI and optional opt-in cross-device sync (off by default in Privacy and data). Signing in does not automatically enable synchronization; your local library stays on this device.'
                 : 'Enter your email and we will send a password reset link.'}
             </Text>
           </View>
@@ -182,7 +182,7 @@ export default function SignInScreen() {
                   else passwordRef.current?.focus();
                 }}
                 placeholder="you@example.com"
-                placeholderTextColor={colors.slate}
+                placeholderTextColor={colors.muted}
                 returnKeyType={mode === 'forgot_password' ? 'go' : 'next'}
                 style={styles.input}
                 value={email}
@@ -209,7 +209,7 @@ export default function SignInScreen() {
                     else void handleSubmit();
                   }}
                   placeholder="••••••••"
-                  placeholderTextColor={colors.slate}
+                  placeholderTextColor={colors.muted}
                   ref={passwordRef}
                   returnKeyType={mode === 'signup' ? 'next' : 'go'}
                   secureTextEntry
@@ -229,7 +229,7 @@ export default function SignInScreen() {
                   onChangeText={setConfirmPassword}
                   onSubmitEditing={handleSubmit}
                   placeholder="••••••••"
-                  placeholderTextColor={colors.slate}
+                  placeholderTextColor={colors.muted}
                   ref={confirmPasswordRef}
                   returnKeyType="go"
                   secureTextEntry
@@ -282,7 +282,7 @@ export default function SignInScreen() {
           )}
 
           <Text style={styles.hint}>
-            Local study and source-extracted cards work offline. Gemini generation requires a configured online gateway. Signing in does not sync your library.
+            Local study and source-extracted cards work offline. Gemini generation requires a configured online gateway. Signing in does not automatically enable cloud sync; cross-device sync stays off until you enable it in Privacy and data.
           </Text>
         </View>
       </ScrollView>
@@ -354,7 +354,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   hint: {
-    color: colors.slate,
+    color: colors.muted,
     fontFamily: fonts.regular,
     fontSize: 11,
     lineHeight: 16,

@@ -201,6 +201,37 @@ test.describe('local-first card generation', () => {
     }));
     expect(runtimeErrors).toEqual([]);
   });
+
+  test('generates offline basic cards via explicit opt-in after Cloud AI fails with zero cards', async ({ page }) => {
+    const runtimeErrors = collectRuntimeErrors(page);
+    await page.route(gatewayCardGenerationURL, async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'provider_unavailable', recoverable: true } }),
+      });
+    });
+
+    await enableCloudAi(page);
+    await importSource(page, 'ai-fallback-offline-optin.txt', sourceText, /AI GENERATION QUEUED|Automatic retry scheduled/);
+
+    await expect(page.getByText('AI GENERATION QUEUED', { exact: true })).toBeVisible();
+    await expect(page.getByText('0 study cards in this set')).toBeVisible();
+
+    const offlineButton = page.getByRole('button', { name: 'Generate offline basic cards' });
+    await expect(offlineButton).toBeVisible();
+    await offlineButton.click({ force: true });
+
+    await expect(page.getByText('READY TO REVIEW', { exact: true })).toBeVisible();
+    const createdCount = await sourceCardCount(page);
+    expect(createdCount).toBeGreaterThan(0);
+    await expect(page.getByRole('button', { name: 'Generate offline basic cards' })).toHaveCount(0);
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('READY TO REVIEW', { exact: true })).toBeVisible();
+    expect(await sourceCardCount(page)).toBe(createdCount);
+    expect(runtimeErrors).toEqual([]);
+  });
 });
 
 function collectRuntimeErrors(page) {

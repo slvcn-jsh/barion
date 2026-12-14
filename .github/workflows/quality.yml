@@ -45,6 +45,7 @@ jobs:
       - run: npm ci
       - run: python -m pytest services/card_evaluation/tests services/card_benchmark/tests services/ai_gateway/tests services/ingestion_api/tests -q
       - run: python -m services.card_benchmark.pilot_adjudication services/card_benchmark/fixtures/pilot_adjudication_sample_a.json --secondary services/card_benchmark/fixtures/pilot_adjudication_sample_b.json --out tmp/quality/pilot-adjudication.json --markdown-out tmp/quality/pilot-adjudication.md
+      - run: npx playwright install --with-deps chromium
       - run: npm run test:scripts
       - name: Verify canonical showcase package
         env:
