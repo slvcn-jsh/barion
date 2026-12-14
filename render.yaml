@@ -5,6 +5,12 @@ services:
     dockerfilePath: ./services/ai_gateway/Dockerfile
     dockerContext: .
     healthCheckPath: /v1/health
+    # This Blueprint does not synchronize the separately dashboard-managed live service.
+    # srv-dc7sgu95efls739jr17g auto-deploys commits to master (read-only check 2026-12-14).
+    # Future owner-authorized rollout: first set chat timeout=25, attempts=2, retry max=5
+    # with secondary unset; verify the old build. Deploy corrected code, then save all
+    # chat timing values + secondary model together. Never add secondary at 35/2/8:
+    # that requires 148s > 115s and fails startup. See M1C_FINAL_INTEGRATION_CORRECTIONS.md.
     autoDeploy: false
     envVars:
       - key: BARION_ENV
@@ -23,6 +29,8 @@ services:
         value: gemini-3.8-flash
       - key: BARI_CHAT_FALLBACK_MODEL
         value: gemini-3.5-flash-lite
+      - key: BARI_CHAT_SECONDARY_FALLBACK_MODEL
+        value: gemini-2.5-flash
       - key: BARION_AI_PROVIDER_TIMEOUT_SECONDS
         value: "35"
       - key: BARION_AI_PROVIDER_MAX_ATTEMPTS
@@ -30,11 +38,11 @@ services:
       - key: BARION_AI_PROVIDER_RETRY_MAX_DELAY_SECONDS
         value: "8"
       - key: BARI_CHAT_PROVIDER_TIMEOUT_SECONDS
-        value: "35"
+        value: "25"
       - key: BARI_CHAT_PROVIDER_MAX_ATTEMPTS
         value: "2"
       - key: BARI_CHAT_PROVIDER_RETRY_MAX_DELAY_SECONDS
-        value: "8"
+        value: "5"
       - key: BARION_AI_JWT_AUDIENCE
         value: authenticated
       - key: BARION_AI_MAX_ACCESS_TOKEN_LIFETIME_SECONDS

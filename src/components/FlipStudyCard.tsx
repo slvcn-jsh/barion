@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { formatCardTypeLabel, formatClozeFront, isClozePrompt, parseClozeBackParts } from '@/cards/cloze';
@@ -7,7 +7,7 @@ import type { EvidenceDisplay, ReviewStyle, StudyCard } from '@/domain/types';
 import { useReducedMotion } from '@/hooks/useScreenActivity';
 import { SourceProvenance } from '@/components/SourceProvenance';
 import { StructuredAnswer } from '@/components/StructuredAnswer';
-import { colors, fonts, radii } from '@/theme/colors';
+import { colors, fonts, radii, shadows, webFocusOutline } from '@/theme/colors';
 
 type Props = {
   card: StudyCard;
@@ -43,6 +43,10 @@ export function FlipStudyCard({
   const typeLabel = formatCardTypeLabel(card.cardType);
   const reducedMotion = useReducedMotion();
   const flip = useRef(new Animated.Value(revealed ? 1 : 0)).current;
+  const [flipFocused, setFlipFocused] = useState(false);
+  const [flipHovered, setFlipHovered] = useState(false);
+  const [focusedFeedback, setFocusedFeedback] = useState<'helpful' | 'unclear' | null>(null);
+  const [hoveredFeedback, setHoveredFeedback] = useState<'helpful' | 'unclear' | null>(null);
 
   useEffect(() => {
     if (reducedMotion) { flip.stopAnimation(); flip.setValue(revealed ? 1 : 0); return; }
@@ -90,8 +94,17 @@ export function FlipStudyCard({
         >
             <Pressable
               {...getStudyCardRevealAccessibility(card.prompt, revealed)}
+              onBlur={() => setFlipFocused(false)}
+              onFocus={() => setFlipFocused(true)}
+              onHoverIn={() => setFlipHovered(true)}
+              onHoverOut={() => setFlipHovered(false)}
               onPress={onFlip}
-              style={styles.cardInnerPressable}
+              style={({ pressed }) => [
+                styles.cardInnerPressable,
+                flipHovered && !pressed && styles.cardPressableHovered,
+                flipFocused && styles.cardPressableFocused,
+                pressed && styles.cardPressablePressed,
+              ]}
             >
             <View style={styles.faceHeader}>
               <View style={styles.deckChip}>
@@ -178,13 +191,23 @@ export function FlipStudyCard({
                       accessibilityLabel="Rate card helpful"
                       accessibilityRole="button"
                       accessibilityState={{ selected: qualityFeedback === 'helpful' }}
+                      onBlur={() => setFocusedFeedback((prev) => (prev === 'helpful' ? null : prev))}
+                      onFocus={() => setFocusedFeedback('helpful')}
+                      onHoverIn={() => setHoveredFeedback('helpful')}
+                      onHoverOut={() => setHoveredFeedback((prev) => (prev === 'helpful' ? null : prev))}
                       onPress={() => onQualityFeedback('helpful')}
-                      style={[styles.feedbackChip, qualityFeedback === 'helpful' && styles.feedbackChipActive]}
+                      style={({ pressed }) => [
+                        styles.feedbackChip,
+                        qualityFeedback === 'helpful' && styles.feedbackChipActive,
+                        hoveredFeedback === 'helpful' && !pressed && styles.feedbackChipHovered,
+                        focusedFeedback === 'helpful' && styles.feedbackChipFocused,
+                        pressed && styles.feedbackChipPressed,
+                      ]}
                     >
                       <Ionicons
                         name="thumbs-up-outline"
                         size={13}
-                        color={qualityFeedback === 'helpful' ? colors.tealDark : colors.slate}
+                        color={qualityFeedback === 'helpful' ? colors.tealDark : colors.inkSoft}
                       />
                       <Text style={[styles.feedbackChipText, qualityFeedback === 'helpful' && styles.feedbackChipTextActive]}>
                         Helpful
@@ -194,13 +217,23 @@ export function FlipStudyCard({
                       accessibilityLabel="Rate card unclear"
                       accessibilityRole="button"
                       accessibilityState={{ selected: qualityFeedback === 'unclear' }}
+                      onBlur={() => setFocusedFeedback((prev) => (prev === 'unclear' ? null : prev))}
+                      onFocus={() => setFocusedFeedback('unclear')}
+                      onHoverIn={() => setHoveredFeedback('unclear')}
+                      onHoverOut={() => setHoveredFeedback((prev) => (prev === 'unclear' ? null : prev))}
                       onPress={() => onQualityFeedback('unclear')}
-                      style={[styles.feedbackChip, qualityFeedback === 'unclear' && styles.feedbackChipWarn]}
+                      style={({ pressed }) => [
+                        styles.feedbackChip,
+                        qualityFeedback === 'unclear' && styles.feedbackChipWarn,
+                        hoveredFeedback === 'unclear' && !pressed && styles.feedbackChipHovered,
+                        focusedFeedback === 'unclear' && styles.feedbackChipFocused,
+                        pressed && styles.feedbackChipPressed,
+                      ]}
                     >
                       <Ionicons
                         name="thumbs-down-outline"
                         size={13}
-                        color={qualityFeedback === 'unclear' ? colors.coral : colors.slate}
+                        color={qualityFeedback === 'unclear' ? colors.red : colors.inkSoft}
                       />
                       <Text style={[styles.feedbackChipText, qualityFeedback === 'unclear' && styles.feedbackChipTextWarn]}>
                         Unclear
@@ -233,21 +266,22 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   cardInnerPressable: {
+    borderRadius: radii.sm,
     flex: 1,
     justifyContent: 'space-between',
   },
-  cardShadow:
-    Platform.OS === 'web'
-      ? {
-          boxShadow: '0 10px 20px rgba(31, 41, 55, 0.08)',
-        }
-      : {
-          elevation: 3,
-          shadowColor: '#000',
-          shadowOffset: { height: 10, width: 0 },
-          shadowOpacity: 0.08,
-          shadowRadius: 20,
-        },
+  cardPressableFocused: {
+    borderColor: colors.blueDark,
+    borderWidth: 2,
+    ...webFocusOutline,
+  },
+  cardPressableHovered: {
+    opacity: 0.96,
+  },
+  cardPressablePressed: {
+    opacity: 0.82,
+  },
+  cardShadow: shadows.md,
   centerContent: {
     alignItems: 'center',
     flex: 1,
@@ -327,6 +361,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     flexDirection: 'row',
     gap: 5,
+    justifyContent: 'center',
     minHeight: 44,
     minWidth: 44,
     paddingHorizontal: 10,
@@ -336,8 +371,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceTeal,
     borderColor: colors.teal,
   },
+  feedbackChipFocused: {
+    borderColor: colors.blueDark,
+    borderWidth: 2,
+    ...webFocusOutline,
+  },
+  feedbackChipHovered: {
+    backgroundColor: colors.surfaceMuted,
+  },
+  feedbackChipPressed: {
+    opacity: 0.82,
+  },
   feedbackChipText: {
-    color: colors.slate,
+    color: colors.inkSoft,
     fontFamily: fonts.semibold,
     fontSize: 11,
   },
@@ -345,11 +391,11 @@ const styles = StyleSheet.create({
     color: colors.tealDark,
   },
   feedbackChipTextWarn: {
-    color: colors.coral,
+    color: colors.red,
   },
   feedbackChipWarn: {
-    backgroundColor: '#fef2f2',
-    borderColor: colors.coral,
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.red,
   },
   feedbackLabel: {
     color: colors.muted,
@@ -396,7 +442,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   typePillText: {
-    color: colors.slate,
+    color: colors.inkSoft,
     fontFamily: fonts.bold,
     fontSize: 11,
   },

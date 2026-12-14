@@ -1,3 +1,5 @@
+import { Platform, type ViewStyle } from 'react-native';
+
 export const colors = {
   canvas: '#f6f9fd',
   surface: '#ffffff',
@@ -19,6 +21,11 @@ export const colors = {
   indigo: '#3157c8',
   red: '#c43d4b',
   warningSurface: '#fff7e8',
+  warningBorder: '#efd59f',
+  warningText: '#854d0e',
+  successSurface: '#eaf8f2',
+  successBorder: '#b9e2d4',
+  tealBorder: '#b8e7df',
   dangerSurface: '#fff0f1',
 };
 
@@ -27,6 +34,23 @@ export const radii = {
   md: 16,
   lg: 24,
   pill: 999,
+};
+
+export const webFocusOutline: ViewStyle =
+  Platform.OS === 'web'
+    ? ({ outlineColor: colors.blueDark, outlineOffset: 2, outlineStyle: 'solid', outlineWidth: 2 } as ViewStyle)
+    : {};
+
+export const shadows: Record<'sm' | 'md' | 'lg', ViewStyle> = {
+  sm: Platform.OS === 'web'
+    ? ({ boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)' } as ViewStyle)
+    : { elevation: 1, shadowColor: '#000', shadowOffset: { height: 1, width: 0 }, shadowOpacity: 0.05, shadowRadius: 2 },
+  md: Platform.OS === 'web'
+    ? ({ boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)' } as ViewStyle)
+    : { elevation: 3, shadowColor: '#000', shadowOffset: { height: 4, width: 0 }, shadowOpacity: 0.1, shadowRadius: 6 },
+  lg: Platform.OS === 'web'
+    ? ({ boxShadow: '0 10px 15px rgba(0, 0, 0, 0.15)' } as ViewStyle)
+    : { elevation: 6, shadowColor: '#000', shadowOffset: { height: 10, width: 0 }, shadowOpacity: 0.15, shadowRadius: 15 },
 };
 
 export const fonts = {

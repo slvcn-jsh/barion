@@ -11,6 +11,7 @@ from .policies import (
     CARD_GENERATION_POLICY,
     DEFAULT_GENERATION_MODEL,
     EffectiveTaskPolicy,
+    provider_attempt_limits,
     resolve_task_policy,
 )
 
@@ -37,10 +38,12 @@ class GatewaySettings:
     max_request_bytes: int
     max_input_characters: int
     fallback_generation_model: str | None = None
+    secondary_fallback_generation_model: str | None = None
     embedding_provider: str = "gemini"
     embedding_model: str = "gemini-embedding-001"
     chat_model: str | None = None
     fallback_chat_model: str | None = None
+    secondary_fallback_chat_model: str | None = None
     chat_provider_timeout_seconds: float | None = None
     chat_provider_max_attempts: int | None = None
     chat_provider_retry_base_delay_seconds: float | None = None
@@ -57,6 +60,7 @@ class GatewaySettings:
             provider=self.generation_provider,
             model_id=self.generation_model,
             fallback_model_id=self.fallback_generation_model,
+            secondary_fallback_model_id=self.secondary_fallback_generation_model,
             timeout_seconds=self.provider_timeout_seconds,
             max_attempts=self.provider_max_attempts,
             retry_base_delay_seconds=self.provider_retry_base_delay_seconds,
@@ -73,6 +77,11 @@ class GatewaySettings:
                 self.fallback_chat_model
                 if self.fallback_chat_model is not None
                 else self.fallback_generation_model
+            ),
+            secondary_fallback_model_id=(
+                self.secondary_fallback_chat_model
+                if self.secondary_fallback_chat_model is not None
+                else self.secondary_fallback_generation_model
             ),
             timeout_seconds=self.chat_provider_timeout_seconds or self.provider_timeout_seconds,
             max_attempts=self.chat_provider_max_attempts or self.provider_max_attempts,
@@ -125,6 +134,23 @@ class GatewaySettings:
                 "FALLBACK_GENERATION_MODEL must not exceed 200 characters.",
                 503,
             )
+        secondary_fallback_model = os.getenv("SECONDARY_FALLBACK_GENERATION_MODEL", "").strip() or None
+        if secondary_fallback_model and (
+            len(secondary_fallback_model) > 200
+            or any(ch.isspace() for ch in secondary_fallback_model)
+            or "://" in secondary_fallback_model
+        ):
+            raise GatewayError(
+                "configuration_error",
+                "SECONDARY_FALLBACK_GENERATION_MODEL must be a valid model identifier within 200 characters.",
+                503,
+            )
+        if secondary_fallback_model and secondary_fallback_model in {model, fallback_model}:
+            raise GatewayError(
+                "configuration_error",
+                "SECONDARY_FALLBACK_GENERATION_MODEL must differ from PRIMARY_GENERATION_MODEL and FALLBACK_GENERATION_MODEL.",
+                503,
+            )
         chat_model = os.getenv("BARI_CHAT_MODEL", model).strip() or model
         fallback_chat_model = os.getenv(
             "BARI_CHAT_FALLBACK_MODEL",
@@ -136,8 +162,25 @@ class GatewaySettings:
                 "BARI_CHAT_FALLBACK_MODEL must differ from BARI_CHAT_MODEL.",
                 503,
             )
-        if len(chat_model) > 200 or (fallback_chat_model and len(fallback_chat_model) > 200):
+        secondary_fallback_chat_model = os.getenv(
+            "BARI_CHAT_SECONDARY_FALLBACK_MODEL",
+            secondary_fallback_model or "",
+        ).strip() or None
+        if len(chat_model) > 200 or (fallback_chat_model and len(fallback_chat_model) > 200) or (
+            secondary_fallback_chat_model
+            and (
+                len(secondary_fallback_chat_model) > 200
+                or any(ch.isspace() for ch in secondary_fallback_chat_model)
+                or "://" in secondary_fallback_chat_model
+            )
+        ):
             raise GatewayError("configuration_error", "Bari Chat model IDs must not exceed 200 characters.", 503)
+        if secondary_fallback_chat_model and secondary_fallback_chat_model in {chat_model, fallback_chat_model}:
+            raise GatewayError(
+                "configuration_error",
+                "BARI_CHAT_SECONDARY_FALLBACK_MODEL must differ from BARI_CHAT_MODEL and BARI_CHAT_FALLBACK_MODEL.",
+                503,
+            )
 
         embedding_provider = os.getenv("PRIMARY_EMBEDDING_PROVIDER", "gemini").strip().lower()
         embedding_model = os.getenv("PRIMARY_EMBEDDING_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001"
@@ -194,22 +237,8 @@ class GatewaySettings:
                 "BARI_CHAT_PROVIDER_RETRY_BASE_DELAY_SECONDS must not exceed BARI_CHAT_PROVIDER_RETRY_MAX_DELAY_SECONDS.",
                 503,
             )
-        _validate_deadline(
-            "Provider",
-            provider_timeout_seconds,
-            provider_max_attempts,
-            retry_max_delay_seconds,
-            fallback_model,
-        )
-        _validate_deadline(
-            "Bari Chat provider",
-            chat_timeout_seconds,
-            chat_max_attempts,
-            chat_retry_max_delay_seconds,
-            fallback_chat_model,
-        )
         issuer = f"{supabase_url}/auth/v1" if supabase_url else None
-        return cls(
+        settings = cls(
             auth_mode=auth_mode,
             auth_token=auth_token,
             supabase_issuer=issuer,
@@ -222,10 +251,12 @@ class GatewaySettings:
             generation_provider=provider,
             generation_model=model,
             fallback_generation_model=fallback_model,
+            secondary_fallback_generation_model=secondary_fallback_model,
             embedding_provider=embedding_provider,
             embedding_model=embedding_model,
             chat_model=chat_model,
             fallback_chat_model=fallback_chat_model,
+            secondary_fallback_chat_model=secondary_fallback_chat_model,
             chat_provider_timeout_seconds=chat_timeout_seconds,
             chat_provider_max_attempts=chat_max_attempts,
             chat_provider_retry_base_delay_seconds=chat_retry_base_delay_seconds,
@@ -242,6 +273,20 @@ class GatewaySettings:
             rate_limit_window_seconds=_bounded_int("BARION_AI_RATE_LIMIT_WINDOW_SECONDS", 60, 10, 3600),
             daily_request_limit=_bounded_int("BARION_AI_DAILY_REQUEST_LIMIT", 200, 1, 10_000),
         )
+        # Validate the resolved policies consumed by the factory, including inherited
+        # fallbacks when chat-specific environment variables are blank or absent.
+        for label, policy in (
+            ("Provider", settings.card_generation_policy),
+            ("Bari Chat provider", settings.bari_chat_policy),
+        ):
+            _validate_deadline(
+                label,
+                policy.timeout_seconds,
+                policy.max_attempts,
+                policy.retry_max_delay_seconds,
+                policy.fallback_model_ids,
+            )
+        return settings
 
 
 def _validate_deadline(
@@ -249,17 +294,20 @@ def _validate_deadline(
     timeout_seconds: float,
     max_attempts: int,
     retry_max_delay_seconds: float,
-    fallback_model: str | None,
+    fallback_models: str | tuple[str, ...] | None,
 ) -> None:
-    maximum_seconds = (
-        timeout_seconds * max_attempts
-        + retry_max_delay_seconds * max(0, max_attempts - 1)
-        + (timeout_seconds if fallback_model else 0)
+    if isinstance(fallback_models, str):
+        fallback_count = 1 if fallback_models else 0
+    else:
+        fallback_count = len(fallback_models or ())
+    maximum_seconds = sum(
+        timeout_seconds * attempts + retry_max_delay_seconds * (attempts - 1)
+        for attempts in provider_attempt_limits(max_attempts, fallback_count)
     )
     if maximum_seconds > MAX_CLIENT_GENERATION_DEADLINE_SECONDS - GATEWAY_COMPLETION_MARGIN_SECONDS:
         raise GatewayError(
             "configuration_error",
-            f"{label} timeout and retry settings must finish within the 120-second client generation deadline.",
+            f"{label} timeout and retry settings must fit 115 seconds of the 120-second client generation deadline.",
             503,
         )
 

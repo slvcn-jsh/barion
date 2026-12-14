@@ -11,6 +11,7 @@ import {
   generateDraftsForSource,
   generateLocalFirstStudySetForSource,
   generateMoreCardsForSource,
+  generateOfflineBasicCardsFallbackForSource,
   queueSmartEnhancementForSource,
   resumeQueuedGenerationJobs,
 } from '@/storage/repositories/generationRepository';
@@ -116,7 +117,17 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
     jobRequestId: null as string | null,
     jobStatus: null as string | null,
     latestJobId: null as string | null,
-    queuedJobs: [] as { sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' | 'smart-expansion' }[],
+    queuedJobs: [] as { jobId: string; sourceId: string; purpose: 'local-baseline' | 'smart-enhancement' | 'smart-expansion' }[],
+    jobs: new Map<string, {
+      id: string;
+      status: string;
+      purpose: string;
+      generationKey: string | null;
+      requestId: string | null;
+      attemptCount: number;
+      nextAttemptAt?: string | null;
+      candidateCheckpointJson: string | null;
+    }>(),
     remoteCandidateCount: 0,
     sourceStatus: 'ready',
     sourceError: null as string | null,
@@ -161,6 +172,23 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
       if (sql.includes("status IN ('running', 'publishing')")) {
         return state.jobStatus === 'running' || state.jobStatus === 'publishing'
           ? { id: state.latestJobId, generationKey: state.jobGenerationKey }
+          : null;
+      }
+      if (sql.includes('WHERE id = ? AND source_id = ?')) {
+        const id = String(params[0]);
+        const tracked = state.jobs.get(id);
+        if (tracked) return { nextAttemptAt: null, ...tracked };
+        return state.latestJobId === id
+          ? {
+              id: state.latestJobId,
+              status: state.jobStatus,
+              purpose: state.jobPurpose,
+              generationKey: state.jobGenerationKey,
+              requestId: state.jobRequestId,
+              attemptCount: state.jobAttemptCount,
+              nextAttemptAt: null,
+              candidateCheckpointJson: state.candidateCheckpointJson,
+            }
           : null;
       }
       if (sql.includes('WHERE generation_key = ?')) {
@@ -241,6 +269,8 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
         state.candidateCheckpointJson = null;
       } else if (sql.includes("SET status = 'queued'")) {
         state.jobStatus = 'queued';
+      } else if (sql.includes("SET status = 'superseded'")) {
+        state.jobStatus = 'superseded';
       } else if (sql.includes('INSERT INTO generated_candidates')) {
         state.candidateInsertAttempts += 1;
         if (candidatePersistenceFailures > 0) {
@@ -280,6 +310,9 @@ function createFakeDatabase(sourceCardCount = 0, candidatePersistenceFailures = 
       } else if (sql.includes('UPDATE sources') && sql.includes('SET status = ?')) {
         state.sourceStatus = String(params[0]);
         state.sourceError = params[1] === null ? null : String(params[1]);
+      } else if (sql.includes("UPDATE sources SET status = 'ready'")) {
+        state.sourceStatus = 'ready';
+        state.sourceError = null;
       } else if (sql.includes("SET status = 'waiting-for-generation'")) {
         state.sourceStatus = 'waiting-for-generation';
         state.sourceError = null;
@@ -797,7 +830,7 @@ describe('local-first generation repository', () => {
     state.jobGenerationKey = 'source-1:source-sha:local-baseline:extractive-rules:extractive-v1';
     state.jobRequestId = 'generation-request-local';
     state.jobAttemptCount = 1;
-    state.queuedJobs = [{ sourceId: 'source-1', purpose: 'local-baseline' }];
+    state.queuedJobs = [{ jobId: 'job-local-queued', sourceId: 'source-1', purpose: 'local-baseline' }];
     mockGetDatabase.mockResolvedValue(db);
     mockGenerateLocalBaselineCards.mockResolvedValue({
       candidates: [localCandidate],
@@ -840,6 +873,369 @@ describe('local-first generation repository', () => {
     expect(mockRunBatchedGeneration).toHaveBeenCalledTimes(1);
     expect(state.activeCardCount).toBe(1);
     expect(state.sourceStatus).toBe('ready');
+  });
+
+  it('generates offline basic cards when Cloud AI failed or queued with zero cards', async () => {
+    const { db, state } = createFakeDatabase(0);
+    state.latestJobId = 'job-remote-queued';
+    state.jobStatus = 'queued';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
+    state.jobRequestId = 'remote-queued-request';
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockGenerateLocalBaselineCards.mockResolvedValue({
+      candidates: [localCandidate],
+      provenance: {
+        requestId: 'generation-request-offline-basic',
+        generationMode: 'LOCAL_BASELINE',
+        fallbackUsed: false,
+        providerId: 'local-extractive',
+        modelId: 'barion-extractive-rules',
+        promptId: 'extractive-rules',
+        promptVersion: 'extractive-v1',
+        generatedAt: '2026-09-28T00:00:00.000Z',
+        remoteCandidateCount: 0,
+        durationMs: 1,
+      },
+    });
+
+    const published = await generateOfflineBasicCardsFallbackForSource('source-1');
+
+    expect(published).toBe(1);
+    expect(mockGenerateLocalBaselineCards).toHaveBeenCalledTimes(1);
+    expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
+    expect(state.activeCardCount).toBe(1);
+    expect(state.jobStatus).toBe('completed');
+    expect(state.sourceStatus).toBe('ready');
+  });
+
+  it('coalesces concurrent offline basic fallback taps and no-ops once cards exist', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    mockGenerateLocalBaselineCards.mockResolvedValue({
+      candidates: [localCandidate],
+      provenance: {
+        requestId: 'generation-request-offline-basic',
+        generationMode: 'LOCAL_BASELINE',
+        fallbackUsed: false,
+        providerId: 'local-extractive',
+        modelId: 'barion-extractive-rules',
+        promptId: 'extractive-rules',
+        promptVersion: 'extractive-v1',
+        generatedAt: '2026-09-28T00:00:00.000Z',
+        remoteCandidateCount: 0,
+        durationMs: 1,
+      },
+    });
+
+    const first = generateOfflineBasicCardsFallbackForSource('source-1');
+    const second = generateOfflineBasicCardsFallbackForSource('source-1');
+    expect(first).toBe(second);
+
+    const [firstCount, secondCount] = await Promise.all([first, second]);
+    const thirdCount = await generateOfflineBasicCardsFallbackForSource('source-1');
+
+    expect(firstCount).toBe(1);
+    expect(secondCount).toBe(1);
+    expect(thirdCount).toBe(1);
+    expect(mockGenerateLocalBaselineCards).toHaveBeenCalledTimes(1);
+    expect(state.activeCardCount).toBe(1);
+  });
+
+  it('preserves existing cards and skips offline basic fallback when cards already exist', async () => {
+    const { db, state } = createFakeDatabase(3);
+    mockGetDatabase.mockResolvedValue(db);
+
+    const preserved = await generateOfflineBasicCardsFallbackForSource('source-1');
+
+    expect(preserved).toBe(3);
+    expect(mockGenerateLocalBaselineCards).not.toHaveBeenCalled();
+    expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
+    expect(state.activeCardCount).toBe(3);
+    expect(state.generationJobInsertCount).toBe(0);
+  });
+
+  it('aborts offline fallback before guide upsert or candidate insertion if cards appear concurrently', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    mockGenerateLocalBaselineCards.mockImplementationOnce(async () => {
+      state.activeCardCount = 2;
+      return {
+        candidates: [localCandidate],
+        provenance: {
+          requestId: 'generation-request-offline-basic',
+          generationMode: 'LOCAL_BASELINE',
+          fallbackUsed: false,
+          providerId: 'local-extractive',
+          modelId: 'barion-extractive-rules',
+          promptId: 'extractive-rules',
+          promptVersion: 'extractive-v1',
+          generatedAt: '2026-09-28T00:00:00.000Z',
+          remoteCandidateCount: 0,
+          durationMs: 1,
+        },
+      };
+    });
+
+    const result = await generateOfflineBasicCardsFallbackForSource('source-1');
+
+    expect(result).toBe(2);
+    expect(upsertSourceStudyGuide).not.toHaveBeenCalled();
+    expect(state.candidateInsertAttempts).toBe(0);
+    expect(state.candidates.size).toBe(0);
+    expect(state.jobStatus).toBe('superseded');
+    expect(state.sourceStatus).toBe('ready');
+    expect(state.activeCardCount).toBe(2);
+  });
+
+  it('does not coalesce explicit offline fallback with an in-flight failing Cloud AI request', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+
+    let markRemoteStarted!: () => void;
+    const remoteStarted = new Promise<void>((resolve) => { markRemoteStarted = resolve; });
+    let rejectRemote!: (reason: unknown) => void;
+    mockRunBatchedGeneration.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        rejectRemote = reject;
+        markRemoteStarted();
+      }),
+    );
+    mockGenerateLocalBaselineCards.mockResolvedValue({
+      candidates: [localCandidate],
+      provenance: {
+        requestId: 'generation-request-offline-basic',
+        generationMode: 'LOCAL_BASELINE',
+        fallbackUsed: false,
+        providerId: 'local-extractive',
+        modelId: 'barion-extractive-rules',
+        promptId: 'extractive-rules',
+        promptVersion: 'extractive-v1',
+        generatedAt: '2026-09-28T00:00:00.000Z',
+        remoteCandidateCount: 0,
+        durationMs: 1,
+      },
+    });
+
+    const cloudPromise = enhanceDraftsForSource('source-1');
+    const offlinePromise = generateOfflineBasicCardsFallbackForSource('source-1');
+    expect(offlinePromise).not.toBe(cloudPromise);
+
+    await remoteStarted;
+    rejectRemote(new BarionAIError('provider_unavailable', 'Gateway unavailable', { recoverable: true }));
+
+    await expect(cloudPromise).resolves.toBe(0);
+    await expect(offlinePromise).resolves.toBe(1);
+    expect(mockGenerateLocalBaselineCards).toHaveBeenCalledTimes(1);
+    expect(state.activeCardCount).toBe(1);
+    expect(state.sourceStatus).toBe('ready');
+  });
+
+  it('still completes explicit offline fallback when an in-flight Cloud AI request rejects terminally', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+
+    let markRemoteStarted!: () => void;
+    const remoteStarted = new Promise<void>((resolve) => { markRemoteStarted = resolve; });
+    let rejectRemote!: (reason: unknown) => void;
+    mockRunBatchedGeneration.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        rejectRemote = reject;
+        markRemoteStarted();
+      }),
+    );
+    mockGenerateLocalBaselineCards.mockResolvedValue({
+      candidates: [localCandidate],
+      provenance: {
+        requestId: 'generation-request-offline-basic',
+        generationMode: 'LOCAL_BASELINE',
+        fallbackUsed: false,
+        providerId: 'local-extractive',
+        modelId: 'barion-extractive-rules',
+        promptId: 'extractive-rules',
+        promptVersion: 'extractive-v1',
+        generatedAt: '2026-09-28T00:00:00.000Z',
+        remoteCandidateCount: 0,
+        durationMs: 1,
+      },
+    });
+
+    const cloudPromise = enhanceDraftsForSource('source-1');
+    const offlinePromise = generateOfflineBasicCardsFallbackForSource('source-1');
+
+    await remoteStarted;
+    rejectRemote(new BarionAIError('configuration_error', 'Gateway rejected request', { recoverable: false }));
+
+    await expect(cloudPromise).rejects.toMatchObject({ code: 'configuration_error' });
+    await expect(offlinePromise).resolves.toBe(1);
+    expect(mockGenerateLocalBaselineCards).toHaveBeenCalledTimes(1);
+    expect(state.activeCardCount).toBe(1);
+    expect(state.sourceStatus).toBe('ready');
+  });
+
+  it('skips offline fallback after an in-flight Cloud AI request succeeds with cards', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+
+    let markRemoteStarted!: () => void;
+    const remoteStarted = new Promise<void>((resolve) => { markRemoteStarted = resolve; });
+    let resolveRemote!: (value: BatchGenerationSummary) => void;
+    mockRunBatchedGeneration.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveRemote = resolve;
+        markRemoteStarted();
+      }),
+    );
+
+    const cloudPromise = enhanceDraftsForSource('source-1');
+    const offlinePromise = generateOfflineBasicCardsFallbackForSource('source-1');
+
+    await remoteStarted;
+    resolveRemote(remoteBatch([localCandidate]));
+
+    await expect(cloudPromise).resolves.toBe(1);
+    await expect(offlinePromise).resolves.toBe(1);
+    expect(mockGenerateLocalBaselineCards).not.toHaveBeenCalled();
+    expect(state.activeCardCount).toBe(1);
+  });
+
+  it('does not restart superseded or stale queued jobs during resumeQueuedGenerationJobs', async () => {
+    const { db, state } = createFakeDatabase(1);
+    state.latestJobId = 'job-newer-completed';
+    state.jobStatus = 'completed';
+    state.jobPurpose = 'local-baseline';
+    state.jobs.set('job-stale-queued', {
+      id: 'job-stale-queued',
+      status: 'superseded',
+      purpose: 'smart-enhancement',
+      generationKey: 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0',
+      requestId: 'stale-request',
+      attemptCount: 0,
+      candidateCheckpointJson: null,
+    });
+    state.queuedJobs = [{
+      jobId: 'job-stale-queued',
+      sourceId: 'source-1',
+      purpose: 'smart-enhancement',
+    }];
+    mockGetDatabase.mockResolvedValue(db);
+
+    const completed = await resumeQueuedGenerationJobs();
+
+    expect(completed).toBe(0);
+    expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
+    expect(state.generationJobInsertCount).toBe(0);
+    expect(state.activeCardCount).toBe(1);
+  });
+
+  it('handles terminal provider rejection in resumeQueuedGenerationJobs without an unhandled rejection', async () => {
+    const { db, state } = createFakeDatabase(0);
+    state.latestJobId = 'job-remote-terminal';
+    state.jobStatus = 'queued';
+    state.jobPurpose = 'smart-enhancement';
+    state.jobGenerationKey = 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0';
+    state.jobRequestId = 'terminal-request';
+    state.jobAttemptCount = 0;
+    state.queuedJobs = [{
+      jobId: 'job-remote-terminal',
+      sourceId: 'source-1',
+      purpose: 'smart-enhancement',
+    }];
+    mockGetDatabase.mockResolvedValue(db);
+    (cloudTransmissionAllowed as jest.Mock).mockResolvedValue(true);
+    mockReadGatewayConfig.mockReturnValue({ gatewayUrl: 'http://127.0.0.1:8790' });
+    mockCreateGatewayProvider.mockReturnValue({ id: 'gemini', model: 'flash', generate: jest.fn() });
+    mockRunBatchedGeneration.mockRejectedValueOnce(
+      new BarionAIError('configuration_error', 'Invalid gateway config', { recoverable: false }),
+    );
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const completed = await resumeQueuedGenerationJobs();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(completed).toBe(0);
+      expect(unhandled).toEqual([]);
+      expect(state.jobStatus).toBe('failed');
+      expect(state.failureReason).toBe('configuration_error');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('honors next_attempt_at backoff when revalidating a queued job inside resumeQueuedGenerationJobs', async () => {
+    const { db, state } = createFakeDatabase(0);
+    state.latestJobId = 'job-backoff';
+    state.jobStatus = 'queued';
+    state.jobPurpose = 'smart-enhancement';
+    state.jobs.set('job-backoff', {
+      id: 'job-backoff',
+      status: 'queued',
+      purpose: 'smart-enhancement',
+      generationKey: 'source-1:source-sha:smart-enhancement:grounded-card-generation:1.6.0',
+      requestId: 'backoff-request',
+      attemptCount: 1,
+      nextAttemptAt: '2026-09-28T00:05:00.000Z',
+      candidateCheckpointJson: null,
+    });
+    state.queuedJobs = [{
+      jobId: 'job-backoff',
+      sourceId: 'source-1',
+      purpose: 'smart-enhancement',
+    }];
+    mockGetDatabase.mockResolvedValue(db);
+
+    const completed = await resumeQueuedGenerationJobs();
+
+    expect(completed).toBe(0);
+    expect(mockRunBatchedGeneration).not.toHaveBeenCalled();
+    expect(state.generationJobInsertCount).toBe(0);
+    expect(state.jobStatus).toBe('queued');
+  });
+
+  it('returns preserved existing-card count when onlyWhenEmpty aborts publication with empty generatedDrafts', async () => {
+    const { db, state } = createFakeDatabase(0);
+    mockGetDatabase.mockResolvedValue(db);
+    mockGenerateLocalBaselineCards.mockImplementationOnce(async () => {
+      state.activeCardCount = 3;
+      return {
+        candidates: [],
+        provenance: {
+          requestId: 'generation-request-offline-basic',
+          generationMode: 'LOCAL_BASELINE',
+          fallbackUsed: false,
+          providerId: 'local-extractive',
+          modelId: 'barion-extractive-rules',
+          promptId: 'extractive-rules',
+          promptVersion: 'extractive-v1',
+          generatedAt: '2026-09-28T00:00:00.000Z',
+          remoteCandidateCount: 0,
+          durationMs: 1,
+        },
+      };
+    });
+
+    const result = await generateOfflineBasicCardsFallbackForSource('source-1');
+
+    expect(result).toBe(3);
+    expect(upsertSourceStudyGuide).not.toHaveBeenCalled();
+    expect(state.candidateInsertAttempts).toBe(0);
+    expect(state.jobStatus).toBe('superseded');
+    expect(state.sourceStatus).toBe('ready');
+    expect(state.activeCardCount).toBe(3);
   });
 });
 

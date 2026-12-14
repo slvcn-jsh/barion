@@ -102,11 +102,13 @@ class FailoverGenerationProvider:
             attempted_models.append(provider.model)
             emitted_delta = False
             try:
-                with use_budget(stage):
-                    if hasattr(provider, "stream_bari_chat"):
-                        async for event in provider.stream_bari_chat(request, conversation_history):
+                if hasattr(provider, "stream_bari_chat"):
+                    stream = _stream_with_budget(provider, request, conversation_history, stage)
+                    try:
+                        async for event in stream:
                             if event.get("type") == "delta":
-                                emitted_delta = True
+                                if isinstance(event.get("text"), str) and event["text"]:
+                                    emitted_delta = True
                                 yield event
                             elif event.get("type") == "done":
                                 self._cooldowns.pop(idx, None)
@@ -125,32 +127,53 @@ class FailoverGenerationProvider:
                                     ),
                                 }
                                 return
-                    else:
+                    finally:
+                        await stream.aclose()
+                else:
+                    with use_budget(stage):
                         result = await asyncio.wait_for(
                             provider.bari_chat(request, conversation_history),
                             timeout=max(.001, stage.remaining()),
                         )
-                        self._cooldowns.pop(idx, None)
-                        effective_skipped = skipped_models if idx not in cooled_indices else []
-                        if result.message:
-                            emitted_delta = True
-                            yield {"type": "delta", "text": result.message}
-                        yield {
-                            "type": "done",
-                            "provider": result.provider_id or provider.id,
-                            "model": result.model_id or provider.model,
-                            "requestId": result.request_id,
-                            "usage": result.usage,
-                            "diagnostics": _success_failover_diagnostics(
-                                result.diagnostics,
-                                attempted_models,
-                                attempt_pos,
-                                last_error,
-                                skipped_models=effective_skipped,
-                                skipped_reason=skipped_reason if effective_skipped else None,
-                            ),
-                        }
-                        return
+                    self._cooldowns.pop(idx, None)
+                    effective_skipped = skipped_models if idx not in cooled_indices else []
+                    if result.message:
+                        emitted_delta = True
+                        yield {"type": "delta", "text": result.message}
+                    yield {
+                        "type": "done",
+                        "provider": result.provider_id or provider.id,
+                        "model": result.model_id or provider.model,
+                        "requestId": result.request_id,
+                        "usage": result.usage,
+                        "diagnostics": _success_failover_diagnostics(
+                            result.diagnostics,
+                            attempted_models,
+                            attempt_pos,
+                            last_error,
+                            skipped_models=effective_skipped,
+                            skipped_reason=skipped_reason if effective_skipped else None,
+                        ),
+                    }
+                    return
+            except TimeoutError as error:
+                normalized = GatewayError(
+                    "provider_timeout",
+                    "Provider stage deadline exceeded.",
+                    504,
+                    not emitted_delta,
+                    provider.id,
+                    {"requestId": total.request_id, "model": provider.model, "timeoutPhase": "provider-budget"},
+                )
+                last_error = normalized
+                self._maybe_cooldown(idx, normalized)
+                _attach_failover_diagnostics(normalized, provider.model, attempted_models)
+                if emitted_delta or not later:
+                    if emitted_delta:
+                        normalized.diagnostics["partialStream"] = True
+                    raise normalized from error
+                logger.warning("Streaming provider %s (%s) timed out; trying configured fallback.",
+                               provider.id, provider.model)
             except GatewayError as error:
                 last_error = error
                 self._maybe_cooldown(idx, error)
@@ -160,6 +183,9 @@ class FailoverGenerationProvider:
                     or (error.recoverable and error.code in RECOVERABLE_ERROR_CODES)
                 )
                 if emitted_delta or not can_failover:
+                    if emitted_delta:
+                        error.diagnostics["partialStream"] = True
+                        error.recoverable = False
                     raise
                 logger.warning("Streaming provider %s (%s) failed with %s; trying configured fallback.",
                                provider.id, provider.model, error.code)
@@ -239,6 +265,31 @@ class FailoverGenerationProvider:
         for provider in self.providers:
             if hasattr(provider, "close"):
                 await provider.close()
+
+
+async def _stream_with_budget(
+    provider: GenerationProvider,
+    request: BariChatRequest,
+    history: list[dict[str, str]],
+    stage: RequestBudget,
+) -> AsyncIterator[dict[str, object]]:
+    stream = provider.stream_bari_chat(request, history).__aiter__()
+    try:
+        while True:
+            remaining = stage.remaining()
+            if remaining <= .001:
+                raise TimeoutError("Provider stage deadline exceeded.")
+            try:
+                # Scope context to each read: anext/aclose may run in different tasks.
+                with use_budget(stage):
+                    event = await asyncio.wait_for(stream.__anext__(), timeout=remaining)
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _cooldown_duration(error: GatewayError, base_cooldown: float) -> float:

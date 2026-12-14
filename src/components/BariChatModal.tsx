@@ -7,11 +7,14 @@ import {
   Modal,
   Platform,
   Pressable,
+  type PressableProps,
+  type StyleProp,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type ViewStyle,
 } from 'react-native';
 
 import { sendBariChatMessage, sendBariChatMessageStream } from '@/ai/bariChat';
@@ -25,7 +28,39 @@ import { createSupabaseAccessTokenProvider } from '@/auth';
 import { BariMascot } from '@/components/BariMascot';
 import { BariModel, type Bari3DState } from '@/components/bari3d';
 import { clearBariConversation, getBariConversationMessages, getOrCreateBariConversation, saveBariMessage } from '@/storage/repository';
-import { colors, fonts, radii } from '@/theme/colors';
+import { colors, fonts, radii, shadows, webFocusOutline } from '@/theme/colors';
+
+function InteractivePressable({
+  style,
+  hoverStyle,
+  focusStyle,
+  disabled,
+  ...props
+}: PressableProps & {
+  style?: StyleProp<ViewStyle>;
+  hoverStyle?: StyleProp<ViewStyle>;
+  focusStyle?: StyleProp<ViewStyle>;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <Pressable
+      {...props}
+      disabled={disabled}
+      onBlur={() => setFocused(false)}
+      onFocus={() => setFocused(true)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => [
+        style,
+        hovered && !disabled && !pressed && (hoverStyle ?? styles.interactiveHovered),
+        focused && !disabled && (focusStyle ?? styles.interactiveFocused),
+        pressed && !disabled && styles.interactivePressed,
+      ]}
+    />
+  );
+}
 
 export type ChatMessage = {
   id: string;
@@ -253,7 +288,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
           {!msg.id.startsWith('msg-greeting') ? (
             <View style={styles.headerActionsRight}>
               {onCreateCard ? (
-                <Pressable
+                <InteractivePressable
                   accessibilityLabel="Create flashcard from Bari reply"
                   accessibilityRole="button"
                   onPress={() => onCreateCard(msg)}
@@ -261,9 +296,9 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                 >
                   <Ionicons name="add-circle-outline" size={13} color={colors.blueDark} />
                   <Text style={styles.makeCardLabel}>Make card</Text>
-                </Pressable>
+                </InteractivePressable>
               ) : null}
-              <Pressable
+              <InteractivePressable
                 accessibilityLabel="Copy Bari reply"
                 accessibilityRole="button"
                 onPress={() => void handleCopy()}
@@ -271,7 +306,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
               >
                 <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={13} color={colors.inkSoft} />
                 {copied ? <Text style={styles.copyLabel}>Copied</Text> : null}
-              </Pressable>
+              </InteractivePressable>
             </View>
           ) : null}
         </View>
@@ -302,7 +337,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
 
               return (
                 <View key={citationKey} style={styles.citationItem}>
-                  <Pressable
+                  <InteractivePressable
                     accessibilityLabel={`View citation: ${locator}`}
                     accessibilityRole="button"
                     onPress={() => onToggleCitation(citationKey)}
@@ -315,7 +350,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                       size={12}
                       color={colors.tealDark}
                     />
-                  </Pressable>
+                  </InteractivePressable>
 
                   {isExpanded && snippetText ? (
                     <View style={styles.expandedCitationCard}>
@@ -338,7 +373,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
               const isExpanded = expandedLocator === citationKey;
               return (
                 <View key={citationKey} style={styles.citationItem}>
-                  <Pressable
+                  <InteractivePressable
                     accessibilityLabel={`View referenced note: ${locator}`}
                     accessibilityRole="button"
                     onPress={() => onToggleCitation(citationKey)}
@@ -351,7 +386,7 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                       size={12}
                       color={colors.tealDark}
                     />
-                  </Pressable>
+                  </InteractivePressable>
                   {isExpanded ? (
                     <View style={styles.expandedCitationCard}>
                       <Text style={styles.expandedCitationPath}>{seg.sectionPath || locator}</Text>
@@ -575,7 +610,9 @@ export function BariChatModal({
       setBariState(isLocalFallback ? 'offline' : 'explaining');
       if (isLocalFallback) {
         setCanRetryLast(true);
-        if (warnings.includes('fallback_reason:rate_limited')) {
+        if (warnings.includes('offline_fallback_partial_stream')) {
+          setNotice('Cloud AI stream stopped mid-answer. Showing an offline excerpt from your saved notes instead.');
+        } else if (warnings.includes('fallback_reason:rate_limited')) {
           setNotice('Cloud AI rate limit reached. Showing an offline source excerpt instead.');
         } else if (warnings.includes('fallback_reason:quota_exhausted')) {
           setNotice('Cloud AI daily or provider quota was reached. Showing an offline excerpt from your saved notes.');
@@ -583,6 +620,12 @@ export function BariChatModal({
           setNotice('Cloud AI provider billing needs attention. Showing an offline excerpt from your saved notes.');
         } else if (warnings.includes('fallback_reason:output_truncated')) {
           setNotice('Cloud AI answer was cut short by output limits. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:safety_refusal')) {
+          setNotice('Cloud AI declined that phrasing. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:request_too_large')) {
+          setNotice('This chat context was too large for Cloud AI. Showing an offline excerpt from your saved notes.');
+        } else if (warnings.includes('fallback_reason:configuration_error')) {
+          setNotice('Cloud AI configuration needs attention. Showing an offline excerpt from your saved notes.');
         } else if (warnings.includes('fallback_reason:authentication_error')) {
           setNotice('Sign-in expired. Showing an offline source excerpt until you sign in again.');
         } else if (warnings.includes('fallback_reason:timeout_error')) {
@@ -781,14 +824,14 @@ export function BariChatModal({
                 ) : null}
               </View>
             </View>
-            <Pressable
+            <InteractivePressable
               accessibilityLabel="Close Bari chat"
               accessibilityRole="button"
               onPress={closeChat}
               style={styles.closeButton}
             >
               <Ionicons name="close" size={22} color={colors.inkSoft} />
-            </Pressable>
+            </InteractivePressable>
           </View>
 
           <View style={[styles.mascotHero, messages.length > 1 && styles.mascotHeroCompact]}>
@@ -838,7 +881,7 @@ export function BariChatModal({
           ) : null}
           <View style={styles.toolbarRow}>
             <View style={styles.modeToggleGroup}>
-              <Pressable
+              <InteractivePressable
                 accessibilityLabel="Strict excerpts mode"
                 accessibilityRole="button"
                 accessibilityState={{ selected: chatMode === 'source-strict' }}
@@ -849,8 +892,8 @@ export function BariChatModal({
                 <Text style={[styles.modePillText, chatMode === 'source-strict' && styles.modePillTextActive]}>
                   Strict quotes
                 </Text>
-              </Pressable>
-              <Pressable
+              </InteractivePressable>
+              <InteractivePressable
                 accessibilityLabel="Explain mode"
                 accessibilityRole="button"
                 accessibilityState={{ selected: chatMode === 'explain' }}
@@ -861,7 +904,7 @@ export function BariChatModal({
                 <Text style={[styles.modePillText, chatMode === 'explain' && styles.modePillTextActive]}>
                   Smart Tutor
                 </Text>
-              </Pressable>
+              </InteractivePressable>
             </View>
             {canRetryLast && !loading && lastQueryRef.current ? (
               <AppButton label="Retry" variant="quiet" onPress={() => void retryLastQuestion()} />
@@ -938,7 +981,7 @@ export function BariChatModal({
                 contentContainerStyle={styles.suggestionRow}
               >
                 {chips.map((sugg, i) => (
-                  <Pressable
+                  <InteractivePressable
                     key={`sugg-${i}`}
                     accessibilityRole="button"
                     onPress={() => void handleSend(sugg)}
@@ -946,7 +989,7 @@ export function BariChatModal({
                   >
                     <Ionicons name="sparkles-outline" size={12} color={colors.blueDark} />
                     <Text style={styles.suggestionText}>{sugg}</Text>
-                  </Pressable>
+                  </InteractivePressable>
                 ))}
               </ScrollView>
             );
@@ -961,16 +1004,17 @@ export function BariChatModal({
               multiline
               onChangeText={setInput}
               placeholder={chatMode === 'explain' ? 'Ask Bari to explain or connect concepts…' : 'Ask about your notes or terminology…'}
-              placeholderTextColor={colors.slate}
+              placeholderTextColor={colors.muted}
               style={styles.textInput}
               value={input}
             />
-            <Pressable
+            <InteractivePressable
               accessibilityLabel="Send message"
               accessibilityRole="button"
               accessibilityState={{ disabled: !input.trim() || loading || initializing }}
               disabled={!input.trim() || loading || initializing}
               onPress={() => void handleSend()}
+              hoverStyle={styles.sendButtonHovered}
               style={[
                 styles.sendButton,
                 (!input.trim() || loading) && styles.sendButtonDisabled,
@@ -979,9 +1023,9 @@ export function BariChatModal({
               <Ionicons
                 name="arrow-up"
                 size={20}
-                color={!input.trim() || loading ? colors.slate : colors.surface}
+                color={!input.trim() || loading ? colors.muted : colors.surface}
               />
-            </Pressable>
+            </InteractivePressable>
           </View>
           <Text style={styles.groundedFooter}>Grounded in your saved notes — study aid, not medical advice.</Text>
         </View>
@@ -997,11 +1041,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    backgroundColor: '#EEF6FF',
+    backgroundColor: colors.surfaceMuted,
     borderRadius: radii.lg,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#D0E4FF',
+    borderColor: colors.lineStrong,
     marginHorizontal: 16,
     marginTop: 12,
   },
@@ -1047,15 +1091,7 @@ const styles = StyleSheet.create({
     minHeight: '60%',
     display: 'flex',
     flexDirection: 'column',
-    ...(Platform.OS === 'web'
-      ? { boxShadow: '0 -4px 10px rgba(0, 0, 0, 0.15)' }
-      : {
-          elevation: 8,
-          shadowColor: '#000',
-          shadowOffset: { width: 0, height: -4 },
-          shadowOpacity: 0.15,
-          shadowRadius: 10,
-        }),
+    ...shadows.lg,
   },
   header: {
     flexDirection: 'row',
@@ -1087,6 +1123,10 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   closeButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 44,
     padding: 6,
     borderRadius: radii.pill,
     backgroundColor: colors.surfaceMuted,
@@ -1192,6 +1232,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: 5,
     backgroundColor: colors.surfaceTeal,
+    minHeight: 44,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: radii.sm,
@@ -1236,6 +1277,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     backgroundColor: colors.surfaceMuted,
+    minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: radii.pill,
@@ -1281,19 +1323,22 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
   },
   sendButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.blue,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.blueDark,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sendButtonHovered: {
+    opacity: 0.9,
   },
   sendButtonDisabled: {
     backgroundColor: colors.surfaceMuted,
   },
   readinessBanner: {
     backgroundColor: colors.warningSurface,
-    borderColor: '#efd59f',
+    borderColor: colors.warningBorder,
     borderRadius: radii.md,
     borderWidth: 1,
     gap: 8,
@@ -1303,7 +1348,7 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   readinessBannerText: {
-    color: '#9a5b09',
+    color: colors.warningText,
     fontFamily: fonts.semibold,
     fontSize: 12,
     lineHeight: 17,
@@ -1327,7 +1372,9 @@ const styles = StyleSheet.create({
   },
   modePill: {
     borderRadius: radii.pill,
-    paddingHorizontal: 10,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: 12,
     paddingVertical: 4,
   },
   modePillActive: {
@@ -1345,10 +1392,24 @@ const styles = StyleSheet.create({
   copyButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 3,
-    paddingHorizontal: 6,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: radii.sm,
+  },
+  interactiveHovered: {
+    backgroundColor: colors.surfaceMuted,
+  },
+  interactiveFocused: {
+    borderColor: colors.blueDark,
+    borderWidth: 2,
+    ...webFocusOutline,
+  },
+  interactivePressed: {
+    opacity: 0.8,
   },
   headerActionsRight: {
     marginLeft: 'auto',

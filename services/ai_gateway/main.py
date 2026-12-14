@@ -249,11 +249,7 @@ def create_app(
     async def card_generation(request: CardGenerationRequest) -> CardGenerationResponse:
         allowed_models = {
             resolved_settings.card_generation_policy.model_id,
-            *(
-                (resolved_settings.card_generation_policy.fallback_model_id,)
-                if resolved_settings.card_generation_policy.fallback_model_id
-                else ()
-            ),
+            *resolved_settings.card_generation_policy.fallback_model_ids,
             resolved_settings.bari_chat_policy.model_id,
             *(
                 record.model_id
@@ -350,6 +346,8 @@ def _policy_health(policy: EffectiveTaskPolicy) -> dict[str, object]:
         "model": policy.model_id,
         "fallbackLogicalModelId": policy.fallback_logical_model_id,
         "fallbackModel": policy.fallback_model_id,
+        "secondaryFallbackLogicalModelId": policy.secondary_fallback_logical_model_id,
+        "secondaryFallbackModel": policy.secondary_fallback_model_id,
         "promptVersion": policy.prompt_version,
         "schemaVersion": policy.schema_version,
         "temperature": policy.temperature,

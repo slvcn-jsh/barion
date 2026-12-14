@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, Text, ViewStyle } from 'react-native';
 
-import { colors, fonts, radii } from '@/theme/colors';
+import { colors, fonts, radii, webFocusOutline } from '@/theme/colors';
 
 type Props = {
   label: string;
@@ -24,11 +24,13 @@ export function getAppButtonStyle(
   focused: boolean,
   pressed: boolean,
   style?: StyleProp<ViewStyle>,
+  hovered = false,
 ) {
   return [
     styles.base,
     styles[variant],
     disabled && styles.disabled,
+    hovered && !disabled && !pressed && (variant === 'primary' || variant === 'danger' ? styles.hoveredDark : styles.hoveredLight),
     focused && !disabled && (variant === 'primary' || variant === 'danger' ? styles.focusedOnDark : styles.focusedOnLight),
     pressed && !disabled && styles.pressed,
     style,
@@ -45,6 +47,7 @@ export function AppButton({
   onPress,
 }: Props) {
   const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
 
   return (
     <Pressable
@@ -54,8 +57,10 @@ export function AppButton({
       disabled={disabled}
       onBlur={() => setFocused(false)}
       onFocus={() => setFocused(true)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
       onPress={onPress}
-      style={({ pressed }) => getAppButtonStyle(variant, disabled, focused, pressed, style)}
+      style={({ pressed }) => getAppButtonStyle(variant, disabled, focused, pressed, style, hovered)}
     >
       {icon ? (
         <Ionicons
@@ -102,10 +107,18 @@ const styles = StyleSheet.create({
   focusedOnDark: {
     borderColor: colors.surface,
     borderWidth: 2,
+    ...webFocusOutline,
   },
   focusedOnLight: {
     borderColor: colors.blueDark,
     borderWidth: 2,
+    ...webFocusOutline,
+  },
+  hoveredDark: {
+    opacity: 0.9,
+  },
+  hoveredLight: {
+    backgroundColor: colors.line,
   },
   label: {
     color: colors.ink,

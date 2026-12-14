@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import httpx
 
-from ..policies import EffectiveTaskPolicy
+from ..policies import EffectiveTaskPolicy, provider_attempt_limits
 from .failover import FailoverGenerationProvider
 from .gemini import GeminiGenerationProvider
 
@@ -21,10 +21,15 @@ def build_task_provider(api_key: str, policy: EffectiveTaskPolicy, *,
         common["client"] = client
     if output_token_cap is not None:
         common["max_output_tokens"] = output_token_cap
+    fallback_models = policy.fallback_model_ids
+    attempt_limits = provider_attempt_limits(policy.max_attempts, len(fallback_models))
     primary = provider_type(api_key, policy.model_id, policy.timeout_seconds,
-                            max_attempts=policy.max_attempts, **common)
-    if not policy.fallback_model_id:
+                            max_attempts=attempt_limits[0], **common)
+    if not fallback_models:
         return primary
-    fallback = provider_type(api_key, policy.fallback_model_id, policy.timeout_seconds,
-                             max_attempts=min(2, policy.max_attempts), **common)
-    return FailoverGenerationProvider([primary, fallback])
+    chain = [primary]
+    for fallback_model, attempts in zip(fallback_models, attempt_limits[1:]):
+        chain.append(
+            provider_type(api_key, fallback_model, policy.timeout_seconds, max_attempts=attempts, **common)
+        )
+    return FailoverGenerationProvider(chain)

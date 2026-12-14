@@ -1,4 +1,8 @@
-import { describeStudentGeneration, GENERATION_FAILURE_ALERT } from '@/ai/generationExperience';
+import {
+  canOfferOfflineBasicFallback,
+  describeStudentGeneration,
+  GENERATION_FAILURE_ALERT,
+} from '@/ai/generationExperience';
 import type { GenerationJobSummary } from '@/domain/types';
 
 describe('describeStudentGeneration', () => {
@@ -124,6 +128,34 @@ describe('describeStudentGeneration', () => {
 
     expect(message.title).toBe('Enhancing your study set');
     expect(message.body).toContain('8 cards in Pharmacology remain ready to study');
+  });
+});
+
+describe('canOfferOfflineBasicFallback', () => {
+  it('allows zero-card waiting, failed, and action-required sources with segments', () => {
+    const base = { segmentCount: 3, sourceCardCount: 0, sha256: 'abc123' };
+    expect(canOfferOfflineBasicFallback({ ...base, status: 'waiting-for-generation' }, { isBusy: false, isEnhancing: false })).toBe(true);
+    expect(canOfferOfflineBasicFallback({ ...base, status: 'failed' }, { isBusy: false, isEnhancing: false })).toBe(true);
+    expect(canOfferOfflineBasicFallback({ ...base, status: 'action-required' }, { isBusy: false, isEnhancing: false })).toBe(true);
+  });
+
+  it('disallows when cards exist, source is busy/curated, or has no extracted segments', () => {
+    expect(canOfferOfflineBasicFallback(
+      { segmentCount: 3, sourceCardCount: 1, sha256: 'abc123', status: 'action-required' },
+      { isBusy: false, isEnhancing: false },
+    )).toBe(false);
+    expect(canOfferOfflineBasicFallback(
+      { segmentCount: 0, sourceCardCount: 0, sha256: 'abc123', status: 'action-required' },
+      { isBusy: false, isEnhancing: false },
+    )).toBe(false);
+    expect(canOfferOfflineBasicFallback(
+      { segmentCount: 3, sourceCardCount: 0, sha256: 'built-in-curated-demo-v1', status: 'failed' },
+      { isBusy: false, isEnhancing: false },
+    )).toBe(false);
+    expect(canOfferOfflineBasicFallback(
+      { segmentCount: 3, sourceCardCount: 0, sha256: 'abc123', status: 'failed' },
+      { isBusy: true, isEnhancing: false },
+    )).toBe(false);
   });
 });
 

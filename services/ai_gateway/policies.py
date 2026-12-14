@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 
+def provider_attempt_limits(max_attempts: int, fallback_count: int) -> tuple[int, ...]:
+    """Keep retries on the primary; each configured fallback gets one attempt."""
+    return (max_attempts,) + (1,) * fallback_count
+
+
 MODEL_REGISTRY_VERSION = "1.0.0"
 TASK_POLICY_REGISTRY_VERSION = "1.0.0"
 DEFAULT_GENERATION_MODEL = "gemini-3.8-flash"
@@ -65,6 +70,16 @@ class EffectiveTaskPolicy:
     retry_max_delay_seconds: float
     quality_gates: tuple[str, ...]
     evaluation_suite: str
+    secondary_fallback_logical_model_id: str | None = None
+    secondary_fallback_model_id: str | None = None
+
+    @property
+    def fallback_model_ids(self) -> tuple[str, ...]:
+        return tuple(
+            model
+            for model in (self.fallback_model_id, self.secondary_fallback_model_id)
+            if model
+        )
 
 
 MODEL_REGISTRY = (
@@ -94,6 +109,17 @@ MODEL_REGISTRY = (
         logical_id="gemini-3.5-flash-lite/base",
         provider="gemini",
         model_id="gemini-3.5-flash-lite",
+        status="candidate",
+        purposes=("CARD_GENERATION", "BARI_CHAT"),
+        structured_output=True,
+        tuned=False,
+        fine_tuning="unsupported",
+        cost_class="low",
+    ),
+    ModelRecord(
+        logical_id="gemini-2.5-flash/base",
+        provider="gemini",
+        model_id="gemini-2.5-flash",
         status="candidate",
         purposes=("CARD_GENERATION", "BARI_CHAT"),
         structured_output=True,
@@ -197,6 +223,7 @@ def resolve_task_policy(
     provider: str,
     model_id: str,
     fallback_model_id: str | None,
+    secondary_fallback_model_id: str | None = None,
     timeout_seconds: float | None = None,
     max_attempts: int | None = None,
     retry_base_delay_seconds: float | None = None,
@@ -215,6 +242,12 @@ def resolve_task_policy(
             logical_model_id(provider, fallback_model_id) if fallback_model_id else None
         ),
         fallback_model_id=fallback_model_id,
+        secondary_fallback_logical_model_id=(
+            logical_model_id(provider, secondary_fallback_model_id)
+            if secondary_fallback_model_id
+            else None
+        ),
+        secondary_fallback_model_id=secondary_fallback_model_id,
         temperature=policy.temperature,
         thinking=policy.thinking,
         timeout_seconds=timeout_seconds if timeout_seconds is not None else policy.timeout_seconds,
