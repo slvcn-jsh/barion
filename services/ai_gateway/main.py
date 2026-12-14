@@ -40,6 +40,7 @@ from .security import (
     StaticTokenAuthenticator,
     SupabaseJWTAuthenticator,
     enforce_body_limit,
+    normalized_scope_path,
     require_gateway_identity,
 )
 from .telemetry import metrics_snapshot
@@ -87,7 +88,12 @@ def create_app(
         if authority_adapter:
             authority_adapter.close()
 
-    app = FastAPI(title="Barion AI Gateway", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Barion AI Gateway",
+        version="1.0.0",
+        lifespan=lifespan,
+        redirect_slashes=False,
+    )
     app.state.settings = resolved_settings
     app.state.orchestrator = orchestrator
     app.state.rate_limiter = InMemoryRateLimiter(
@@ -132,10 +138,10 @@ def create_app(
         request.state.logical_request_id = supplied_id if supplied_id and len(supplied_id) <= 200 and all(
             character.isalnum() or character in "-_.:" for character in supplied_id
         ) else str(uuid4())
+        scope_path = normalized_scope_path(request)
         if (
             resolved_settings.environment in {"production", "prod"}
             and request.method == "POST"
-            and request.url.path in {"/v1/card-generation", "/v1/bari/chat", "/v1/bari/chat/stream", "/v1/clinical-vignettes", "/v1/study-guide", "/v1/extract-image"}
         ):
             origin = request.headers.get("origin")
             if origin and origin not in resolved_settings.allowed_origins:
@@ -153,7 +159,7 @@ def create_app(
         try:
             max_body_bytes = (
                 max(resolved_settings.max_request_bytes, MAX_IMAGE_BYTES + 256 * 1024)
-                if request.url.path == "/v1/extract-image"
+                if scope_path == "/v1/extract-image"
                 else resolved_settings.max_request_bytes
             )
             await enforce_body_limit(request, max_body_bytes)

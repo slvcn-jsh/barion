@@ -9,12 +9,16 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from services.ai_gateway.errors import GatewayError
-from services.ai_gateway.security import InMemoryRateLimiter, SupabaseJWTAuthenticator
+from services.ai_gateway.security import (
+    InMemoryRateLimiter,
+    SupabaseJWTAuthenticator,
+    normalized_scope_path,
+)
 from .ocr import (
     ALLOWED_IMAGE_EXTENSIONS,
     ALLOWED_IMAGE_TYPES,
@@ -38,8 +42,12 @@ def _bound(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Barion Ingestion API", version="1.0.0",
-                  description="Stateless bounded PDF extraction for Barion mobile imports.")
+    app = FastAPI(
+        title="Barion Ingestion API",
+        version="1.0.0",
+        description="Stateless bounded PDF extraction for Barion mobile imports.",
+        redirect_slashes=False,
+    )
     app.state.slots = asyncio.Semaphore(_bound("BARION_INGESTION_MAX_CONCURRENT", 2, 1, 8))
     app.state.timeout_seconds = _bound("BARION_INGESTION_TIMEOUT_SECONDS", 45, 1, 120)
     app.state.rate_limiter = InMemoryRateLimiter(
@@ -63,6 +71,25 @@ def create_app() -> FastAPI:
     if app.state.auth_mode not in {"local", "supabase"}:
         raise ValueError("BARION_INGESTION_AUTH_MODE must be local or supabase.")
 
+    @app.exception_handler(GatewayError)
+    async def gateway_error_handler(request: Request, error: GatewayError) -> JSONResponse:
+        request_id = getattr(request.state, "logical_request_id", str(uuid4()))
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "X-Request-ID": request_id,
+        }
+        if error.status_code == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+        retry_after = (error.diagnostics or {}).get("retryAfterSeconds")
+        if isinstance(retry_after, (int, float)):
+            headers["Retry-After"] = str(retry_after)
+        return JSONResponse(
+            {"detail": error.message},
+            status_code=error.status_code,
+            headers=headers,
+        )
+
     @app.middleware("http")
     async def protect_extraction(request: Request, call_next):
         supplied_id = request.headers.get("x-request-id", "")
@@ -70,19 +97,22 @@ def create_app() -> FastAPI:
             ch.isalnum() or ch in "-_.:" for ch in supplied_id
         ) else str(uuid4())
         request.state.logical_request_id = request_id
+        scope_path = normalized_scope_path(request)
 
-        if request.method != "POST" or request.url.path not in {"/v1/extract", "/v1/extract-image"}:
-            response = await call_next(request)
-            response.headers.setdefault("X-Content-Type-Options", "nosniff")
-            response.headers.setdefault("Cache-Control", "no-store")
-            response.headers.setdefault("X-Request-ID", request_id)
-            return response
         try:
-            origin = request.headers.get("origin")
-            if origin and origin not in app.state.allowed_origins:
-                raise HTTPException(403, "This web origin is not allowed.")
+            if request.method == "POST":
+                _validate_origin(request)
+            if request.method != "POST" or scope_path not in {"/v1/extract", "/v1/extract-image"}:
+                response = await call_next(request)
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("X-Request-ID", request_id)
+                return response
+
             subject = await _authenticate(request)
             snapshot = app.state.rate_limiter.check(subject)
+            request.state.authenticated_subject = subject
+            request.state.rate_limit_snapshot = snapshot
             if app.state.slots.locked():
                 raise HTTPException(503, "Extraction is busy. Try again shortly.")
             async with app.state.slots:
@@ -92,7 +122,9 @@ def create_app() -> FastAPI:
                         parsed_length = int(length)
                     except ValueError:
                         raise HTTPException(400, "Invalid Content-Length.") from None
-                    if parsed_length < 0 or parsed_length > MAX_BODY_BYTES:
+                    if parsed_length < 0:
+                        raise HTTPException(400, "Invalid Content-Length.")
+                    if parsed_length > MAX_BODY_BYTES:
                         raise HTTPException(413, "PDF upload is larger than the request limit.")
                 async with asyncio.timeout(10):
                     chunks: list[bytes] = []
@@ -146,7 +178,7 @@ def create_app() -> FastAPI:
         configured = not (app.state.production and app.state.auth_mode == "local")
         return {"status": "ok" if configured else "misconfigured", "authMode": app.state.auth_mode}
 
-    @app.post("/v1/extract")
+    @app.post("/v1/extract", dependencies=[Depends(_require_extraction_subject)])
     async def extract_pdf(file: UploadFile = File(...)) -> dict[str, object]:
         filename = file.filename or "source.pdf"
         try:
@@ -164,7 +196,7 @@ def create_app() -> FastAPI:
         result = await _run_extractor(b"".join(chunks), app.state.timeout_seconds)
         return {"filename": filename, **result}
 
-    @app.post("/v1/extract-image")
+    @app.post("/v1/extract-image", dependencies=[Depends(_require_extraction_subject)])
     async def extract_image(file: UploadFile = File(...)) -> dict[str, object]:
         filename = file.filename or "slide.png"
         lowered = filename.lower()
@@ -229,6 +261,24 @@ def create_app() -> FastAPI:
         ],
     )
     return app
+
+
+def _validate_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if origin and origin not in request.app.state.allowed_origins:
+        raise HTTPException(403, "This web origin is not allowed.")
+
+
+async def _require_extraction_subject(request: Request) -> str:
+    """Route-level defense-in-depth origin and authentication check for extraction endpoints."""
+    _validate_origin(request)
+    existing = getattr(request.state, "authenticated_subject", None)
+    if existing is not None:
+        return existing
+    subject = await _authenticate(request)
+    request.state.rate_limit_snapshot = request.app.state.rate_limiter.check(subject)
+    request.state.authenticated_subject = subject
+    return subject
 
 
 async def _authenticate(request: Request) -> str:

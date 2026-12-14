@@ -246,19 +246,42 @@ def _uuid_claim(claims: dict[str, object], name: str) -> str:
     return value
 
 
+def normalized_scope_path(request: Request) -> str:
+    """Return ASGI request path independent of untrusted Host headers, normalizing trailing slashes."""
+    raw = request.scope.get("path") or ""
+    if not raw:
+        return ""
+    stripped = raw.rstrip("/")
+    return stripped or "/"
+
+
 def _authentication_error() -> GatewayError:
     return GatewayError("authentication_error", "Gateway authentication failed.", 401)
 
 
 async def enforce_body_limit(request: Request, maximum_bytes: int) -> None:
     content_length = request.headers.get("content-length")
-    if content_length:
+    if content_length is not None:
         try:
-            if int(content_length) > maximum_bytes:
-                raise GatewayError("request_too_large", "Request payload is too large.", 413)
+            parsed_length = int(content_length)
         except ValueError as error:
             raise GatewayError("invalid_request", "Invalid Content-Length header.", 400) from error
+        if parsed_length < 0:
+            raise GatewayError("invalid_request", "Invalid Content-Length header.", 400)
+        if parsed_length > maximum_bytes:
+            raise GatewayError("request_too_large", "Request payload is too large.", 413)
 
-    body = await request.body()
-    if len(body) > maximum_bytes:
-        raise GatewayError("request_too_large", "Request payload is too large.", 413)
+    cached_body = getattr(request, "_body", None)
+    if cached_body is not None:
+        if len(cached_body) > maximum_bytes:
+            raise GatewayError("request_too_large", "Request payload is too large.", 413)
+        return
+
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > maximum_bytes:
+            raise GatewayError("request_too_large", "Request payload is too large.", 413)
+        chunks.append(chunk)
+    request._body = b"".join(chunks)

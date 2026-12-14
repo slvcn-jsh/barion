@@ -189,3 +189,134 @@ def test_ingestion_propagates_request_id_www_authenticate_and_daily_quota_header
     assert second.status_code == 429
     assert second.headers["x-request-id"] == "req-ing-429"
     assert int(second.headers["retry-after"]) >= 1
+
+
+@pytest.mark.parametrize(
+    "malformed_host",
+    [
+        "evil.example/health?bypass=1",
+        "evil.example/health#frag",
+        "evil.example@internal",
+    ],
+)
+def test_ingestion_auth_origin_and_size_limits_ignore_malformed_host_headers(monkeypatch, malformed_host: str):
+    app = local_app(monkeypatch)
+    app.state.auth_mode = "supabase"
+
+    class Authenticator:
+        def authenticate(self, token):
+            raise GatewayError("authentication_error", "Invalid session.", 401)
+
+    app.state.authenticator = Authenticator()
+    called = []
+
+    async def extract(content, timeout):
+        called.append(content)
+        return {"pages": [{"locator": "Page 1", "text": "Should not run"}], "pageCount": 1}
+
+    monkeypatch.setattr(service, "_run_extractor", extract)
+    client = TestClient(app, client=("192.0.2.5", 1234))
+
+    for route in ("/v1/extract", "/v1/extract-image"):
+        unauth = client.post(
+            route,
+            headers={"Host": malformed_host},
+            files={"file": ("x.pdf", b"fake")},
+        )
+        assert unauth.status_code == 401
+
+        bad_origin = client.post(
+            route,
+            headers={"Host": malformed_host, "Origin": "https://untrusted.example"},
+            files={"file": ("x.pdf", b"fake")},
+        )
+        assert bad_origin.status_code == 403
+
+    assert called == []
+
+
+def test_ingestion_trailing_slash_does_not_redirect_or_allow_extraction(monkeypatch):
+    app = local_app(monkeypatch)
+    app.state.auth_mode = "supabase"
+
+    class Authenticator:
+        def authenticate(self, token):
+            raise GatewayError("authentication_error", "Invalid session.", 401)
+
+    app.state.authenticator = Authenticator()
+    client = TestClient(app, client=("192.0.2.5", 1234))
+
+    for route in ("/v1/extract/", "/v1/extract-image/"):
+        response = client.post(
+            route,
+            files={"file": ("x.pdf", b"fake")},
+            follow_redirects=False,
+        )
+        assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_route_level_dependency_enforces_auth_without_middleware_and_avoids_double_quota(monkeypatch):
+    from starlette.requests import Request
+
+    monkeypatch.setenv("BARION_INGESTION_RATE_LIMIT_REQUESTS", "2")
+    app = local_app(monkeypatch)
+    app.state.auth_mode = "supabase"
+
+    class Authenticator:
+        def authenticate(self, token):
+            if token != "valid-session":
+                raise GatewayError("authentication_error", "Invalid session.", 401)
+            return SimpleNamespace(subject="direct-user")
+
+    app.state.authenticator = Authenticator()
+
+    unauth_request = Request({
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "method": "POST",
+        "path": "/v1/extract",
+        "headers": [],
+        "app": app,
+        "client": ("192.0.2.5", 1234),
+    })
+    with pytest.raises(HTTPException) as unauth_error:
+        await service._require_extraction_subject(unauth_request)
+    assert unauth_error.value.status_code == 401
+
+    bad_origin_request = Request({
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "method": "POST",
+        "path": "/v1/extract",
+        "headers": [(b"origin", b"https://untrusted.example"), (b"authorization", b"Bearer valid-session")],
+        "app": app,
+        "client": ("192.0.2.5", 1234),
+    })
+    with pytest.raises(HTTPException) as origin_error:
+        await service._require_extraction_subject(bad_origin_request)
+    assert origin_error.value.status_code == 403
+
+    async def extract(content, timeout):
+        return {"pages": [{"locator": "Page 1", "text": "Supported text"}], "pageCount": 1}
+
+    monkeypatch.setattr(service, "_run_extractor", extract)
+    client = TestClient(app, client=("192.0.2.5", 1234))
+    response = client.post(
+        "/v1/extract",
+        headers={"Authorization": "Bearer valid-session"},
+        files={"file": ("x.pdf", b"fake")},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-ratelimit-remaining"] == "1"
+
+
+def test_ingestion_rejects_negative_content_length_and_streaming_overflow(monkeypatch):
+    app = local_app(monkeypatch)
+    client = TestClient(app, client=("127.0.0.1", 1234))
+    negative = client.post("/v1/extract", content=b"bad", headers={"Content-Length": "-5"})
+    assert negative.status_code == 400
+
+    monkeypatch.setattr(service, "MAX_BODY_BYTES", 64)
+    oversized = client.post("/v1/extract", content=b"x" * 128)
+    assert oversized.status_code == 413
