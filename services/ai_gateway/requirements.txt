@@ -3,7 +3,7 @@ starlette==1.10.0
 httpx==0.28.1
 pydantic==2.12.5
 PyJWT[crypto]==2.15.1
-pytest-asyncio==0.24.0
+pytest-asyncio==1.5.0
 python-dotenv==1.0.0
 python-multipart==0.0.34
 uvicorn[standard]==0.56.0
