@@ -1,6 +1,6 @@
-fastapi==0.168.0
+fastapi==0.168.3
 starlette==1.10.0
 pymupdf==1.28.2
-python-multipart==0.0.34
+python-multipart==0.0.36
 PyJWT[crypto]==2.15.1
-uvicorn[standard]==0.56.0
+uvicorn[standard]==0.58.0
