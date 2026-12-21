@@ -1,9 +1,9 @@
-fastapi==0.168.0
+fastapi==0.168.3
 starlette==1.10.0
-httpx==0.28.1
-pydantic==2.12.5
+httpx==0.29.0
+pydantic==2.14.4
 PyJWT[crypto]==2.15.1
 pytest-asyncio==0.24.0
-python-dotenv==1.0.0
-python-multipart==0.0.34
-uvicorn[standard]==0.56.0
+python-dotenv==1.2.4
+python-multipart==0.0.36
+uvicorn[standard]==0.58.0
